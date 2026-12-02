@@ -260,8 +260,12 @@ export const NeurosphereLoader: React.FC<NeurosphereLoaderProps> = ({
           decoding="async"
           onError={(e) => {
             const img = e.currentTarget;
-            if (!img.dataset.fallbackApplied) {
-              img.dataset.fallbackApplied = '1';
+            const step = img.dataset.fallbackStep || '0';
+            if (step === '0') {
+              img.dataset.fallbackStep = '1';
+              img.src = BRAND_ASSETS.heartLoader;
+            } else if (step === '1') {
+              img.dataset.fallbackStep = '2';
               img.src = '/pwa/heart-loader.png';
             }
           }}

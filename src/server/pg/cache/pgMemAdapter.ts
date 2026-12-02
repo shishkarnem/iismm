@@ -411,6 +411,10 @@ function buildLocalPgMemSchema(): IMemoryDb {
 
 let isHydrated = false;
 
+export function isPgDbHydrated(): boolean {
+  return isHydrated;
+}
+
 export function getSyncPgDB(): PgCloudDatabase | null {
   if (pgCloudInstance) return pgCloudInstance;
   const mem = buildLocalPgMemSchema();

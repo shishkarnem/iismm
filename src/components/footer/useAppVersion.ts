@@ -1,9 +1,20 @@
 import { useState, useEffect } from 'react';
 
-export const FALLBACK_APP_VERSION = 'v.1.56';
 const APP_VERSION_UPDATED_EVENT = 'iismm-app-version-updated';
+const LOCAL_STORAGE_KEY = 'iismm_last_app_version';
+export const FALLBACK_APP_VERSION = 'v.1.56';
 
-let cachedVersion: string = FALLBACK_APP_VERSION;
+function getInitialVersionPlaceholder(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+    } catch {}
+  }
+  return '';
+}
+
+let cachedVersion: string = getInitialVersionPlaceholder();
 let cachedUpdatedAt: string | null = null;
 let hasLoadedFromServer = false;
 let inflightRequest: Promise<{ version: string; updatedAt: string | null }> | null = null;
@@ -13,6 +24,9 @@ function broadcastAppVersion(version: string, updatedAt: string | null) {
   cachedUpdatedAt = updatedAt;
   hasLoadedFromServer = true;
   if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, version);
+    } catch {}
     window.dispatchEvent(
       new CustomEvent(APP_VERSION_UPDATED_EVENT, {
         detail: { version, updatedAt }
@@ -36,17 +50,17 @@ export async function fetchCurrentAppVersion(force = false): Promise<{ version: 
   })
     .then(async (res) => {
       if (!res.ok) {
-        return { version: cachedVersion, updatedAt: cachedUpdatedAt };
+        return { version: cachedVersion || FALLBACK_APP_VERSION, updatedAt: cachedUpdatedAt };
       }
       const data = await res.json();
       const resolved = typeof data?.version === 'string' && data.version.trim()
         ? data.version.trim()
-        : cachedVersion;
+        : cachedVersion || FALLBACK_APP_VERSION;
       const updatedAt = typeof data?.updatedAt === 'string' ? data.updatedAt : null;
       broadcastAppVersion(resolved, updatedAt);
       return { version: resolved, updatedAt };
     })
-    .catch(() => ({ version: cachedVersion, updatedAt: cachedUpdatedAt }))
+    .catch(() => ({ version: cachedVersion || FALLBACK_APP_VERSION, updatedAt: cachedUpdatedAt }))
     .finally(() => {
       inflightRequest = null;
     });
@@ -78,7 +92,7 @@ export function useAppVersion(): string {
   useEffect(() => {
     let mounted = true;
 
-    fetchCurrentAppVersion().then((res) => {
+    fetchCurrentAppVersion(true).then((res) => {
       if (mounted && res.version) {
         setVersion(res.version);
       }

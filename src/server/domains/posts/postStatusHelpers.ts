@@ -202,17 +202,11 @@ export function isNonDraftSystemPostRow(row: {
   if (
     rawId.startsWith('sched_') ||
     rawId.startsWith('pub_cron_') ||
-    rawId.startsWith('pub_') ||
-    rawId.startsWith('blog_')
+    rawId.startsWith('pub_')
   ) {
     return true;
   }
   if (rawChan.startsWith('DM:') || rawTitle.startsWith('[Тест в личку')) {
-    return true;
-  }
-  const hasAuthorName = Boolean(row.author_name && String(row.author_name).trim());
-  const isNumericBlogId = /^\d{12,}$/.test(rawId);
-  if ((hasAuthorName || isNumericBlogId) && isPublishedPostStatus(row.status)) {
     return true;
   }
   return false;

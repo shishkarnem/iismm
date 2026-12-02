@@ -10,7 +10,8 @@ import {
   Loader2,
   Check,
   AlertTriangle,
-  Plus
+  Plus,
+  Square
 } from 'lucide-react';
 import {
   Scenario,
@@ -47,6 +48,11 @@ import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveAction
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { TriggerScheduleConfig } from './schedule/TriggerScheduleConfig';
 import { BeautyPostConfig } from './styling/BeautyPostConfig';
+import MarkdownRenderer from '../MarkdownRenderer';
+import {
+  hasConfiguredV2BeautyStep,
+  V2_LAYOUT_PRESETS
+} from '../../shared/beautyPostPresets';
 
 interface ScenarioBlockConfigModalProps {
   isOpen: boolean;
@@ -64,6 +70,7 @@ interface ScenarioBlockConfigModalProps {
   onOpenImageConstructor: () => void;
   onOpenTestChoice: (node: WorkflowNode) => void;
   onOpenResultModal: (node: WorkflowNode) => void;
+  onStopTest?: () => void;
   onOpenHelp: (e: React.MouseEvent, key: string, title: string, fallbackText: string) => void;
 }
 
@@ -90,6 +97,7 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
   onOpenImageConstructor,
   onOpenTestChoice,
   onOpenResultModal,
+  onStopTest,
   onOpenHelp
 }) => {
   const [anchorLabel, setAnchorLabel] = React.useState('');
@@ -253,11 +261,14 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                   Math.max(200, hasV2Media && rawConfigured > 1024 ? 900 : rawConfigured)
                 );
 
-                const matchedStyle = POST_STYLES.find(
-                  (s) =>
-                    s.id === selectedNode.config?.postStyleId ||
-                    s.title === selectedNode.config?.postStyle
-                );
+                const matchedStyle =
+                  selectedNode.config?.postStyleId === 'none'
+                    ? null
+                    : POST_STYLES.find(
+                        (s) =>
+                          s.id === selectedNode.config?.postStyleId ||
+                          s.title === selectedNode.config?.postStyle
+                      );
 
                 return (
                   <div className="space-y-3 pt-1">
@@ -266,12 +277,27 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       messageFormat={scenarioFormat}
                       hasMediaAttachment={hasV2Media}
                       selectedStyleId={
-                        selectedNode.config?.postStyleId ||
-                        matchedStyle?.id ||
-                        selectedNode.config?.postStyle ||
-                        POST_STYLES[0].id
+                        selectedNode.config?.postStyleId === 'none'
+                          ? 'none'
+                          : selectedNode.config?.postStyleId ||
+                            matchedStyle?.id ||
+                            selectedNode.config?.postStyle ||
+                            POST_STYLES[0].id
                       }
                       onSelectStyleId={(styleId) => {
+                        if (styleId === 'none') {
+                          updateConfig(
+                            {
+                              postStyleId: 'none',
+                              postStyle: 'Не выбрано',
+                              styleDesc: '',
+                              stylePromptOverride: '',
+                              messageFormat: scenarioFormat
+                            },
+                            true
+                          );
+                          return;
+                        }
                         const st = POST_STYLES.find((s) => s.id === styleId);
                         const resolvedPrompt = st?.prompt || selectedNode.config?.stylePromptOverride || selectedNode.config?.styleDesc || '';
                         updateConfig(
@@ -293,12 +319,12 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                             stylePromptOverride: promptTxt,
                             messageFormat: scenarioFormat
                           },
-                          true
+                          false
                         )
                       }
                       promptValue={selectedNode.config?.userPrompt || ''}
                       onPromptValueChange={(val) =>
-                        updateConfig({ userPrompt: val, messageFormat: scenarioFormat }, true)
+                        updateConfig({ userPrompt: val, messageFormat: scenarioFormat }, false)
                       }
                       maxChars={currentMaxChars}
                       onMaxCharsChange={(chars) =>
@@ -343,28 +369,38 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       userId={activeUserId}
                     />
 
-                    {scenarioFormat === 'v2' && (
-                      <CollapsibleSection
-                        title="Красивое оформление, макет и эталонный пример (v2)"
-                        summary={
-                          selectedNode.config?.formatExampleV2
-                            ? 'Настроен свой эталонный пример v2 · заголовок темы и шрифты применяются сразу при генерации'
-                            : `Макет: ${selectedNode.config?.v2LayoutPreset || 'magazine_v2'} · заголовок темы, акценты и шрифты сразу в этом блоке`
-                        }
-                        icon={<Sparkles size={16} />}
-                        defaultOpen={Boolean(selectedNode.config?.formatExampleV2)}
-                      >
-                        <BeautyPostConfig
-                          embeddedInTextGenerator={true}
-                          config={selectedNode.config || {}}
-                          scenarioFormat="v2"
-                          hasMediaAttachment={hasV2Media}
-                          scenarioCategory={currentScenario.category || currentScenario.topicCategory}
-                          activeUserId={activeUserId}
-                          onUpdateConfig={updateConfig}
-                        />
-                      </CollapsibleSection>
-                    )}
+                    {scenarioFormat === 'v2' &&
+                      (() => {
+                        const isV2BeautyConfigured = hasConfiguredV2BeautyStep(selectedNode.config);
+                        const presetTitle =
+                          V2_LAYOUT_PRESETS.find(
+                            (p) => p.id === (selectedNode.config?.v2LayoutPreset || 'none')
+                          )?.title || 'Не выбрано';
+                        return (
+                          <CollapsibleSection
+                            title="Красивое ИИ-оформление, макет и шаблон (2-й шаг в блоке, необязательно)"
+                            summary={
+                              !isV2BeautyConfigured
+                                ? 'Не настроено (необязательно) · 1 шаг генерации за 1 Иирку без ожидания 2-го ответа'
+                                : selectedNode.config?.formatExampleV2
+                                ? 'Настроен шаблон примера v2 · 2 шага ИИ подряд с ожиданием оформления и правки длины (2 Иирки)'
+                                : `Макет: ${presetTitle} · 2 шага ИИ подряд с ожиданием оформления (2 Иирки)`
+                            }
+                            icon={<Sparkles size={16} />}
+                            defaultOpen={isV2BeautyConfigured}
+                          >
+                            <BeautyPostConfig
+                              embeddedInTextGenerator={true}
+                              config={selectedNode.config || {}}
+                              scenarioFormat="v2"
+                              hasMediaAttachment={hasV2Media}
+                              scenarioCategory={currentScenario.category || currentScenario.topicCategory}
+                              activeUserId={activeUserId}
+                              onUpdateConfig={updateConfig}
+                            />
+                          </CollapsibleSection>
+                        );
+                      })()}
 
                     {scenarioFormat === 'v2' && (
                       <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 cursor-pointer">
@@ -495,8 +531,9 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                             onChange={(e) => {
                               const copy = [...mediaUrlsList];
                               copy[idx] = e.target.value;
-                              updateConfig({ imageUrls: copy, imageUrl: copy[0] || '' }, true);
+                              updateConfig({ imageUrls: copy, imageUrl: copy[0] || '' }, false);
                             }}
+                            onBlur={() => updateConfig({ imageUrls: mediaUrlsList, imageUrl: mediaUrlsList[0] || '' }, true)}
                             placeholder="https://..."
                             className="flex-1 min-w-0 bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-slate-900 font-mono"
                           />
@@ -711,11 +748,21 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       {savedRecord.output.topic || savedRecord.output.title}
                     </div>
                   )}
-                  {savedRecord.output.text && (
-                    <div className="whitespace-pre-line break-words max-h-40 overflow-y-auto bg-white/75 p-2.5 rounded-xl border border-pink-200">
-                      {savedRecord.output.text}
-                    </div>
-                  )}
+                  {savedRecord.output.text && (() => {
+                    const outAny = savedRecord.output as any;
+                    const fmt =
+                      (outAny.format ||
+                        outAny.messageFormat ||
+                        selectedNode.config?.messageFormat ||
+                        currentScenario.messageFormat) === 'rich'
+                        ? 'rich'
+                        : 'v2';
+                    return (
+                      <div className="break-words max-h-56 overflow-y-auto bg-white/85 p-3 rounded-xl border border-pink-200">
+                        <MarkdownRenderer content={savedRecord.output.text} format={fmt} />
+                      </div>
+                    );
+                  })()}
                   {savedRecord.output.imageUrl && (
                     <img
                       src={savedRecord.output.imageUrl}
@@ -749,20 +796,31 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
 
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ResponsiveActionBtn
-                  variant="vivid"
-                  icon={
-                    isTestingNode ? (
-                      <Loader2 size={16} className="animate-spin" />
-                    ) : (
-                      <Play size={15} fill="white" />
-                    )
-                  }
-                  label="Тестировать"
-                  title="Тестировать этот шаг или цепочку до него"
-                  disabled={isTestingNode || isUnderDev}
-                  onClick={() => onOpenTestChoice(selectedNode)}
-                />
+                {isTestingNode && onStopTest ? (
+                  <ResponsiveActionBtn
+                    variant="danger"
+                    showLabelFrom="always"
+                    icon={<Square size={15} fill="currentColor" />}
+                    label="Остановить"
+                    title="Остановить выполнение без списания Иирок"
+                    onClick={onStopTest}
+                  />
+                ) : (
+                  <ResponsiveActionBtn
+                    variant="vivid"
+                    icon={
+                      isTestingNode ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <Play size={15} fill="white" />
+                      )
+                    }
+                    label="Тестировать"
+                    title="Тестировать этот шаг или цепочку до него"
+                    disabled={isTestingNode || isUnderDev}
+                    onClick={() => onOpenTestChoice(selectedNode)}
+                  />
+                )}
 
                 <ResponsiveActionBtn
                   variant="outline"

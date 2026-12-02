@@ -20,6 +20,7 @@ export interface PricingConfig {
     topicArchive: number;
     topicFast: number;
     textGeneration: number;
+    textGenerationV2: number;
     imagePromptPerItem: number;
     richSplitAi: number;
   };
@@ -60,6 +61,7 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
     topicArchive: 10,
     topicFast: 1,
     textGeneration: 1,
+    textGenerationV2: 2,
     imagePromptPerItem: 1,
     richSplitAi: 1
   },
@@ -119,6 +121,7 @@ export function sanitizePricingConfig(raw: any): PricingConfig {
       topicArchive: toNonNegNumber(sc.topicArchive, DEFAULT_PRICING_CONFIG.scenarioAi.topicArchive),
       topicFast: toNonNegNumber(sc.topicFast, DEFAULT_PRICING_CONFIG.scenarioAi.topicFast),
       textGeneration: toNonNegNumber(sc.textGeneration, DEFAULT_PRICING_CONFIG.scenarioAi.textGeneration),
+      textGenerationV2: toNonNegNumber(sc.textGenerationV2, DEFAULT_PRICING_CONFIG.scenarioAi.textGenerationV2),
       imagePromptPerItem: toNonNegNumber(sc.imagePromptPerItem, DEFAULT_PRICING_CONFIG.scenarioAi.imagePromptPerItem),
       richSplitAi: toNonNegNumber(sc.richSplitAi, DEFAULT_PRICING_CONFIG.scenarioAi.richSplitAi)
     },

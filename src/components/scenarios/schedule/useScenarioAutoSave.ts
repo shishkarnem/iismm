@@ -18,16 +18,15 @@ export function useScenarioAutoSave({
   const latestScenarioRef = useRef<Scenario | null>(currentScenario);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPendingChangesRef = useRef<boolean>(false);
+  const isSavingRef = useRef<boolean>(false);
+  const pendingQueuedSnapshotRef = useRef<Scenario | null>(null);
 
   useEffect(() => {
     latestScenarioRef.current = currentScenario;
   }, [currentScenario]);
 
-  const persistSnapshotToServer = useCallback(
-    async (snapshot: Scenario | null) => {
-      if (!snapshot?.id) return;
-      hasPendingChangesRef.current = false;
-
+  const sendPutWithTimeout = useCallback(
+    async (snapshot: Scenario, attempt = 0): Promise<any> => {
       const cleanNodes = (snapshot.nodes || []).map((n) => {
         const copy = { ...n };
         delete copy.lastOutput;
@@ -35,11 +34,14 @@ export function useScenarioAutoSave({
       });
       const edgesToSave = snapshot.edges || [];
       const activeFormat = getScenarioActiveFormat(snapshot);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       try {
         const res = await fetch(`/api/scenarios/${encodeURIComponent(snapshot.id)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             name: String(snapshot.name || '').trim() || undefined,
             nodes: cleanNodes,
@@ -48,37 +50,81 @@ export function useScenarioAutoSave({
             userId: snapshot.userId || activeUserId
           })
         });
-        if (res.ok) {
-          const saved = await res.json();
-          setScenarios((prev) => {
-            const exists = prev.some((s) => s.id === snapshot.id);
-            if (!exists) return [saved, ...prev];
-            return prev.map((s) =>
-              s.id === snapshot.id
-                ? {
-                    ...s,
-                    ...saved,
-                    nodes: cleanNodes,
-                    edges: edgesToSave
-                  }
-                : s
-            );
-          });
-          setCurrentScenario((prev) =>
-            prev && prev.id === snapshot.id
-              ? {
-                  ...prev,
-                  schedule: saved.schedule ?? prev.schedule,
-                  nextRunAt: saved.nextRunAt ?? prev.nextRunAt
-                }
-              : prev
-          );
-        }
+        clearTimeout(timeoutId);
+        if (!res.ok) return null;
+        const saved = await res.json();
+        return { saved, cleanNodes, edgesToSave };
       } catch (err) {
-        console.error('Auto-save scenario error:', err);
+        clearTimeout(timeoutId);
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 1200));
+          return sendPutWithTimeout(snapshot, attempt + 1);
+        }
+        throw err;
       }
     },
-    [activeUserId, setCurrentScenario, setScenarios]
+    [activeUserId]
+  );
+
+  const persistSnapshotToServer = useCallback(
+    async (snapshot: Scenario | null) => {
+      if (!snapshot?.id) return;
+
+      if (isSavingRef.current) {
+        pendingQueuedSnapshotRef.current = snapshot;
+        hasPendingChangesRef.current = true;
+        return;
+      }
+
+      isSavingRef.current = true;
+      let target: Scenario | null = snapshot;
+
+      try {
+        while (target?.id) {
+          pendingQueuedSnapshotRef.current = null;
+          hasPendingChangesRef.current = false;
+
+          try {
+            const result = await sendPutWithTimeout(target);
+            if (result?.saved) {
+              const { saved, cleanNodes, edgesToSave } = result;
+              const savedId = target.id;
+              setScenarios((prev) => {
+                const exists = prev.some((s) => s.id === savedId);
+                if (!exists) return [saved, ...prev];
+                return prev.map((s) =>
+                  s.id === savedId
+                    ? {
+                        ...s,
+                        ...saved,
+                        nodes: cleanNodes,
+                        edges: edgesToSave
+                      }
+                    : s
+                );
+              });
+              setCurrentScenario((prev) =>
+                prev && prev.id === savedId
+                  ? {
+                      ...prev,
+                      schedule: saved.schedule ?? prev.schedule,
+                      nextRunAt: saved.nextRunAt ?? prev.nextRunAt
+                    }
+                  : prev
+              );
+            }
+          } catch (err) {
+            hasPendingChangesRef.current = true;
+            console.warn('Auto-save scenario retry deferred:', err);
+          }
+
+          target = pendingQueuedSnapshotRef.current;
+        }
+      } finally {
+        isSavingRef.current = false;
+      }
+    },
+    [sendPutWithTimeout, setCurrentScenario, setScenarios]
   );
 
   const scheduleAutoSave = useCallback(
@@ -90,13 +136,13 @@ export function useScenarioAutoSave({
       }
 
       if (immediate) {
-        persistSnapshotToServer(snapshot);
+        void persistSnapshotToServer(snapshot);
       } else {
         hasPendingChangesRef.current = true;
         debounceTimerRef.current = setTimeout(() => {
           debounceTimerRef.current = null;
-          persistSnapshotToServer(latestScenarioRef.current);
-        }, 350);
+          void persistSnapshotToServer(latestScenarioRef.current);
+        }, 600);
       }
     },
     [persistSnapshotToServer]

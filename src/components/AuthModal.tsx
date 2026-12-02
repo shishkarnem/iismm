@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
-import { motion, AnimatePresence } from 'motion/react';
 import { FileText, Scale, Lock, FileCheck2 } from 'lucide-react';
 import { UserAccount } from '../types';
 import OfertaModalContent, { LegalDocSectionType } from './OfertaModalContent';
+import { setActiveUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -30,6 +31,8 @@ export default function AuthModal({
   const [authSuccessMsg, setAuthSuccessMsg] = useState('');
   const [refCode, setRefCode] = useState('');
   const [legalDocModal, setLegalDocModal] = useState<LegalDocSectionType | null>(null);
+  const [legalAgreementAccepted, setLegalAgreementAccepted] = useState(false);
+  const [emailMarketingConsent, setEmailMarketingConsent] = useState(false);
 
   // Waiting animation cycling tips for login modal
   const [authTipIndex, setAuthTipIndex] = useState(0);
@@ -45,6 +48,8 @@ export default function AuthModal({
       setAuthTab(initialTab);
       setAuthError('');
       setAuthSuccessMsg('');
+      setEmailMarketingConsent(false);
+      setLegalAgreementAccepted(false);
     }
   }, [isOpen, initialTab]);
 
@@ -105,6 +110,10 @@ export default function AuthModal({
         return;
       }
       const u = data.user || {};
+      const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
+      setActiveUserTelegramPremium(nextPremium);
+      const cleanUA = u.userAvatar ? normalizeProTalkMediaUrl(u.userAvatar) : '';
+      const cleanPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
       const authedUser: Partial<UserAccount> = {
         id: String(u.id || '16926299042'),
         telegramId: u.telegramId ? Number(u.telegramId) : undefined,
@@ -115,8 +124,13 @@ export default function AuthModal({
         telegramUsername: u.username ? (u.username.startsWith('@') ? u.username : `@${u.username}`) : `@${emailInput.split('@')[0]}`,
         email: u.email || emailInput,
         role: u.role || 'user',
-        avatarUrl: normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl) || BRAND_ASSETS.logo,
-        photoUrl: normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl) || BRAND_ASSETS.logo,
+        isPremium: nextPremium,
+        is_premium: nextPremium ? 1 : 0,
+        userAvatar: cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '',
+        avatarUrl: (cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') || (cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') || '',
+        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        emailMarketingConsent: u.emailMarketingConsent !== false,
+        email_marketing_consent: u.email_marketing_consent ?? 1,
         iirky: u.balance || 300
       };
       onSuccess(authedUser);
@@ -144,6 +158,10 @@ export default function AuthModal({
       setAuthError('Пароль должен содержать минимум 4 символа');
       return;
     }
+    if (!legalAgreementAccepted) {
+      setAuthError('Необходимо подтвердить согласие с пользовательским соглашением, политикой конфиденциальности и обработкой персональных данных');
+      return;
+    }
     setAuthLoading(true);
     try {
       const res = await fetch('/api/auth/register', {
@@ -154,7 +172,9 @@ export default function AuthModal({
           password: passwordInput,
           firstName: nameInput.trim() || emailInput.split('@')[0],
           ref: refCode || undefined,
-          referredBy: refCode || undefined
+          referredBy: refCode || undefined,
+          legalAgreementAccepted: true,
+          emailMarketingConsent
         })
       });
       const data = await res.json();
@@ -167,6 +187,9 @@ export default function AuthModal({
         localStorage.removeItem('iismm_ref');
       } catch {}
       const u = data.user || {};
+      const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
+      setActiveUserTelegramPremium(nextPremium);
+      const cleanPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
       const authedUser: Partial<UserAccount> = {
         id: String(u.id || 'usr-' + Date.now()),
         telegramId: u.telegramId ? Number(u.telegramId) : undefined,
@@ -178,8 +201,12 @@ export default function AuthModal({
         email: u.email || emailInput,
         role: u.role || 'editor',
         tariff: u.tariff || 'Старт',
-        avatarUrl: normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl) || BRAND_ASSETS.logo,
-        photoUrl: normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl) || BRAND_ASSETS.logo,
+        isPremium: nextPremium,
+        is_premium: nextPremium ? 1 : 0,
+        avatarUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        emailMarketingConsent: Boolean(u.emailMarketingConsent),
+        email_marketing_consent: u.email_marketing_consent ?? (emailMarketingConsent ? 1 : 0),
         iirky: u.balance || 300
       };
       onSuccess(authedUser);
@@ -212,6 +239,10 @@ export default function AuthModal({
         return;
       }
       const u = data.user;
+      const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
+      setActiveUserTelegramPremium(nextPremium);
+      const cleanUA = u.userAvatar ? normalizeProTalkMediaUrl(u.userAvatar) : '';
+      const cleanPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
       onSuccess({
         id: String(u.id),
         telegramId: u.telegramId,
@@ -224,8 +255,11 @@ export default function AuthModal({
         email: u.email || '',
         role: u.role || 'editor',
         tariff: u.tariff || 'Старт',
-        avatarUrl: normalizeProTalkMediaUrl(u.userAvatar || u.photoUrl || u.avatarUrl) || BRAND_ASSETS.heartAvatar,
-        photoUrl: normalizeProTalkMediaUrl(u.userAvatar || u.photoUrl || u.avatarUrl) || BRAND_ASSETS.heartAvatar,
+        isPremium: nextPremium,
+        is_premium: nextPremium ? 1 : 0,
+        userAvatar: cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '',
+        avatarUrl: (cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') || (cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') || '',
+        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
         iirky: u.balance ?? 300
       });
       onClose();
@@ -264,138 +298,197 @@ export default function AuthModal({
     }
   };
 
-  const renderLegalConsentButtons = () => (
-    <div className="px-[2vw] py-3 sm:p-4 rounded-2xl border border-pink-300 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md space-y-2.5 min-w-0">
-      <p className="text-[14px] text-slate-800 font-medium leading-snug break-words">
-        Продолжая регистрацию или вход в сервис ИИSMM, вы подтверждаете согласие с условиями публичной оферты, политики конфиденциальности, пользовательского соглашения и обработкой персональных данных (152-фз):
-      </p>
+  const renderLegalConsentButtons = (withCheckboxes: boolean) => (
+    <div className="px-[2vw] py-3 sm:p-4 rounded-2xl border border-pink-200/80 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md space-y-3 min-w-0">
+      {withCheckboxes && (
+        <div className="space-y-2.5 text-[14px] text-slate-800">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              id="register-legal-consent-checkbox"
+              checked={legalAgreementAccepted}
+              onChange={(e) => setLegalAgreementAccepted(e.target.checked)}
+              className="mt-1 w-4 h-4 accent-pink-600 rounded cursor-pointer shrink-0"
+            />
+            <span className="leading-snug font-medium break-words">
+              <span className="text-pink-700 font-extrabold">* </span>
+              Я ознакомлен(а) и принимаю условия{' '}
+              <button
+                type="button"
+                onClick={() => setLegalDocModal('oferta')}
+                className="text-pink-700 underline font-bold cursor-pointer"
+              >
+                Публичной оферты
+              </button>
+              ,{' '}
+              <button
+                type="button"
+                onClick={() => setLegalDocModal('agreement')}
+                className="text-pink-700 underline font-bold cursor-pointer"
+              >
+                Пользовательского соглашения
+              </button>
+              ,{' '}
+              <button
+                type="button"
+                onClick={() => setLegalDocModal('privacy')}
+                className="text-pink-700 underline font-bold cursor-pointer"
+              >
+                Политики конфиденциальности
+              </button>{' '}
+              и даю{' '}
+              <button
+                type="button"
+                onClick={() => setLegalDocModal('consent')}
+                className="text-pink-700 underline font-bold cursor-pointer"
+              >
+                Согласие на обработку персональных данных
+              </button>{' '}
+              (ст. 9 ФЗ № 152-фз). Обязательно для регистрации.
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              id="register-email-marketing-checkbox"
+              checked={emailMarketingConsent}
+              onChange={(e) => setEmailMarketingConsent(e.target.checked)}
+              className="mt-1 w-4 h-4 accent-pink-600 rounded cursor-pointer shrink-0"
+            />
+            <span className="leading-snug font-medium text-slate-700 break-words">
+              Я даю добровольное согласие на получение информационных писем, новостей и обновлений сервиса на указанную электронную почту (ст. 18 ФЗ № 38-фз «О рекламе»). Согласие можно отозвать в профиле или по ссылке в письме.
+            </span>
+          </label>
+        </div>
+      )}
+
+      {!withCheckboxes && (
+        <p className="text-[14px] text-slate-700 font-medium leading-snug break-words">
+          Входя в сервис ИИSMM, вы подтверждаете согласие с правовыми документами платформы (152-фз):
+        </p>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => setLegalDocModal('oferta')}
-          className="py-2.5 px-[2vw] sm:px-3 rounded-xl text-white text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer text-center min-w-0"
+          className="py-2 px-[2vw] sm:px-3 rounded-xl text-slate-700 hover:text-slate-900 text-[14px] font-semibold bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-200/80 hover:border-pink-300 flex items-center justify-center gap-1.5 cursor-pointer text-center min-w-0 transition-all"
         >
-          <FileText className="w-4 h-4 shrink-0" />
+          <FileText className="w-4 h-4 text-sky-600 shrink-0" />
           <span className="truncate">Публичная оферта</span>
         </button>
         <button
           type="button"
           onClick={() => setLegalDocModal('privacy')}
-          className="py-2.5 px-[2vw] sm:px-3 rounded-xl text-white text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer text-center min-w-0"
+          className="py-2 px-[2vw] sm:px-3 rounded-xl text-slate-700 hover:text-slate-900 text-[14px] font-semibold bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-200/80 hover:border-pink-300 flex items-center justify-center gap-1.5 cursor-pointer text-center min-w-0 transition-all"
         >
-          <Lock className="w-4 h-4 shrink-0" />
+          <Lock className="w-4 h-4 text-pink-600 shrink-0" />
           <span className="truncate">Политика конфиденциальности</span>
         </button>
         <button
           type="button"
           onClick={() => setLegalDocModal('agreement')}
-          className="py-2.5 px-[2vw] sm:px-3 rounded-xl text-white text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer text-center min-w-0"
+          className="py-2 px-[2vw] sm:px-3 rounded-xl text-slate-700 hover:text-slate-900 text-[14px] font-semibold bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-200/80 hover:border-pink-300 flex items-center justify-center gap-1.5 cursor-pointer text-center min-w-0 transition-all"
         >
-          <Scale className="w-4 h-4 shrink-0" />
+          <Scale className="w-4 h-4 text-orange-600 shrink-0" />
           <span className="truncate">Пользовательское соглашение</span>
         </button>
         <button
           type="button"
           onClick={() => setLegalDocModal('consent')}
-          className="py-2.5 px-[2vw] sm:px-3 rounded-xl text-white text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer text-center min-w-0"
+          className="py-2 px-[2vw] sm:px-3 rounded-xl text-slate-700 hover:text-slate-900 text-[14px] font-semibold bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-200/80 hover:border-pink-300 flex items-center justify-center gap-1.5 cursor-pointer text-center min-w-0 transition-all"
         >
-          <FileCheck2 className="w-4 h-4 shrink-0" />
+          <FileCheck2 className="w-4 h-4 text-pink-600 shrink-0" />
           <span className="truncate">Согласие на обработку данных</span>
         </button>
       </div>
     </div>
   );
 
-  return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center px-[2vw] py-2 sm:p-4 bg-gradient-to-br from-sky-200/45 via-pink-200/45 to-orange-200/45 backdrop-blur-md overflow-y-auto">
-        <motion.div
-          initial={{ scale: 0.95, opacity: 0, y: 15 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
-          exit={{ scale: 0.95, opacity: 0, y: 15 }}
-          className="w-full max-w-full sm:max-w-[672px] max-h-[94vh] overflow-y-auto rounded-[24px] sm:rounded-[28px] shadow-2xl border-2 border-pink-300 px-[2vw] py-2.5 sm:p-2.5 backdrop-blur-xl custom-scrollbar my-auto bg-gradient-to-r from-sky-100/85 via-pink-100/85 via-orange-100/85 via-pink-100/85 to-sky-100/85 min-w-0"
-        >
-          {/* Header: vibrant title with 300 points bonus & close */}
-          <div className="px-[2vw] py-3.5 sm:p-5 rounded-[20px] sm:rounded-[24px] text-white flex items-center justify-between shadow-md border border-pink-300 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 min-w-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-xl shrink-0">🎁</span>
-              <div className="min-w-0">
-                <h4 className="font-extrabold text-[15px] sm:text-[16px] tracking-tight text-white leading-tight break-words">300 Иирок бесплатно</h4>
-                <p className="text-[14px] text-white/95 font-semibold mt-0.5 break-words">
-                  Бонус при регистрации начисляется сразу на баланс!
-                </p>
-              </div>
+  const modalContent = (
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-[2vw] py-2 sm:p-4 bg-gradient-to-br from-sky-200/45 via-pink-200/45 to-orange-200/45 backdrop-blur-md overflow-y-auto">
+      <div className="w-full max-w-full sm:max-w-[672px] max-h-[94vh] overflow-y-auto rounded-[24px] sm:rounded-[28px] shadow-2xl border-2 border-pink-300 px-[2vw] py-2.5 sm:p-2.5 backdrop-blur-xl custom-scrollbar my-auto bg-gradient-to-r from-sky-100/85 via-pink-100/85 via-orange-100/85 via-pink-100/85 to-sky-100/85 min-w-0">
+        {/* Header: vibrant title with 300 points bonus & close */}
+        <div className="px-[2vw] py-3.5 sm:p-5 rounded-[20px] sm:rounded-[24px] text-white flex items-center justify-between shadow-md border border-pink-300 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-xl shrink-0">🎁</span>
+            <div className="min-w-0">
+              <h4 className="font-extrabold text-[15px] sm:text-[16px] tracking-tight text-white leading-tight break-words">300 Иирок бесплатно</h4>
+              <p className="text-[14px] text-white/95 font-semibold mt-0.5 break-words">
+                Бонус при регистрации начисляется сразу на баланс!
+              </p>
             </div>
-            <button
-              type="button"
-              id="auth-modal-close-btn"
-              onClick={onClose}
-              className="text-white hover:text-orange-100 font-extrabold text-[14px] bg-white/20 hover:bg-white/30 py-1.5 px-3 rounded-full transition-all cursor-pointer shrink-0 ml-2"
-            >
-              ✕
-            </button>
           </div>
+          <button
+            type="button"
+            id="auth-modal-close-btn"
+            onClick={onClose}
+            className="text-white hover:text-orange-100 font-extrabold text-[14px] bg-white/20 hover:bg-white/30 py-1.5 px-3 rounded-full transition-colors cursor-pointer shrink-0 ml-2"
+          >
+            ✕
+          </button>
+        </div>
 
-          {/* Mobile-friendly Navigation Switcher (grid without horizontal scroll) */}
-          <div className="px-0 sm:px-4 pt-2.5 sm:pt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-            <button
-              type="button"
-              id="auth-tab-register"
-              onClick={() => { setAuthTab('email_register'); setAuthError(''); setAuthSuccessMsg(''); }}
-              className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-all cursor-pointer text-center ${
-                authTab === 'email_register'
-                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
-                  : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
-              }`}
-            >
-              📝 Регистрация
-            </button>
-            <button
-              type="button"
-              id="auth-tab-login"
-              onClick={() => { setAuthTab('email_login'); setAuthError(''); setAuthSuccessMsg(''); }}
-              className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-all cursor-pointer text-center ${
-                authTab === 'email_login'
-                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
-                  : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
-              }`}
-            >
-              ✉️ Вход через e-mail
-            </button>
+        {/* Mobile-friendly Navigation Switcher (grid without horizontal scroll) */}
+        <div className="px-0 sm:px-4 pt-2.5 sm:pt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+          <button
+            type="button"
+            id="auth-tab-register"
+            onClick={() => { setAuthTab('email_register'); setAuthError(''); setAuthSuccessMsg(''); }}
+            className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-colors cursor-pointer text-center ${
+              authTab === 'email_register'
+                ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
+                : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
+            }`}
+          >
+            📝 Регистрация
+          </button>
+          <button
+            type="button"
+            id="auth-tab-login"
+            onClick={() => { setAuthTab('email_login'); setAuthError(''); setAuthSuccessMsg(''); }}
+            className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-colors cursor-pointer text-center ${
+              authTab === 'email_login'
+                ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
+                : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
+            }`}
+          >
+            ✉️ Вход через e-mail
+          </button>
+        </div>
+
+        {/* Action Reason Notice if passed */}
+        {actionReason && (
+          <div className="mx-0 sm:mx-4 mt-2.5 sm:mt-3 px-[2vw] py-2.5 sm:p-3 bg-gradient-to-r from-sky-100/80 via-pink-100/80 to-orange-100/80 rounded-2xl border border-pink-300 text-slate-900 text-[14px] font-bold text-center shadow-2xs break-words">
+            💡 {actionReason}
           </div>
+        )}
 
-          {/* Action Reason Notice if passed */}
-          {actionReason && (
-            <div className="mx-0 sm:mx-4 mt-2.5 sm:mt-3 px-[2vw] py-2.5 sm:p-3 bg-gradient-to-r from-sky-100/80 via-pink-100/80 to-orange-100/80 rounded-2xl border border-pink-300 text-slate-900 text-[14px] font-bold text-center shadow-2xs break-words">
-              💡 {actionReason}
-            </div>
-          )}
-
-          {/* Modal Body */}
-          <div className="px-0 py-3 sm:p-5 space-y-3.5 sm:space-y-4 min-w-0">
-            {/* Dynamic Animated Waiting / Verification Visual Companion */}
-            <div className="px-[2vw] py-3 sm:p-4 rounded-2xl border border-pink-300 shadow-2xs space-y-2 select-none relative overflow-hidden bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 min-w-0">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-white/85 border border-pink-300 shadow-2xs shrink-0">
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-pink-400 opacity-50 animate-ping" />
-                    <span className="text-lg animate-pulse">🤖</span>
+        {/* Modal Body */}
+        <div className="px-0 py-3 sm:p-5 space-y-3.5 sm:space-y-4 min-w-0">
+          {/* Waiting / Verification Visual Companion (without transform layout shifts) */}
+          <div className="px-[2vw] py-3 sm:p-4 rounded-2xl border border-pink-300 shadow-2xs space-y-2 select-none relative overflow-hidden bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 min-w-0">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-white/85 border border-pink-300 shadow-2xs shrink-0 overflow-hidden">
+                  <span className="text-lg">🤖</span>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-bold text-slate-900 leading-snug break-words">
+                    {authLoading ? 'Проверка учётных данных...' : authWaitingTips[authTipIndex].title}
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-bold text-slate-900 leading-snug break-words">
-                      {authLoading ? 'Проверка учётных данных...' : authWaitingTips[authTipIndex].title}
-                    </div>
-                    <div className="text-[14px] text-slate-700 font-medium leading-snug break-words">
-                      {authLoading ? 'Пожалуйста, подождите несколько секунд...' : authWaitingTips[authTipIndex].desc}
-                    </div>
+                  <div className="text-[14px] text-slate-700 font-medium leading-snug break-words">
+                    {authLoading ? 'Пожалуйста, подождите несколько секунд...' : authWaitingTips[authTipIndex].desc}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-bounce" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-pink-500 animate-bounce" />
-                  <span className="w-2.5 h-2.5 rounded-full bg-orange-400 animate-bounce" />
-                </div>
               </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
+                <span className="w-2.5 h-2.5 rounded-full bg-pink-500" />
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-400" />
+              </div>
+            </div>
 
               {/* Animated gradient progress bar */}
               <div className="w-full h-1.5 bg-white/80 rounded-full overflow-hidden border border-pink-200">
@@ -466,16 +559,16 @@ export default function AuthModal({
                   />
                 </div>
 
-                {renderLegalConsentButtons()}
-
                 <button
                   type="submit"
                   id="login-submit-btn"
                   disabled={authLoading}
                   className="w-full py-3 px-[2vw] sm:px-4 text-white font-extrabold text-[14px] rounded-xl shadow-md cursor-pointer transition-all text-center disabled:opacity-50 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95"
                 >
-                  {authLoading ? 'Вход в аккаунт...' : 'Войти в аккаунт ➔'}
+                  {authLoading ? 'Вход в аккаунт...' : 'Вход в аккаунт ➔'}
                 </button>
+
+                {renderLegalConsentButtons(false)}
               </form>
             )}
 
@@ -578,16 +671,25 @@ export default function AuthModal({
                     </div>
                   </div>
 
-                  {renderLegalConsentButtons()}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                    <button
+                      type="submit"
+                      id="register-submit-btn"
+                      disabled={authLoading}
+                      className="w-full py-3 px-[2vw] sm:px-4 text-white font-extrabold text-[14px] rounded-xl shadow-md cursor-pointer transition-all text-center disabled:opacity-50 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95"
+                    >
+                      {authLoading ? 'Регистрация...' : 'Зарегистрироваться 🚀'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setAuthTab('email_login'); setAuthError(''); setAuthSuccessMsg(''); }}
+                      className="w-full py-3 px-[2vw] sm:px-4 text-white font-extrabold text-[14px] rounded-xl shadow-md cursor-pointer transition-all text-center bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95"
+                    >
+                      Вход в аккаунт
+                    </button>
+                  </div>
 
-                  <button
-                    type="submit"
-                    id="register-submit-btn"
-                    disabled={authLoading}
-                    className="w-full py-3 px-[2vw] sm:px-4 text-white font-extrabold text-[14px] rounded-xl shadow-md cursor-pointer transition-all text-center disabled:opacity-50 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95"
-                  >
-                    {authLoading ? 'Регистрация...' : 'Зарегистрироваться 🚀'}
-                  </button>
+                  {renderLegalConsentButtons(true)}
                 </form>
               </div>
             )}
@@ -625,7 +727,7 @@ export default function AuthModal({
               </form>
             )}
           </div>
-        </motion.div>
+        </div>
 
         {/* Translucent In-Modal Legal Viewer (Public Offer & User Agreement) */}
         {legalDocModal && (
@@ -650,6 +752,10 @@ export default function AuthModal({
           </div>
         )}
       </div>
-    </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

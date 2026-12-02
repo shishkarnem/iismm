@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { X, Calendar, Clock, RefreshCw, Send, AlertCircle, FileText, CheckCircle2 } from 'lucide-react';
+import { X, Calendar, Clock, RefreshCw, Send, AlertCircle, FileText, Users } from 'lucide-react';
 import { toMskInputString, fromMskInputString } from '../../utils/timezones';
+import { computeRecruitmentDeadlinePreset } from '../../shared/promoLifecycle';
 
 export interface ReanimateTarget {
   id: string;
@@ -13,6 +14,9 @@ export interface ReanimateTarget {
   repeatScheduledAt?: string;
   imageUrl?: string;
   participantsCount?: number;
+  minParticipants?: number;
+  recruitmentDeadlineAt?: string;
+  telegramFolderLink?: string;
 }
 
 interface ReanimateModalProps {
@@ -30,9 +34,6 @@ export default function ReanimateModal({
   onSuccess,
   userId
 }: ReanimateModalProps) {
-  if (!isOpen || !target) return null;
-
-  // Helper to generate future date/time strings in Moscow timezone (forward from current moment)
   const getFutureMskDate = (hoursAhead: number = 24) => {
     const d = new Date(Date.now() + hoursAhead * 3600 * 1000);
     d.setMinutes(0);
@@ -41,36 +42,51 @@ export default function ReanimateModal({
     return toMskInputString(d);
   };
 
-  const [title, setTitle] = useState(target.title || '');
+  const [title, setTitle] = useState(target?.title || '');
   const [scheduledAt, setScheduledAt] = useState(() => getFutureMskDate(24));
-  const [postText, setPostText] = useState(target.postText || '');
-  const [repeatEnabled, setRepeatEnabled] = useState(target.type === 'folder' ? (target.repeatPostEnabled !== undefined ? Boolean(target.repeatPostEnabled) : true) : false);
+  const [recruitmentDeadlineAt, setRecruitmentDeadlineAt] = useState(() => getFutureMskDate(21));
+  const [minParticipants, setMinParticipants] = useState<number>(target?.type === 'folder' ? 10 : 5);
+  const [postText, setPostText] = useState(target?.postText || '');
+  const [repeatEnabled, setRepeatEnabled] = useState(
+    target?.type === 'folder' ? (target.repeatPostEnabled !== undefined ? Boolean(target.repeatPostEnabled) : true) : false
+  );
   const [repeatScheduledAt, setRepeatScheduledAt] = useState(() => getFutureMskDate(48));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Whenever modal opens or target changes, automatically set dates forward from current time
   useEffect(() => {
     if (target && isOpen) {
       setTitle(target.title || '');
       setPostText(target.postText || '');
       setErrorMessage('');
 
-      // Always set fresh future publication dates forward from the current moment
       const freshMainDate = getFutureMskDate(24);
       setScheduledAt(freshMainDate);
+      const defaultMin = target.minParticipants ?? (target.type === 'folder' ? 10 : 5);
+      setMinParticipants(defaultMin);
 
-      // For folders: always reanimate second (repeat) post and set its date forward from now (+48h)
       if (target.type === 'folder') {
+        const presetDeadlineIso = computeRecruitmentDeadlinePreset(fromMskInputString(freshMainDate), 3);
+        setRecruitmentDeadlineAt(toMskInputString(presetDeadlineIso));
         const freshRepeatDate = getFutureMskDate(48);
         setRepeatScheduledAt(freshRepeatDate);
-        setRepeatEnabled(true);
+        setRepeatEnabled(target.repeatPostEnabled !== undefined ? Boolean(target.repeatPostEnabled) : true);
       } else {
+        setRecruitmentDeadlineAt('');
         setRepeatEnabled(false);
         setRepeatScheduledAt('');
       }
     }
   }, [target, isOpen]);
+
+  if (!isOpen || !target) return null;
+
+  const isFolder = target.type === 'folder';
+
+  const applyDeadlinePreset = (hoursBefore: 1 | 3 | 24) => {
+    const iso = computeRecruitmentDeadlinePreset(fromMskInputString(scheduledAt), hoursBefore);
+    setRecruitmentDeadlineAt(toMskInputString(iso));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,7 +105,7 @@ export default function ReanimateModal({
 
     setIsSubmitting(true);
     try {
-      const endpoint = target.type === 'folder'
+      const endpoint = isFolder
         ? `/api/promo-folders/${target.id}/reanimate`
         : `/api/promo-selections/${target.id}/reanimate`;
 
@@ -97,10 +113,14 @@ export default function ReanimateModal({
         userId,
         title: title.trim(),
         scheduledAt: fromMskInputString(scheduledAt),
-        postText: postText.trim()
+        postText: postText.trim(),
+        minParticipants: Math.max(1, Number(minParticipants) || (isFolder ? 10 : 5))
       };
 
-      if (target.type === 'folder') {
+      if (isFolder) {
+        if (recruitmentDeadlineAt) {
+          payload.recruitmentDeadlineAt = fromMskInputString(recruitmentDeadlineAt);
+        }
         payload.repeatPostEnabled = repeatEnabled;
         if (repeatEnabled && repeatScheduledAt) {
           payload.repeatScheduledAt = fromMskInputString(repeatScheduledAt);
@@ -130,86 +150,133 @@ export default function ReanimateModal({
     }
   };
 
-  const isFolder = target.type === 'folder';
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/30 backdrop-blur-xs overflow-y-auto">
-      <div className="w-full max-w-xl my-8 rounded-3xl bg-gradient-to-r from-sky-200/40 via-pink-200/40 via-orange-200/40 via-pink-200/40 to-sky-200/40 backdrop-blur-md border border-pink-300/80 shadow-2xl p-5 sm:p-7 space-y-5 text-slate-800">
-        
-        {/* Header */}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-sky-100/55 backdrop-blur-md overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl my-8 rounded-3xl bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-300/80 shadow-2xl p-4 sm:p-6 space-y-4 text-slate-800"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-pink-200/80">
-          <div className="space-y-0.5">
-            <span className="px-2.5 py-0.5 rounded-lg text-[14px] font-bold bg-pink-100/90 border border-pink-300 text-slate-800">
+          <div className="space-y-1 min-w-0">
+            <span className="inline-block px-2.5 py-0.5 rounded-lg text-[14px] font-bold bg-white/85 border border-pink-300 text-slate-800">
               {isFolder ? '📁 Реанимация папки' : '📚 Реанимация подборки'}
             </span>
-            <h3 className="text-lg sm:text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 to-sky-600">
+            <h3 className="text-lg sm:text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 to-sky-600 break-words">
               Реанимировать и выслать приглашения
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-2xl bg-white/80 border border-pink-200 text-slate-600 hover:text-slate-900 hover:bg-white transition-all cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl bg-white/85 border border-pink-200 text-slate-700 hover:text-slate-900 hover:bg-white transition-all cursor-pointer shrink-0"
+            aria-label="Закрыть"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Info Explainer */}
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-white/70 border border-pink-200/80 text-sm text-slate-700 space-y-2">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white/75 border border-pink-200/80 text-[14px] text-slate-700 space-y-2">
           <div className="flex items-center gap-2 font-bold text-slate-900">
-            <RefreshCw className="w-4 h-4 text-sky-600" />
+            <RefreshCw className="w-4 h-4 text-sky-600 shrink-0" />
             <span>Как работает реанимация:</span>
           </div>
-          <ul className="text-[14px] text-slate-700 space-y-1 list-disc list-inside">
-            <li>Папка или подборка возвращается в статус «Идет сбор» с новой датой.</li>
+          <ul className="text-[14px] text-slate-700 space-y-1 list-disc list-inside leading-relaxed">
+            <li>{isFolder ? 'Папка' : 'Подборка'} возвращается в статус «Идет набор» с новой датой выхода.</li>
             <li>Прежние участники получают статус «приглашен» и персональное приглашение в личку Telegram.</li>
             <li>После подтверждения участником его канал автоматически возвращается в активный состав и отображается в календаре.</li>
           </ul>
         </div>
 
         {errorMessage && (
-          <div className="p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-700 text-sm flex items-center gap-2.5">
+          <div className="p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-800 text-[14px] flex items-center gap-2.5">
             <AlertCircle className="w-5 h-5 shrink-0" />
-            <span>{errorMessage}</span>
+            <span className="break-words">{errorMessage}</span>
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Title */}
           <div className="space-y-1.5">
-            <label className="text-sm font-bold text-slate-800">
+            <label className="text-[14px] font-bold text-slate-800 block">
               Название:
             </label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-white/80 border border-pink-200 text-sm text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-pink-400"
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-white/85 border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
               placeholder="Название папки или подборки"
               required
             />
           </div>
 
-          {/* New Scheduled Publication Date */}
-          <div className="space-y-1.5">
-            <label className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-              <Calendar className="w-4 h-4 text-sky-600" />
-              <span>Новая дата и время публикации:</span>
-            </label>
-            <input
-              type="datetime-local"
-              value={scheduledAt}
-              onChange={(e) => setScheduledAt(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-white/80 border border-pink-200 text-sm text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-pink-400"
-              required
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-[14px] font-bold text-slate-800 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>Дата публикации (МСК):</span>
+              </label>
+              <input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/85 border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[14px] font-bold text-slate-800 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-pink-600 shrink-0" />
+                <span>Минимум каналов:</span>
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={minParticipants}
+                onChange={(e) => setMinParticipants(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/85 border border-pink-200 text-[14px] text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-pink-400"
+                required
+              />
+            </div>
           </div>
 
-          {/* Repeat post for Folder */}
           {isFolder && (
-            <div className="p-3.5 rounded-2xl bg-white/60 border border-pink-200/80 space-y-3">
-              <label className="flex items-center gap-2.5 cursor-pointer text-sm font-bold text-slate-800">
+            <div className="p-3.5 rounded-2xl bg-white/75 border border-pink-200/80 space-y-2.5">
+              <label className="text-[14px] font-bold text-slate-800 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-orange-600 shrink-0" />
+                <span>Окончание набора каналов (МСК):</span>
+              </label>
+              <input
+                type="datetime-local"
+                value={recruitmentDeadlineAt}
+                onChange={(e) => setRecruitmentDeadlineAt(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl bg-white/90 border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
+              />
+              <div className="flex flex-wrap gap-2">
+                {([1, 3, 24] as const).map((hrs) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    onClick={() => applyDeadlinePreset(hrs)}
+                    className="px-3 py-1.5 rounded-xl text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white hover:opacity-95 transition-all cursor-pointer"
+                  >
+                    За {hrs === 1 ? '1 час' : hrs === 3 ? '3 часа' : '24 часа'}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[14px] text-slate-600">
+                Спонсорские каналы также учитываются в минимальном пороге. Если минимум не набран к дедлайну — папка автоматически перенесётся на 1 неделю.
+              </p>
+            </div>
+          )}
+
+          {isFolder && (
+            <div className="p-3.5 rounded-2xl bg-white/75 border border-pink-200/80 space-y-3">
+              <label className="flex items-center gap-2.5 cursor-pointer text-[14px] font-bold text-slate-800">
                 <input
                   type="checkbox"
                   checked={repeatEnabled}
@@ -221,57 +288,54 @@ export default function ReanimateModal({
 
               {repeatEnabled && (
                 <div className="space-y-1.5 pt-1">
-                  <label className="text-[14px] font-semibold text-slate-700 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-orange-600" />
-                    <span>Дата и время повторного поста:</span>
+                  <label className="text-[14px] font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span>Дата и время повторного поста (МСК):</span>
                   </label>
                   <input
                     type="datetime-local"
                     value={repeatScheduledAt}
                     onChange={(e) => setRepeatScheduledAt(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-white/80 border border-pink-200 text-sm text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-pink-400"
+                    className="w-full px-3.5 py-2 rounded-xl bg-white/90 border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
                   />
                 </div>
               )}
             </div>
           )}
 
-          {/* Post Text */}
           <div className="space-y-1.5">
-            <label className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-              <FileText className="w-4 h-4 text-orange-600" />
+            <label className="text-[14px] font-bold text-slate-800 flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-orange-600 shrink-0" />
               <span>Текст поста:</span>
             </label>
             <textarea
               rows={4}
               value={postText}
               onChange={(e) => setPostText(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-white/80 border border-pink-200 text-sm text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-pink-400"
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-white/85 border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
               placeholder="Рекламный текст публикации"
             />
           </div>
 
-          {/* Actions */}
           <div className="pt-3 border-t border-pink-200/80 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="w-full sm:w-auto px-5 py-2.5 rounded-2xl text-sm font-bold bg-white/80 border border-pink-200 text-slate-700 hover:bg-white transition-all cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 rounded-2xl text-[14px] font-bold bg-white/85 border border-pink-200 text-slate-800 hover:bg-white transition-all cursor-pointer"
             >
               Отмена
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full sm:w-auto px-5 py-2.5 rounded-2xl text-sm font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-sky-500 text-white shadow-md hover:opacity-95 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto px-5 py-2.5 rounded-2xl text-[14px] font-bold bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-sky-500 text-white shadow-md hover:opacity-95 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4 shrink-0" />
               <span>{isSubmitting ? 'Реанимация...' : 'Реанимировать и разослать инвайты'}</span>
             </button>
           </div>
         </form>
-
       </div>
     </div>
   );

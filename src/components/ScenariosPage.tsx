@@ -281,6 +281,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     templateId: string;
     category: string;
     targetChannels: string[];
+    customTemplate?: { title: string; prompt: string };
   }) => {
     const newScen = createDefaultWorkflow(
       params.name,
@@ -288,7 +289,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       channels,
       params.format,
       params.templateId,
-      params.targetChannels
+      params.targetChannels,
+      params.customTemplate
     );
     setIsCreateModalOpen(false);
     setNameError(null);
@@ -400,6 +402,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     testProgress,
     isExecutingWorkflow,
     duplicatingScenarioId,
+    handleStopScenarioRun,
     handleRunWholeScenario,
     handleRunNodeOrChainTest,
     handleDuplicateScenario
@@ -639,6 +642,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
               setIsCatalogOpen(true);
             }}
             onRunScenario={handleRunWholeScenario}
+            onStopScenario={handleStopScenarioRun}
             onSaveScenario={() => {
               handleSaveScenario();
             }}
@@ -649,6 +653,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
           <ScenarioLiveTestBanner
             testProgress={testProgress}
             dbTestResults={dbTestResults}
+            onStopRun={handleStopScenarioRun}
             onOpenResultByNodeId={(nodeId) => {
               const found = currentScenario.nodes?.find((n) => n.id === nodeId);
               if (found) setResultModalNode(found);
@@ -694,6 +699,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
 
       <ScenarioCreateModal
         isOpen={isCreateModalOpen}
+        userId={activeUserId}
         existingScenarios={scenarios}
         channels={channels}
         onClose={() => setIsCreateModalOpen(false)}
@@ -742,6 +748,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
             flushPendingSave();
             setResultModalNode(node);
           }}
+          onStopTest={handleStopScenarioRun}
           onOpenHelp={openHelp}
         />
       )}
@@ -753,6 +760,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         isTesting={isTestingNode}
         testProgress={testProgress}
         liveResults={dbTestResults}
+        onStopTest={handleStopScenarioRun}
         onOpenStepResult={(nodeId) => {
           const found = currentScenario?.nodes?.find((n) => n.id === nodeId);
           if (found) setResultModalNode(found);

@@ -32,8 +32,11 @@ import {
 import { runFullScenarioGraphExecution } from './runners/scenarioFullRunner';
 import {
   buildV2TextStylingContext,
-  executeBeautyPostNode
+  executeBeautyPostNode,
+  runV2BeautyAiPolishPass
 } from './styling/beautyPostRunner';
+import { resolvePostStyleForScenario } from './styling/postStylesDb';
+import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
 import { getPricingConfigFromDb } from '../pricing/pricingService';
 import { formatIirkyCount } from '../../shared/pricingConfig';
 import {
@@ -41,6 +44,10 @@ import {
   getRequiredScenarioPrompt,
   renderPromptTemplate
 } from './prompts/scenarioPromptsRepo';
+import { throwIfAborted } from '../protalk/protalkBotTransport';
+import { truncateToLastSentenceFit } from '../../shared/humanPrompts/sentenceClamp';
+import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
+import { recordTemplateExampleFromGeneration } from '../templates/templateExampleTracker';
 
 export {
   resolveImageNodeFnMode,
@@ -150,7 +157,7 @@ export async function executeSingleScenarioNode(params: {
   isTestRun: boolean;
   allowLivePublishInTest?: boolean;
   runStartedAt: Date;
-  scenarioMeta?: {
+    scenarioMeta?: {
     id?: string;
     name?: string;
     category?: string;
@@ -158,6 +165,7 @@ export async function executeSingleScenarioNode(params: {
     messageFormat?: 'v2' | 'rich';
   };
   onSubProgress?: (fraction: number, detail: string) => void;
+  signal?: AbortSignal;
 }): Promise<{
   output: Record<string, any>;
   message: string;
@@ -176,8 +184,10 @@ export async function executeSingleScenarioNode(params: {
     allowLivePublishInTest,
     runStartedAt,
     scenarioMeta,
-    onSubProgress
+    onSubProgress,
+    signal
   } = params;
+  throwIfAborted(signal);
   const nodeType = node.type;
   const config = node.config || {};
   onSubProgress?.(0.15, `Подготовка входного контекста блока «${node.title}»...`);
@@ -265,7 +275,8 @@ export async function executeSingleScenarioNode(params: {
       excludeHistory,
       historyDaysLimit,
       upstreamContext: handoff.formattedPayloadText,
-      userId: cleanUserId
+      userId: cleanUserId,
+      signal
     });
     runningContext.topic = newTopic;
     runningContext.title = newTopic;
@@ -312,7 +323,8 @@ export async function executeSingleScenarioNode(params: {
       targetAudience: expandedAudience,
       topicKeywords: expandedKeywords,
       upstreamContext: handoff.formattedPayloadText,
-      userId: cleanUserId
+      userId: cleanUserId,
+      signal
     });
     runningContext.topic = fastTopic;
     runningContext.title = fastTopic;
@@ -377,22 +389,46 @@ export async function executeSingleScenarioNode(params: {
     const filledPrompt = rawInstruction
       ? applyScenarioTemplateVariables(rawInstruction, textMacroVars).trim()
       : '';
-    const expandedPostStyle = applyScenarioTemplateVariables(
-      String(config.postStyle || 'Стандартный экспертный'),
-      textMacroVars
-    ).trim();
-    const expandedStyleDesc = applyScenarioTemplateVariables(
-      String(config.styleDesc || 'Экспертный стиль'),
-      textMacroVars
-    ).trim();
+    const rawStyleId = String(config.postStyleId || '').trim();
+    const isNoneStyle =
+      rawStyleId === 'none' ||
+      String(config.postStyle || '').trim().toLowerCase() === 'не выбрано';
+    const expandedPostStyle = isNoneStyle
+      ? 'Не выбрано'
+      : applyScenarioTemplateVariables(
+          String(config.postStyle || 'Стандартный экспертный'),
+          textMacroVars
+        ).trim();
+    const expandedStyleDesc = isNoneStyle
+      ? applyScenarioTemplateVariables(
+          String(config.stylePromptOverride || config.styleDesc || ''),
+          textMacroVars
+        ).trim()
+      : applyScenarioTemplateVariables(
+          String(config.styleDesc || 'Экспертный стиль'),
+          textMacroVars
+        ).trim();
 
+    const hasV2Beauty = format === 'v2' && hasConfiguredV2BeautyStep(config);
     const v2Styling =
-      format === 'v2'
+      format === 'v2' && hasV2Beauty
         ? await buildV2TextStylingContext({
             config,
             macroVars: textMacroVars,
             topic,
             cleanUserId
+          })
+        : null;
+    const directResolvedStyle =
+      !v2Styling && !isNoneStyle
+        ? await resolvePostStyleForScenario({
+            styleId: rawStyleId,
+            styleTitle: expandedPostStyle,
+            stylePromptOverride: applyScenarioTemplateVariables(
+              String(config.stylePromptOverride || ''),
+              textMacroVars
+            ).trim(),
+            userId: cleanUserId
           })
         : null;
 
@@ -403,9 +439,11 @@ export async function executeSingleScenarioNode(params: {
     const uniqueHistory =
       memLimit > 0 ? collectRecentAuthorHistory(cleanUserId).slice(0, memLimit) : [];
     onSubProgress?.(
-      0.45,
+      format === 'v2' && hasV2Beauty ? 0.22 : 0.45,
       format === 'v2'
-        ? `Генерация и красивое оформление поста v2 (${v2Styling?.presetTitle || 'стандарт'})...`
+        ? hasV2Beauty
+          ? `Шаг 1/2: Генерация основного текста поста v2...`
+          : 'Генерация текста поста v2 (без доп. ИИ-оформления)...'
         : 'Написание текста поста (Rich)...'
     );
     const resText = await generateProkhorPrompt(
@@ -421,10 +459,17 @@ export async function executeSingleScenarioNode(params: {
         minChars: config.minChars ? Number(config.minChars) : undefined,
         maxChars,
         messageFormat: format,
-        postStyle: v2Styling?.resolvedStyleTitle || expandedPostStyle || 'Стандартный экспертный',
-        styleDesc: v2Styling?.resolvedStylePrompt || expandedStyleDesc || 'Экспертный стиль',
+        postStyle:
+          v2Styling?.resolvedStyleTitle ||
+          directResolvedStyle?.title ||
+          expandedPostStyle ||
+          'Стандартный экспертный',
+        styleDesc: v2Styling
+          ? v2Styling.resolvedStylePrompt
+          : directResolvedStyle?.prompt || expandedStyleDesc,
         needImagePrompt,
         imagePromptMaxChars,
+        deferBudgetGuard: hasV2Beauty,
         beautyVars: v2Styling
           ? {
               presetTitle: v2Styling.presetTitle,
@@ -437,8 +482,10 @@ export async function executeSingleScenarioNode(params: {
           : undefined,
         structureFlags: {
           includeHeading:
-            format === 'v2' && v2Styling
-              ? v2Styling.includeTopicHeading
+            format === 'v2'
+              ? config.includeTopicHeading !== undefined
+                ? Boolean(config.includeTopicHeading)
+                : config.richIncludeHeadings !== false
               : config.richIncludeHeadings !== false,
           includeLists: config.richIncludeLists !== false,
           includeChecklist: Boolean(config.richIncludeChecklist),
@@ -448,45 +495,125 @@ export async function executeSingleScenarioNode(params: {
           includeCallout: Boolean(config.richIncludeCallout),
           includeRichButtons: Boolean(config.richIncludeButtons)
         },
-        userId: cleanUserId
+        userId: cleanUserId,
+        signal
       }
     );
+    throwIfAborted(signal);
 
-    const rawUnescaped = enforceParagraphsAndRichBlocks(
-      format === 'rich'
-        ? normalizeRichGeneratedMarkdown(resText.content)
-        : removeMarkdownEscaping(resText.content),
-      format
+    const rawUnescapedPass1 = sanitizeSlopCliches(
+      enforceParagraphsAndRichBlocks(
+        format === 'rich'
+          ? normalizeRichGeneratedMarkdown(resText.content)
+          : removeMarkdownEscaping(resText.content),
+        format
+      )
     );
-    const effectiveV2Limit = v2MediaInfo.hasMedia
-      ? Math.min(maxChars, maxLimit)
-      : Math.min(maxLimit, Math.max(250, maxChars + 450));
-    const cleanedText =
+
+    let cleanedText =
       format === 'v2'
-        ? clampV2MediaCaptionText(rawUnescaped, effectiveV2Limit)
-        : rawUnescaped.slice(0, maxLimit);
+        ? truncateToLastSentenceFit(rawUnescapedPass1, Math.min(maxChars, maxLimit), 'v2')
+        : truncateToLastSentenceFit(rawUnescapedPass1, Math.min(maxChars, maxLimit), 'rich');
+    let beautyPassExecuted = false;
+
+    // Pass 2 (V2 only, OPTIONAL): strictly awaited ONLY if beauty formatting or formatting template is configured
+    if (format === 'v2' && hasV2Beauty) {
+      const targetMin = config.minChars
+        ? Math.min(maxChars, Math.max(150, Number(config.minChars)))
+        : Math.max(150, Math.round(maxChars * 0.78));
+      const beautyResult = await runV2BeautyAiPolishPass({
+        sourceText: rawUnescapedPass1,
+        topic: resText.title || topic,
+        config,
+        macroVars: textMacroVars,
+        cleanUserId,
+        targetMinChars: targetMin,
+        targetMaxChars: maxChars,
+        hardCeiling: maxLimit,
+        hasMediaCaption: v2MediaInfo.hasMedia,
+        v2Styling: v2Styling || undefined,
+        onSubProgress,
+        signal
+      });
+      cleanedText = truncateToLastSentenceFit(
+        sanitizeSlopCliches(beautyResult.text),
+        Math.min(maxChars, maxLimit),
+        'v2'
+      );
+      beautyPassExecuted = true;
+    }
+
     const finalTitle = resText.title || topic;
     runningContext.title = finalTitle;
     runningContext.topic = runningContext.topic || finalTitle;
     runningContext.text = cleanedText;
     runningContext.messageFormat = format;
+    runningContext.includeTitleInPost = false;
+    const effectiveStyleId =
+      config.postStyleId && String(config.postStyleId) !== 'none'
+        ? String(config.postStyleId)
+        : runningContext.styleMeta?.styleId;
+    const effectiveStyleTitle =
+      (v2Styling?.resolvedStyleTitle && v2Styling.resolvedStyleTitle !== 'Не выбрано'
+        ? v2Styling.resolvedStyleTitle
+        : expandedPostStyle && expandedPostStyle !== 'Не выбрано'
+        ? expandedPostStyle
+        : undefined) || runningContext.styleMeta?.styleTitle;
+
+    runningContext.styleMeta = {
+      ...(runningContext.styleMeta || {}),
+      styleId: effectiveStyleId,
+      styleTitle: effectiveStyleTitle,
+      styleCategory: 'post_style',
+      structureId:
+        config.v2LayoutPreset && config.v2LayoutPreset !== 'none'
+          ? String(config.v2LayoutPreset)
+          : config.richLayoutPreset && config.richLayoutPreset !== 'none'
+          ? String(config.richLayoutPreset)
+          : runningContext.styleMeta?.structureId,
+      scenarioId: scenarioMeta?.id || runningContext.styleMeta?.scenarioId,
+      messageFormat: format
+    };
+    void recordTemplateExampleFromGeneration({
+      templateIds: [
+        effectiveStyleId,
+        config.v2LayoutPreset,
+        config.richLayoutPreset,
+        scenarioMeta?.id
+      ],
+      text: cleanedText
+    });
     if (config.linkPreviewEnabled !== undefined) {
       runningContext.linkPreviewEnabled = config.linkPreviewEnabled;
     }
     if (resText.imagePrompt) runningContext.imagePrompt = resText.imagePrompt;
 
     const pricing = getPricingConfigFromDb();
+    const actualCost =
+      format === 'rich'
+        ? pricing.scenarioAi.textGeneration
+        : beautyPassExecuted
+        ? pricing.scenarioAi.textGenerationV2
+        : pricing.scenarioAi.textGeneration;
+
     return {
       output: {
         title: finalTitle,
         topic: runningContext.topic,
         text: cleanedText,
         messageFormat: format,
+        v2BeautyApplied: beautyPassExecuted,
         linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+        includeTitleInPost: false,
         imagePrompt: resText.imagePrompt
       },
-      message: `Текст поста (${format === 'rich' ? 'Rich' : 'v2'}) сгенерирован: ${cleanedText.length} симв.`,
-      actualCost: pricing.scenarioAi.textGeneration
+      message:
+        format === 'rich'
+          ? `Текст поста (Rich) сгенерирован: ${cleanedText.length} симв.`
+          : beautyPassExecuted
+          ? `Текст v2 сгенерирован и оформлен в 2 шага ИИ: ${cleanedText.length} симв.`
+          : `Текст v2 сгенерирован (1 шаг без доп. оформления): ${cleanedText.length} симв.`,
+      actualCost
     };
   }
 
@@ -505,7 +632,8 @@ export async function executeSingleScenarioNode(params: {
       partsCount,
       splitMode,
       preserveHeadings: keepHeadings,
-      userId: cleanUserId
+      userId: cleanUserId,
+      signal
     });
     runningContext.parts = parts;
     runningContext.keepPartHeadings = keepHeadings;
@@ -549,6 +677,7 @@ export async function executeSingleScenarioNode(params: {
     if (shouldProcessParts) {
       const updatedParts: ScenarioRichPart[] = [];
       for (let pIdx = 0; pIdx < partsInCtx.length; pIdx++) {
+        throwIfAborted(signal);
         const part = partsInCtx[pIdx];
         onSubProgress?.(
           Math.min(0.92, 0.2 + (pIdx / partsInCtx.length) * 0.72),
@@ -574,7 +703,8 @@ export async function executeSingleScenarioNode(params: {
           mediaType: downstreamTargets.mediaType,
           partIndex: part.index,
           isPerPart: true,
-          userId: cleanUserId
+          userId: cleanUserId,
+          signal
         });
         updatedParts.push({ ...part, imagePrompt: partPrompt });
       }
@@ -619,7 +749,8 @@ export async function executeSingleScenarioNode(params: {
       aspectRatio: downstreamTargets.aspectRatio,
       mediaType: downstreamTargets.mediaType,
       isPerPart: false,
-      userId: cleanUserId
+      userId: cleanUserId,
+      signal
     });
     const pricing = getPricingConfigFromDb();
     const promptCost = pricing.scenarioAi.imagePromptPerItem;
@@ -648,7 +779,8 @@ export async function executeSingleScenarioNode(params: {
       handoff,
       cleanUserId,
       settings,
-      onSubProgress
+      onSubProgress,
+      signal
     });
   }
 
@@ -664,12 +796,13 @@ export async function executeSingleScenarioNode(params: {
           runningContext.signature
       );
 
+    const includeMainTitleInAssemble =
+      config.includeMainTitle !== false && config.assembleIncludeTitle !== false;
     const assembled = assembleRichPartsIntoMessage({
       title: runningContext.title || runningContext.topic,
       parts: Array.isArray(runningContext.parts) ? runningContext.parts : [],
       fallbackText: runningContext.text || '',
-      includeTitle:
-        config.includeMainTitle !== false && config.assembleIncludeTitle !== false,
+      includeTitle: includeMainTitleInAssemble,
       includePartHeadings: runningContext.keepPartHeadings !== false,
       headingLevel: config.assembleHeadingLevel || 'h2',
       separator: config.partSeparator || config.assembleSeparator || 'blank_line',
@@ -689,6 +822,7 @@ export async function executeSingleScenarioNode(params: {
     runningContext.text = assembled;
     runningContext.messageFormat = 'rich';
     runningContext.richAssembled = true;
+    runningContext.includeTitleInPost = false;
     if (effectiveSignature) {
       runningContext.signature = effectiveSignature;
     }
@@ -699,6 +833,7 @@ export async function executeSingleScenarioNode(params: {
         text: assembled,
         messageFormat: 'rich',
         richAssembled: true,
+        includeTitleInPost: false,
         partsMerged: Array.isArray(runningContext.parts) ? runningContext.parts.length : 1,
         imageUrls: runningContext.imageUrls || [],
         signature: effectiveSignature,
@@ -774,6 +909,7 @@ export async function executeSingleScenarioNode(params: {
 
     const generatedList: string[] = [];
     for (let i = 0; i < batchCount; i++) {
+      throwIfAborted(signal);
       onSubProgress?.(
         Math.min(0.92, 0.2 + (i / batchCount) * 0.72),
         batchCount > 1
@@ -817,7 +953,8 @@ export async function executeSingleScenarioNode(params: {
         generation_mode: config.mode || config.generation_mode,
         debug: Boolean(config.debug),
         skipBilling: true,
-        skipHiddenRule: true
+        skipHiddenRule: true,
+        signal
       });
       if (!fnRes.ok || !fnRes.imageUrl) {
         throw new Error(fnRes.error || 'Ошибка генерации изображения');
@@ -836,6 +973,16 @@ export async function executeSingleScenarioNode(params: {
     runningContext.attachmentType =
       batchCount > 1 && runningContext.messageFormat !== 'rich' ? 'album' : 'photo';
     runningContext.imagePrompt = basePrompt;
+    runningContext.styleMeta = {
+      ...(runningContext.styleMeta || {}),
+      imageStyleId:
+        (config.imageStyleId && String(config.imageStyleId) !== 'none' ? String(config.imageStyleId) : undefined) ||
+        runningContext.styleMeta?.imageStyleId
+    };
+    void recordTemplateExampleFromGeneration({
+      templateIds: [config.imageStyleId, config.albumTemplateId, scenarioMeta?.id],
+      mediaUrls: generatedList
+    });
 
     const pricing = getPricingConfigFromDb();
     const cost621 = Number(pricing?.imageModels?.func_621 ?? settings?.costImage621Iirky ?? settings?.costImageNoTextIirky ?? 5);
@@ -1014,7 +1161,8 @@ export async function executeSingleScenarioNode(params: {
         targetUrls: expandedTargetUrls,
         existingRows: expandButtonsRows(config.inlineButtons),
         tone: rawTone ? applyScenarioTemplateVariables(rawTone, baseMacroVars).trim() : undefined,
-        userId: cleanUserId
+        userId: cleanUserId,
+        signal
       });
       const pricing = getPricingConfigFromDb();
       const btnCost = pricing.textAi.inlineButtons;
@@ -1047,7 +1195,8 @@ export async function executeSingleScenarioNode(params: {
       allNodes,
       cleanUserId,
       scenarioFormat: activeFmt,
-      onSubProgress
+      onSubProgress,
+      signal
     });
   }
 
@@ -1103,7 +1252,8 @@ export async function executeSingleScenarioNode(params: {
       isTestRun,
       allowLivePublishInTest,
       runStartedAt: runStartedAt || (runningContext.runStartedAt ? new Date(runningContext.runStartedAt) : new Date()),
-      scenarioMeta
+      scenarioMeta,
+      signal
     });
   }
 

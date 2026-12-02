@@ -14,7 +14,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Eye
+  Eye,
+  Square
 } from 'lucide-react';
 import {
   Scenario,
@@ -152,6 +153,7 @@ interface ScenarioEditorToolbarProps {
   onOpenIirkaEditor: () => void;
   onOpenCatalog: () => void;
   onRunScenario: () => void;
+  onStopScenario?: () => void;
   onSaveScenario: () => void;
 }
 
@@ -169,6 +171,7 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
   onOpenIirkaEditor,
   onOpenCatalog,
   onRunScenario,
+  onStopScenario,
   onSaveScenario
 }) => {
   return (
@@ -242,21 +245,32 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
             onClick={onOpenCatalog}
           />
 
-          <ResponsiveActionBtn
-            variant="outline"
-            showLabelFrom="md"
-            icon={
-              isExecutingWorkflow ? (
-                <Loader2 size={16} className="animate-spin" />
-              ) : (
-                <Play size={16} />
-              )
-            }
-            label={`Запуск (${totalWorkflowCost})`}
-            title={`Запустить весь сценарий (${totalWorkflowCost} Иирок)`}
-            disabled={isExecutingWorkflow || Boolean(nameError)}
-            onClick={onRunScenario}
-          />
+          {isExecutingWorkflow && onStopScenario ? (
+            <ResponsiveActionBtn
+              variant="danger"
+              showLabelFrom="sm"
+              icon={<Square size={15} fill="currentColor" />}
+              label="Остановить"
+              title="Остановить выполнение сценария без списания Иирок"
+              onClick={onStopScenario}
+            />
+          ) : (
+            <ResponsiveActionBtn
+              variant="outline"
+              showLabelFrom="md"
+              icon={
+                isExecutingWorkflow ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Play size={16} />
+                )
+              }
+              label={`Запуск (${totalWorkflowCost})`}
+              title={`Запустить весь сценарий (${totalWorkflowCost} Иирок)`}
+              disabled={isExecutingWorkflow || Boolean(nameError)}
+              onClick={onRunScenario}
+            />
+          )}
 
           <ResponsiveActionBtn
             variant="vivid"
@@ -284,7 +298,8 @@ export const ScenarioLiveTestBanner: React.FC<{
   testProgress: ScenarioTestProgressState | null;
   dbTestResults?: Record<string, ScenarioNodeTestRecord>;
   onOpenResultByNodeId?: (nodeId: string) => void;
-}> = ({ testProgress, dbTestResults, onOpenResultByNodeId }) => {
+  onStopRun?: () => void;
+}> = ({ testProgress, dbTestResults, onOpenResultByNodeId, onStopRun }) => {
   if (!testProgress || !testProgress.isRunning) return null;
 
   const pct = Math.min(100, Math.max(0, testProgress.percent));
@@ -304,7 +319,19 @@ export const ScenarioLiveTestBanner: React.FC<{
           </div>
         </div>
 
-        <span className="text-[17px] font-bold text-pink-700 shrink-0">{pct}%</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[17px] font-bold text-pink-700 shrink-0">{pct}%</span>
+          {onStopRun && (
+            <ResponsiveActionBtn
+              variant="danger"
+              showLabelFrom="always"
+              icon={<Square size={14} fill="currentColor" />}
+              label="Остановить"
+              title="Остановить выполнение сценария в реальном времени"
+              onClick={onStopRun}
+            />
+          )}
+        </div>
       </div>
 
       <div className="w-full h-3 rounded-full bg-white/85 border border-pink-300 overflow-hidden">

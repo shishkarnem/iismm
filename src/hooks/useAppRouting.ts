@@ -72,7 +72,7 @@ export function isPublicGuestRoute(rawPath: string): boolean {
     return true;
   }
 
-  if (path.startsWith('/reset-password')) return true;
+  if (path.startsWith('/reset-password') || path.startsWith('/unsubscribe')) return true;
 
   return false;
 }

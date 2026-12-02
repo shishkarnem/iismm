@@ -3,6 +3,7 @@ import { applyScenarioTemplateVariables, buildScenarioMacroContext } from '../sc
 import { ScenarioRichPart } from '../../../types';
 import { getPricingConfigFromDb } from '../../pricing/pricingService';
 import { getRequiredScenarioPrompt, renderPromptTemplate } from '../prompts/scenarioPromptsRepo';
+import { throwIfAborted } from '../../protalk/protalkBotTransport';
 
 export function resolveImageNodeFnMode(
   type: string,
@@ -34,8 +35,10 @@ export async function executeRichPartVisualNode(params: {
   cleanUserId: string;
   settings: any;
   onSubProgress?: (fraction: number, detail: string) => void;
+  signal?: AbortSignal;
 }): Promise<{ output: Record<string, any>; message: string; actualCost: number }> {
-  const { nodeType, config, runningContext, handoff, cleanUserId, settings, onSubProgress } = params;
+  const { nodeType, config, runningContext, handoff, cleanUserId, settings, onSubProgress, signal } = params;
+  throwIfAborted(signal);
   const genMode = resolveImageNodeFnMode(nodeType, config);
   const visualKind: 'image' | 'slideshow' | 'collage' =
     nodeType === 'rich_part_slideshow'
@@ -106,6 +109,7 @@ export async function executeRichPartVisualNode(params: {
 
   const updatedParts: ScenarioRichPart[] = [];
   for (let pIdx = 0; pIdx < partsList.length; pIdx++) {
+    throwIfAborted(signal);
     const part = partsList[pIdx];
     if (!selectedNums.includes(part.index)) {
       updatedParts.push(part);
@@ -133,6 +137,7 @@ export async function executeRichPartVisualNode(params: {
 
     const urlsForPart: string[] = [];
     for (let f = 0; f < perPartCount; f++) {
+      throwIfAborted(signal);
       onSubProgress?.(
         Math.min(0.92, 0.12 + (generatedImagesCount / totalExpectedImages) * 0.8),
         `Каскад: генерация кадра ${generatedImagesCount + 1} из ${totalExpectedImages} (часть ${part.index}, ${effectiveAspect})...`
@@ -179,7 +184,8 @@ export async function executeRichPartVisualNode(params: {
         generation_mode: config.mode || config.generation_mode,
         debug: Boolean(config.debug),
         skipBilling: true,
-        skipHiddenRule: true
+        skipHiddenRule: true,
+        signal
       });
       if (!fnRes.ok || !fnRes.imageUrl) {
         throw new Error(fnRes.error || `Ошибка каскадной генерации визуала для части ${part.index}`);

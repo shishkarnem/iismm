@@ -315,7 +315,7 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
                   : 'text-slate-700 hover:bg-pink-50/80'
               }`}
             >
-              V2
+              v2
             </button>
             <button
               type="button"
@@ -336,7 +336,7 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
 
         <OnboardingFormattedTextField
           label={`Текст публикации (режим разметки: ${
-            postFormat === 'rich' ? 'Rich' : 'Telegram V2'
+            postFormat === 'rich' ? 'Rich' : 'Telegram v2'
           })`}
           format={postFormat}
           userId={userId}

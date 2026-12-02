@@ -11,7 +11,7 @@ interface BottomNavbarProps {
 }
 
 export default function BottomNavbar({ currentPath, onNavigate, userId = '16926299042' }: BottomNavbarProps) {
-  const postsCabinetPath = `/posts${userId || '16926299042'}`;
+  const postsCabinetPath = `/posts${userId || '16926299042'}/redactor`;
 
   const navItems = [
     { label: 'Профиль', path: '/profile', icon: <User className="w-5 h-5 text-orange-500" /> },

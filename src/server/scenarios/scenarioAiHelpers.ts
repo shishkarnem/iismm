@@ -6,6 +6,10 @@ import {
   normalizeLayoutRule
 } from '../db/promptsTable';
 import { callProTalkBotApi, removeMarkdownEscaping } from '../protalk';
+import {
+  ProTalkBotError,
+  throwIfAborted
+} from '../protalk/protalkBotTransport';
 import { enforceParagraphsAndRichBlocks } from '../formatting/textParagraphFormatter';
 import { ScenarioHandoffMode, ScenarioInputScope, ScenarioRichPart } from '../../types';
 import {
@@ -39,7 +43,9 @@ export async function generateFastTopic1Iirka(params: {
   topicKeywords?: string;
   upstreamContext?: string;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
+  throwIfAborted(params.signal);
   const category = (params.topicCategory || 'Технологии и нейросети').trim();
   const angleMap: Record<string, string> = {
     guide: 'практическая пошаговая инструкция',
@@ -55,32 +61,31 @@ export async function generateFastTopic1Iirka(params: {
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic_category: category,
     topic_angle: angleDesc,
-    target_audience: String(params.targetAudience || '').trim(),
-    topic_keywords: String(params.topicKeywords || '').trim(),
-    upstream_context: String(params.upstreamContext || '').trim().slice(0, 600)
+    target_audience: String(params.targetAudience || '').trim().slice(0, 100),
+    topic_keywords: String(params.topicKeywords || '').trim().slice(0, 120),
+    upstream_context: String(params.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160)
   });
   const prompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
   const { botId, botToken } = getProTalkCreds();
-  if (botId && botToken) {
-    try {
-      const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId);
-      const cleaned = stripAllCapsLock(
-        removeMarkdownEscaping(raw)
-          .split('\n')[0]
-          .replace(/^\s*\d+[.)]\s+/, '')
-          .replace(/^[#"«»'\-\s]+|[#"«»'\s]+$/g, '')
-          .trim()
-      ).slice(0, 140);
-      if (cleaned.length >= 6) {
-        return cleaned;
-      }
-    } catch (err: any) {
-      console.warn('[Scenario Fast Topic] ProTalk fallback:', err?.message);
-    }
+  if (!botId || !botToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для генерации темы.');
   }
 
-  return stripAllCapsLock(`Свежая тема в рубрике «${category}»`).slice(0, 90);
+  const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId, {
+    signal: params.signal
+  });
+  const cleaned = stripAllCapsLock(
+    removeMarkdownEscaping(raw)
+      .split('\n')[0]
+      .replace(/^\s*\d+[.)]\s+/, '')
+      .replace(/^[#"«»'\-\s]+|[#"«»'\s]+$/g, '')
+      .trim()
+  ).slice(0, 140);
+  if (cleaned.length < 6) {
+    throw new ProTalkBotError('Нейросеть вернула слишком короткую или пустую тему. Иирки не списаны.', raw);
+  }
+  return cleaned;
 }
 
 /**
@@ -98,7 +103,9 @@ export async function generateImagePrompt1Iirka(params: {
   partIndex?: number;
   isPerPart?: boolean;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
+  throwIfAborted(params.signal);
   const fnMode = params.targetFunctionMode || 'func_621';
   const isPro791 = fnMode === 'func_791';
   const maxPromptChars = isPro791 ? 5000 : 450;
@@ -141,27 +148,21 @@ export async function generateImagePrompt1Iirka(params: {
   const prompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
   const { botId, botToken } = getProTalkCreds();
-  if (botId && botToken) {
-    try {
-      const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId);
-      const cleaned = stripAllCapsLock(removeMarkdownEscaping(raw).replace(/\s+/g, ' ').trim()).slice(
-        0,
-        maxResultLen
-      );
-      if (cleaned.length >= 15) {
-        return cleaned;
-      }
-    } catch (err: any) {
-      console.warn('[Scenario Image Prompt] ProTalk fallback:', err?.message);
-    }
+  if (!botId || !botToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для генерации промпта изображения.');
   }
 
-  return stripAllCapsLock(
-    `Детальная иллюстрация по теме «${(title || bodySnippet.slice(0, 70) || 'экспертный материал').slice(0, 90)}»: ${bodySnippet.slice(
-      0,
-      isPro791 ? 450 : 160
-    )}. Стиль: ${stylePreset.slice(0, 120)}.`
-  ).slice(0, maxResultLen);
+  const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId, {
+    signal: params.signal
+  });
+  const cleaned = stripAllCapsLock(removeMarkdownEscaping(raw).replace(/\s+/g, ' ').trim()).slice(
+    0,
+    maxResultLen
+  );
+  if (cleaned.length < 15) {
+    throw new ProTalkBotError('Нейросеть вернула слишком короткий промпт для картинки. Иирки не списаны.', raw);
+  }
+  return cleaned;
 }
 
 /**
@@ -331,7 +332,9 @@ export async function splitRichTextIntoParts(params: {
   splitMode?: 'ai_semantic' | 'headings_paragraphs';
   preserveHeadings?: boolean;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<ScenarioRichPart[]> {
+  throwIfAborted(params.signal);
   const count = Math.min(10, Math.max(1, Number(params.partsCount || 3)));
   const preserveHeadings = params.preserveHeadings !== false;
   const source = normalizeRichGeneratedMarkdown(params.text);
@@ -356,46 +359,46 @@ export async function splitRichTextIntoParts(params: {
   const prompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
   const { botId, botToken } = getProTalkCreds();
-  if (botId && botToken) {
-    try {
-      const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId);
-      const jsonMatch = raw.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const validParts: ScenarioRichPart[] = parsed
-            .slice(0, 10)
-            .map((item: any, idx: number) => {
-              const cleanedChunk = normalizeRichGeneratedMarkdown(String(item?.text || ''));
-              const stripped = stripLeadingMarkdownHeading(cleanedChunk);
-              const candidateHeading = item?.heading
-                ? stripAllCapsLock(String(item.heading).replace(/^#+\s*/, '').trim())
-                : stripped.extractedHeading;
-              let bodyText = stripped.bodyWithoutHeading || cleanedChunk;
-              if (candidateHeading && bodyText) {
-                const escaped = candidateHeading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                bodyText = bodyText
-                  .replace(new RegExp(`^(?:#{1,4}\\s+|\\*\\*)?${escaped}(?:\\*\\*)?\\s*\\n*`, 'i'), '')
-                  .trim();
-              }
-              return {
-                index: idx + 1,
-                heading: preserveHeadings && candidateHeading ? candidateHeading : undefined,
-                text: bodyText || cleanedChunk
-              };
-            })
-            .filter((p) => p.text.length > 0);
-          if (validParts.length > 0) {
-            return validParts;
+  if (!botId || !botToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для смыслового разбиения текста.');
+  }
+
+  const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId, {
+    signal: params.signal
+  });
+  const jsonMatch = raw.match(/\[[\s\S]*\]/);
+  if (jsonMatch) {
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const validParts: ScenarioRichPart[] = parsed
+        .slice(0, 10)
+        .map((item: any, idx: number) => {
+          const cleanedChunk = normalizeRichGeneratedMarkdown(String(item?.text || ''));
+          const stripped = stripLeadingMarkdownHeading(cleanedChunk);
+          const candidateHeading = item?.heading
+            ? stripAllCapsLock(String(item.heading).replace(/^#+\s*/, '').trim())
+            : stripped.extractedHeading;
+          let bodyText = stripped.bodyWithoutHeading || cleanedChunk;
+          if (candidateHeading && bodyText) {
+            const escaped = candidateHeading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            bodyText = bodyText
+              .replace(new RegExp(`^(?:#{1,4}\\s+|\\*\\*)?${escaped}(?:\\*\\*)?\\s*\\n*`, 'i'), '')
+              .trim();
           }
-        }
+          return {
+            index: idx + 1,
+            heading: preserveHeadings && candidateHeading ? candidateHeading : undefined,
+            text: bodyText || cleanedChunk
+          };
+        })
+        .filter((p) => p.text.length > 0);
+      if (validParts.length > 0) {
+        return validParts;
       }
-    } catch (err: any) {
-      console.warn('[Scenario Rich Split] ProTalk fallback to structural split:', err?.message);
     }
   }
 
-  return splitTextStructurally(source, count, preserveHeadings);
+  throw new ProTalkBotError('Нейросеть не смогла разбить текст на части. Иирки не списаны.', raw);
 }
 
 type TelegramInlineBtnStyle = 'default' | 'primary' | 'danger' | 'success';
@@ -481,9 +484,11 @@ export async function generateInlineButtonsFromPost1Iirka(params: {
   existingRows?: Array<Array<{ id?: string; text: string; url: string; style?: any }>>;
   tone?: string;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<
   Array<Array<{ id: string; text: string; url: string; style: TelegramInlineBtnStyle }>>
 > {
+  throwIfAborted(params.signal);
   const count = Math.min(6, Math.max(1, Number(params.buttonsCount || 2)));
   const fallbackUrl =
     (params.defaultUrl || 'https://t.me/IIrkiBot').trim() || 'https://t.me/IIrkiBot';
@@ -558,68 +563,60 @@ export async function generateInlineButtonsFromPost1Iirka(params: {
   const maxLabelLen = resolvedLayoutRule === '3_per_row' ? 20 : resolvedLayoutRule === '2_per_row' ? 26 : 34;
 
   const { botId, botToken } = getProTalkCreds();
-  if (botId && botToken) {
+  if (!botId || !botToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для генерации инлайн-кнопок.');
+  }
+
+  const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId, {
+    signal: params.signal
+  });
+  const arrMatch = raw.match(/\[[\s\S]*\]/);
+  if (arrMatch) {
     try {
-      const raw = await callProTalkBotApi(prompt, botId, botToken, params.userId);
-      const arrMatch = raw.match(/\[[\s\S]*\]/);
-      if (arrMatch) {
-        try {
-          const parsed = JSON.parse(arrMatch[0]);
-          if (Array.isArray(parsed)) {
-            for (const entry of parsed) {
-              if (typeof entry === 'string') {
-                const txt = stripAllCapsLock(entry.trim()).slice(0, maxLabelLen);
-                if (txt) parsedItems.push({ text: txt });
-              } else if (entry && typeof entry === 'object') {
-                const txt = stripAllCapsLock(String(entry.text || entry.label || entry.title || '').trim()).slice(
-                  0,
-                  maxLabelLen
-                );
-                if (txt) {
-                  parsedItems.push({
-                    text: txt,
-                    style: normalizeAiBtnStyle(entry.style || entry.color)
-                  });
-                }
-              }
-            }
-          }
-        } catch {}
-      }
-      if (parsedItems.length === 0) {
-        const lines = raw
-          .split('\n')
-          .map((l) =>
-            stripAllCapsLock(l.replace(/^[\d.\-•*"«»'\s]+|["«»'\s]+$/g, '').trim()).slice(
+      const parsed = JSON.parse(arrMatch[0]);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry === 'string') {
+            const txt = stripAllCapsLock(entry.trim()).slice(0, maxLabelLen);
+            if (txt) parsedItems.push({ text: txt });
+          } else if (entry && typeof entry === 'object') {
+            const txt = stripAllCapsLock(String(entry.text || entry.label || entry.title || '').trim()).slice(
               0,
               maxLabelLen
-            )
-          )
-          .filter((l) => l.length >= 3 && !l.startsWith('{') && !l.startsWith('['));
-        for (const l of lines) {
-          parsedItems.push({ text: l });
+            );
+            if (txt) {
+              parsedItems.push({
+                text: txt,
+                style: normalizeAiBtnStyle(entry.style || entry.color)
+              });
+            }
+          }
         }
       }
-    } catch (err: any) {
-      console.warn('[Scenario AI Buttons] ProTalk fallback:', err?.message);
+    } catch {}
+  }
+  if (parsedItems.length === 0) {
+    const lines = raw
+      .split('\n')
+      .map((l) =>
+        stripAllCapsLock(l.replace(/^[\d.\-•*"«»'\s]+|["«»'\s]+$/g, '').trim()).slice(
+          0,
+          maxLabelLen
+        )
+      )
+      .filter((l) => l.length >= 3 && !l.startsWith('{') && !l.startsWith('['));
+    for (const l of lines) {
+      parsedItems.push({ text: l });
     }
+  }
+
+  if (parsedItems.length === 0) {
+    throw new ProTalkBotError('Нейросеть не смогла сгенерировать названия кнопок. Иирки не списаны.', raw);
   }
 
   for (let idx = 0; idx < count; idx++) {
     if (!parsedItems[idx]) {
-      const u = resolvedUrls[idx];
-      if (/t\.me\//i.test(u)) {
-        parsedItems[idx] = { text: idx === 0 ? 'Перейти в Telegram' : 'Читать в канале', style: idx === 0 ? 'primary' : 'default' };
-      } else {
-        let host = '';
-        try {
-          host = new URL(u).hostname.replace(/^www\./i, '');
-        } catch {}
-        parsedItems[idx] = {
-          text: host ? `Открыть ${host}` : 'Перейти на сайт',
-          style: idx === 0 ? 'success' : 'default'
-        };
-      }
+      parsedItems[idx] = parsedItems[idx % parsedItems.length];
     }
   }
 

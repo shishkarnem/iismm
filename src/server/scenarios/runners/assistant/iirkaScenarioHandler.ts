@@ -80,6 +80,12 @@ async function generateRawScenarioJsonWithAi(prompt: string): Promise<any | null
         return parsed;
       }
     } catch (err: any) {
+      const { isProTalkBotError, isScenarioAbortedError } = await import(
+        '../../../protalk/protalkBotTransport'
+      );
+      if (isProTalkBotError(err) || isScenarioAbortedError(err)) {
+        throw err;
+      }
       console.warn('[Iirka Assistant] ProTalk fallback to intent builder:', err?.message);
     }
   }

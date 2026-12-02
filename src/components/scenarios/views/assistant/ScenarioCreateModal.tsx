@@ -18,9 +18,12 @@ import {
 } from '../../scenarioDefinitions';
 import { usePricingConfig } from '../../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../../shared/pricingConfig';
+import { TemplateTilePicker } from '../../../templates/TemplateTilePicker';
+import type { GenerationTemplateItem } from '../../../templates/useTemplatesCatalog';
 
 interface ScenarioCreateModalProps {
   isOpen: boolean;
+  userId?: string;
   existingScenarios: Scenario[];
   channels: Channel[];
   onClose: () => void;
@@ -31,11 +34,13 @@ interface ScenarioCreateModalProps {
     templateId: string;
     category: string;
     targetChannels: string[];
+    customTemplate?: { title: string; prompt: string };
   }) => void;
 }
 
 export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
   isOpen,
+  userId,
   existingScenarios,
   channels,
   onClose,
@@ -48,6 +53,7 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
 
   const [format, setFormat] = useState<'v2' | 'rich'>('v2');
   const [templateId, setTemplateId] = useState<string>('v2_fast_autopost');
+  const [selectedCustomTpl, setSelectedCustomTpl] = useState<{ title: string; prompt: string } | undefined>(undefined);
   const [name, setName] = useState<string>('');
   const [category, setCategory] = useState<string>('Технологии и нейросети');
   const [selectedChannels, setSelectedChannels] = useState<string[]>([defaultChannel]);
@@ -59,9 +65,11 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
     if (isOpen) {
       const suggested = generateUniqueScenarioName(existingScenarios, 'Новый сценарий');
       setName(suggested);
+      setCategory('Личный опыт и наблюдения');
       setNameError(null);
       setFormat('v2');
       setTemplateId('v2_fast_autopost');
+      setSelectedCustomTpl(undefined);
       setSelectedChannels([defaultChannel]);
     }
   }, [isOpen]);
@@ -104,10 +112,22 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
 
   if (!isOpen) return null;
 
-  const filteredTemplates = SCENARIO_STARTER_TEMPLATES.filter((t) => t.format === format);
+  const starterAsCatalogItems: GenerationTemplateItem[] = SCENARIO_STARTER_TEMPLATES.filter(
+    (t) => t.format === format
+  ).map((t) => ({
+    id: t.id,
+    category: format === 'rich' ? 'scenario_rich' : 'scenario_v2',
+    title: t.title,
+    description: t.description,
+    prompt: t.prompt,
+    isPublic: true,
+    isSystem: true,
+    configJson: { badge: t.badge, format: t.format }
+  }));
 
   const handleSelectFormat = (nextFmt: 'v2' | 'rich') => {
     setFormat(nextFmt);
+    setSelectedCustomTpl(undefined);
     const firstTpl = SCENARIO_STARTER_TEMPLATES.find((t) => t.format === nextFmt);
     if (firstTpl) setTemplateId(firstTpl.id);
   };
@@ -293,33 +313,24 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
 
             {/* 3. Starter Template */}
             <div className="space-y-2">
-              <label className="text-[14px] font-bold text-slate-900 block">
-                3. Стартовый шаблон цепочки ({format === 'rich' ? 'Rich' : 'v2'}):
-              </label>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {filteredTemplates.map((tpl) => {
-                  const active = templateId === tpl.id;
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => setTemplateId(tpl.id)}
-                      className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer space-y-1.5 ${
-                        active
-                          ? 'bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 border-pink-500 ring-2 ring-pink-300 shadow-xs'
-                          : 'bg-white/80 border-pink-200 hover:bg-white'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-pink-700 font-bold text-[14px]">{tpl.badge}</span>
-                        {active && <Check size={16} className="text-pink-600 shrink-0" />}
-                      </div>
-                      <div className="font-bold text-slate-900 text-[14px]">{tpl.title}</div>
-                      <p className="text-[14px] text-slate-600 leading-snug">{tpl.description}</p>
-                    </button>
-                  );
-                })}
-              </div>
+              <TemplateTilePicker
+                category={format === 'rich' ? 'scenario_rich' : 'scenario_v2'}
+                userId={userId}
+                selectedId={templateId}
+                columns={2}
+                extraItems={starterAsCatalogItems}
+                title={`3. Живой шаблон сценария (${format === 'rich' ? 'Rich' : 'v2'} — 10 форматов)`}
+                subtitle="Нажмите «Посмотреть пример» на любой карточке, выберите готовый человеческий формат или нажмите «Создать свой»."
+                onSelect={(tpl) => {
+                  if (!tpl) return;
+                  setTemplateId(tpl.id);
+                  if (!tpl.isSystem) {
+                    setSelectedCustomTpl({ title: tpl.title, prompt: tpl.prompt });
+                  } else {
+                    setSelectedCustomTpl(undefined);
+                  }
+                }}
+              />
             </div>
 
             {/* 4. Target Channels */}
@@ -376,8 +387,9 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
                   name: name.trim(),
                   format,
                   templateId,
-                  category: category.trim() || 'Технологии и нейросети',
-                  targetChannels: selectedChannels.length > 0 ? selectedChannels : [defaultChannel]
+                  category: category.trim() || 'Личный опыт и наблюдения',
+                  targetChannels: selectedChannels.length > 0 ? selectedChannels : [defaultChannel],
+                  customTemplate: selectedCustomTpl
                 })
               }
               className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-md hover:opacity-95 cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"

@@ -16,6 +16,11 @@ import { syncPublishedPostToPlatformBlog } from '../social/blogFeedSyncHelper';
 import { getPricingConfigFromDb } from '../pricing/pricingService';
 import { getZonedPartsInTimezone, parseScheduleDateTimeInTimezone } from '../domains/posts/postStatusHelpers';
 import { applyScenarioTemplateVariables, buildScenarioMacroContext } from './scenarioAiHelpers';
+import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
+import { throwIfAborted } from '../protalk/protalkBotTransport';
+import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
+import { truncateToLastSentenceFit } from '../../shared/humanPrompts/sentenceClamp';
+import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
 
 export { resolveImageNodeFnMode, executeRichPartVisualNode };
 
@@ -35,7 +40,8 @@ export function computeSingleNodeExecutionCost(
   nodeType: string,
   config: any,
   settings: any,
-  activePartsCount = 1
+  activePartsCount = 1,
+  scenarioFormat?: 'v2' | 'rich'
 ): number {
   const pricing = getPricingConfigFromDb();
   const cost621 = Number(settings?.costImage621Iirky ?? settings?.costImageNoTextIirky ?? pricing.imageModels.func_621);
@@ -54,7 +60,13 @@ export function computeSingleNodeExecutionCost(
   if (nodeType === 'ai_rewrite' || nodeType === 'publish_crosspost') return 0;
   if (nodeType === 'ai_generate_topic') return pricing.scenarioAi.topicArchive;
   if (nodeType === 'ai_generate_topic_fast') return pricing.scenarioAi.topicFast;
-  if (nodeType === 'ai_generate_text') return pricing.scenarioAi.textGeneration;
+  if (nodeType === 'ai_generate_text') {
+    const activeFmt = (config?.messageFormat || scenarioFormat || 'v2') === 'rich' ? 'rich' : 'v2';
+    if (activeFmt === 'rich') return pricing.scenarioAi.textGeneration;
+    return hasConfiguredV2BeautyStep(config)
+      ? pricing.scenarioAi.textGenerationV2
+      : pricing.scenarioAi.textGeneration;
+  }
   if (nodeType === 'format_beauty_post') {
     if (config?.messageFormat === 'v2' || config?.formattingEngine === 'smart_rules') return 0;
     return pricing.textAi.beautyPostAi;
@@ -272,7 +284,7 @@ export function assembleRichPartsIntoMessage(params: {
 
   if (!Array.isArray(parts) || parts.length === 0) {
     let base = params.fallbackText || '';
-    if (params.includeTitle && params.title && !base.startsWith('#')) {
+    if (params.includeTitle && params.title && !hasTitleOrHeadingInBody(base, params.title)) {
       base = `# ${params.title.trim()}\n\n${base}`.trim();
     }
     if (params.attachSignature && params.signature?.trim()) {
@@ -288,7 +300,10 @@ export function assembleRichPartsIntoMessage(params: {
     params.headingLevel === 'h1' ? '#' : params.headingLevel === 'h3' ? '###' : '##';
   const blocks: string[] = [];
 
-  if (params.includeTitle !== false && params.title?.trim()) {
+  const firstPartProbe = [parts[0]?.heading ? `# ${parts[0].heading}` : '', parts[0]?.text || '']
+    .filter(Boolean)
+    .join('\n');
+  if (params.includeTitle !== false && params.title?.trim() && !hasTitleOrHeadingInBody(firstPartProbe, params.title)) {
     blocks.push(`# ${params.title.trim().replace(/^#+\s*/, '')}`);
   }
 
@@ -514,90 +529,9 @@ export function hasV2MediaInScenarioChain(
 }
 
 export function clampV2MediaCaptionText(rawText: string, maxCharsLimit = 1024): string {
-  const clean = String(rawText || '').trim();
-  const stripForCount = (s: string) => s.replace(/<[^>]+>/g, '');
-  if (clean.length <= maxCharsLimit && stripForCount(clean).length <= maxCharsLimit) return clean;
-
-  const computeClosingSuffix = (fragment: string): string => {
-    const stack: string[] = [];
-    const tokenRe =
-      /<\/?(b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>/gi;
-    let tm: RegExpExecArray | null;
-    while ((tm = tokenRe.exec(fragment)) !== null) {
-      const full = tm[0];
-      const tag = tm[1].toLowerCase();
-      if (full.startsWith('</')) {
-        const idx = stack.lastIndexOf(tag);
-        if (idx !== -1) stack.splice(idx, 1);
-      } else if (!full.endsWith('/>')) {
-        stack.push(tag);
-      }
-    }
-    let suffix = '';
-    for (let k = stack.length - 1; k >= 0; k--) {
-      suffix += `</${stack[k]}>`;
-    }
-    const countToken = (str: string, re: RegExp) => (str.match(re) || []).length;
-    if (countToken(fragment, /\|\|/g) % 2 !== 0) suffix += '||';
-    const hasUnclosedFence = countToken(fragment, /```/g) % 2 !== 0;
-    const withoutFences = fragment.replace(/```[\s\S]*?```/g, '');
-    const cleanedSingleScope = hasUnclosedFence
-      ? withoutFences.replace(/```[\s\S]*$/, '')
-      : withoutFences;
-    if (countToken(cleanedSingleScope, /`/g) % 2 !== 0) suffix += '`';
-    if (hasUnclosedFence) suffix += '\n```';
-    return suffix;
-  };
-
-  // Preserve footer block separated by 🔻🔻🔻 if it fits within budget
-  const footerMatch = clean.match(/\r?\n*((?:🔻){3,}[\s\S]+)$/u);
-  const footerBlock = footerMatch?.[1]?.trim() || '';
-  const footerStartIdx = footerMatch?.index ?? -1;
-  if (
-    footerBlock &&
-    footerStartIdx > 120 &&
-    footerBlock.length + 140 <= maxCharsLimit &&
-    stripForCount(footerBlock).length + 140 <= maxCharsLimit
-  ) {
-    const headRaw = clean.slice(0, footerStartIdx).trim();
-    const headBudget = maxCharsLimit - footerBlock.length - 4;
-    const clampedHead = clampV2MediaCaptionText(headRaw, headBudget);
-    const combined = `${clampedHead}\n\n${footerBlock}`;
-    if (combined.length <= maxCharsLimit && stripForCount(combined).length <= maxCharsLimit) {
-      return combined;
-    }
-  }
-
-  let budget = Math.max(80, maxCharsLimit - 24);
-  for (let pass = 0; pass < 4; pass++) {
-    let slice = clean.slice(0, budget);
-    const lastLt = slice.lastIndexOf('<');
-    const lastGt = slice.lastIndexOf('>');
-    if (lastLt > lastGt) {
-      slice = slice.slice(0, lastLt);
-    }
-    const boundary = Math.max(
-      slice.lastIndexOf('\n\n'),
-      slice.lastIndexOf('. '),
-      slice.lastIndexOf('! '),
-      slice.lastIndexOf('? '),
-      slice.lastIndexOf('\n'),
-      slice.lastIndexOf(' ')
-    );
-    const body = (boundary > Math.floor(budget * 0.55) ? slice.slice(0, boundary) : slice).trim();
-    const closingSuffix = computeClosingSuffix(body);
-    const endsInsideCodeFence = (body.match(/```/g) || []).length % 2 !== 0;
-    const candidate = endsInsideCodeFence
-      ? `${body}…${closingSuffix}`
-      : `${body}…${closingSuffix}`;
-    if (candidate.length <= maxCharsLimit && stripForCount(candidate).length <= maxCharsLimit) {
-      return candidate;
-    }
-    const overshoot = Math.max(candidate.length, stripForCount(candidate).length) - maxCharsLimit;
-    budget = Math.max(60, body.length - overshoot - 8);
-  }
-
-  return stripForCount(clean).slice(0, Math.max(60, maxCharsLimit - 1)).trim() + '…';
+  const clean = sanitizeSlopCliches(String(rawText || '').trim());
+  if (!clean) return '';
+  return truncateToLastSentenceFit(clean, maxCharsLimit, 'v2');
 }
 
 export async function executePublishPostNode(params: {
@@ -608,9 +542,11 @@ export async function executePublishPostNode(params: {
   isTestRun: boolean;
   allowLivePublishInTest?: boolean;
   runStartedAt: Date;
-  scenarioMeta?: { id?: string; name?: string; category?: string; targetChannels?: string[]; messageFormat?: 'v2' | 'rich' };
+  scenarioMeta?: { id?: string; name?: string; category?: string; topicCategory?: string; targetChannels?: string[]; messageFormat?: 'v2' | 'rich' };
+  signal?: AbortSignal;
 }): Promise<{ output: Record<string, any>; message: string; actualCost: number }> {
-  const { nodeType, config, runningContext, cleanUserId, isTestRun, allowLivePublishInTest, runStartedAt, scenarioMeta } = params;
+  const { nodeType, config, runningContext, cleanUserId, isTestRun, allowLivePublishInTest, runStartedAt, scenarioMeta, signal } = params;
+  throwIfAborted(signal);
   const effectiveConfig = { ...config };
   if (nodeType === 'save_draft' && !effectiveConfig.publishTimingMode) effectiveConfig.publishTimingMode = 'draft_only';
   else if (nodeType === 'publish_telegram' && !effectiveConfig.publishTimingMode) effectiveConfig.publishTimingMode = 'immediate';
@@ -656,6 +592,14 @@ export async function executePublishPostNode(params: {
     String(runningContext.text || '').trim(),
     activeFormat
   );
+  const shouldIncludeAssemblyTitle =
+    effectiveConfig.includeMainTitle !== undefined
+      ? Boolean(effectiveConfig.includeMainTitle)
+      : effectiveConfig.includeTopicHeading !== undefined
+      ? Boolean(effectiveConfig.includeTopicHeading)
+      : effectiveConfig.includeTitleInPost === true;
+  const includeTitleInPost = false;
+
   if (
     activeFormat === 'rich' &&
     Array.isArray(runningContext.parts) &&
@@ -669,7 +613,7 @@ export async function executePublishPostNode(params: {
       title: runningContext.title || runningContext.topic,
       parts: runningContext.parts,
       fallbackText: finalPostText,
-      includeTitle: true,
+      includeTitle: shouldIncludeAssemblyTitle,
       includePartHeadings: runningContext.keepPartHeadings !== false,
       signature: effectiveConfig.signature || runningContext.signature || '',
       attachSignature: false,
@@ -802,6 +746,7 @@ export async function executePublishPostNode(params: {
         readyToPublish: true, publishTimingMode: scheduleCalc.mode, scheduledFor: scheduleCalc.scheduledForIso,
         timingSummary: scheduleCalc.humanSummary, scheduleSummary: scheduleCalc.humanSummary, adjustedReason: scheduleCalc.adjustedReason,
         channels: targetChannels, channel: targetChannels.join(', '), title: finalTitle, text: finalPostText,
+        includeTitleInPost,
         messageFormat: activeFormat, attachmentType: finalAttachmentType, audioTitle: runningContext.audioTitle || '',
         audioPerformer: runningContext.audioPerformer || '', protectContent: Boolean(runningContext.protectContent),
         imageUrl: finalUrls[0] || '', imageUrls: finalUrls, inlineButtons: inlineBtnsList,
@@ -825,7 +770,11 @@ export async function executePublishPostNode(params: {
 
   const draftPayload = {
     title: finalTitle,
-    category: scenarioMeta?.category || runningContext.category || 'Сценарии',
+    category:
+      String(runningContext.category || '').trim() ||
+      String(scenarioMeta?.topicCategory || '').trim() ||
+      String(scenarioMeta?.category || '').trim() ||
+      'Сценарии',
     requestTemplate: `Сгенерировано сценарием: ${finalTitle}`,
     postText: finalPostText || finalTitle,
     imagePrompt: runningContext.imagePrompt || '',
@@ -833,6 +782,7 @@ export async function executePublishPostNode(params: {
     channels: targetChannels,
     signature: sigStr,
     linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+    includeTitleInPost,
     messageFormat: activeFormat,
     attachmentType: (finalAttachmentType === 'voice' ? 'audio' : finalAttachmentType) as any,
     audioFormat:
@@ -847,10 +797,12 @@ export async function executePublishPostNode(params: {
     triggerSchedule: postTriggerSchedule,
     scheduledTime: scheduleCalc.scheduledForIso,
     publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false,
+    styleMeta: runningContext.styleMeta || (scenarioMeta?.id ? { scenarioId: scenarioMeta.id, messageFormat: activeFormat } : undefined),
     status: initialDraftStatus,
     userId: cleanUserId
   };
 
+  throwIfAborted(signal);
   const existingDraft = runningContext.draftId
     ? DB.getDayRequestById(String(runningContext.draftId))
     : undefined;
@@ -874,7 +826,8 @@ export async function executePublishPostNode(params: {
         channels: targetChannels,
         channel: targetChannels.join(', '),
         title: finalTitle,
-        text: finalPostText
+        text: finalPostText,
+        includeTitleInPost
       },
       message: `Пост сохранен в черновики (${draftObj.id}) для ручной проверки и публикации`,
       actualCost: 0
@@ -882,10 +835,12 @@ export async function executePublishPostNode(params: {
   }
 
   if (shouldPublishImmediately) {
+    throwIfAborted(signal);
     const sendRes = await sendPromptToTelegram(finalTitle, finalPostText || finalTitle, draftObj as any, {
       signature: sigStr,
       messageFormat: activeFormat,
       linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+      includeTitleInPost,
       attachmentType: finalAttachmentType as any,
       audioFormat: runningContext.audioFormat,
       audioTitle: runningContext.audioTitle,
@@ -936,6 +891,8 @@ export async function executePublishPostNode(params: {
       inlineButtons: runningContext.inlineButtons,
       messageFormat: activeFormat,
       signature: effectiveConfig.signature || runningContext.signature || '',
+      linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+      includeTitleInPost,
       triggerSchedule: {
         enabled: false,
         publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false
@@ -958,7 +915,9 @@ export async function executePublishPostNode(params: {
         messageFormat: activeFormat,
         category: scenarioMeta?.category || runningContext.category || 'Сценарии',
         channel: targetChannels[0] || defaultChan,
-        prompt: runningContext.topic || finalTitle
+        prompt: runningContext.topic || finalTitle,
+        includeTitleInPost,
+        styleMeta: runningContext.styleMeta || (scenarioMeta?.id ? { scenarioId: scenarioMeta.id, messageFormat: activeFormat } : undefined)
       });
     }
 
@@ -975,7 +934,8 @@ export async function executePublishPostNode(params: {
         channels: targetChannels,
         channel: targetChannels.join(', '),
         title: finalTitle,
-        text: finalPostText
+        text: finalPostText,
+        includeTitleInPost
       },
       message: sendRes.ok
         ? `Пост сохранен в черновики и сразу опубликован в ${targetChannels.join(', ')} (сообщение #${sendRes.messageId || '1'})`
@@ -1004,6 +964,8 @@ export async function executePublishPostNode(params: {
     inlineButtons: runningContext.inlineButtons,
     messageFormat: activeFormat,
     signature: effectiveConfig.signature || runningContext.signature || '',
+    linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+    includeTitleInPost,
     triggerSchedule: postTriggerSchedule,
     publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false,
     skipPostsTable: true
@@ -1023,7 +985,8 @@ export async function executePublishPostNode(params: {
       channels: targetChannels,
       channel: targetChannels.join(', '),
       title: finalTitle,
-      text: finalPostText
+      text: finalPostText,
+      includeTitleInPost
     },
     message: `Пост сохранен в черновики и поставлен в очередь на публикацию: ${scheduleCalc.humanSummary}`,
     actualCost: 0

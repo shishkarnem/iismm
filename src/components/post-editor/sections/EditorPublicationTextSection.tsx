@@ -5,6 +5,7 @@ import {
   FileText,
   Image as ImageIcon,
   Redo2,
+  Sparkles,
   Table as TableIcon,
   Undo2
 } from 'lucide-react';
@@ -14,12 +15,18 @@ import { ResponsiveActionBtn, UnboxedMetaLine } from '../../ui-kit/ResponsiveAct
 import { BUILTIN_DRAFTS, BuiltinTemplateItem } from '../core/editorTypesAndTemplates';
 import { TelegramFloatingToolbar } from '../../TelegramFloatingToolbar';
 import { ActiveSelectionStyles } from '../core/formatSpanHelpers';
+import { getActiveUserTelegramPremium } from '../../../utils/telegram/telegramPremiumFlag';
 
 interface EditorPublicationTextSectionProps {
   postText: string;
   onChangePostText: (val: string) => void;
   messageFormat: 'rich' | 'markdown_v2' | 'html';
+  isTelegramPremium?: boolean;
   hasAttachment: boolean;
+  effectiveChars?: number;
+  charLimit?: number;
+  isOverLimit?: boolean;
+  limitHighlightPulse?: boolean;
   linkPreviewEnabled: boolean;
   onChangeLinkPreviewEnabled: (val: boolean) => void;
   onApplyTemplate: (tpl: BuiltinTemplateItem) => void;
@@ -42,7 +49,7 @@ interface EditorPublicationTextSectionProps {
   onOpenTableModal: () => void;
   onOpenMediaModal: (tab?: 'photo' | 'video' | 'audio' | 'document' | 'collage' | 'slideshow' | 'slider') => void;
   onOpenButtonModal?: () => void;
-  onOpenEmojiTimeModal: (tab?: 'emoji' | 'time' | 'latex') => void;
+  onOpenEmojiTimeModal: (tab?: 'emoji' | 'custom_emoji' | 'time' | 'latex') => void;
   onOpenAnchorModal: (tab?: 'create' | 'link' | 'tg_ref' | 'footnote') => void;
 }
 
@@ -50,7 +57,12 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
   postText,
   onChangePostText,
   messageFormat,
+  isTelegramPremium,
   hasAttachment,
+  effectiveChars,
+  charLimit,
+  isOverLimit: isOverLimitProp,
+  limitHighlightPulse = false,
   linkPreviewEnabled,
   onChangeLinkPreviewEnabled,
   onApplyTemplate,
@@ -77,8 +89,13 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
   onOpenAnchorModal
 }) => {
   const isRich = messageFormat === 'rich';
-  const maxChars = isRich ? 32000 : hasAttachment ? 1024 : 4096;
-  const summary = `${postText.length} / ${maxChars} симв. · Выделите фрагмент текста для панели форматирования`;
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
+  const maxChars = charLimit ?? (isRich ? 32000 : hasAttachment ? 1024 : 4096);
+  const shownChars = effectiveChars ?? postText.length;
+  const isOverLimit = isOverLimitProp ?? shownChars > maxChars;
+  const summary = isOverLimit
+    ? `${shownChars} / ${maxChars} симв. · Превышен лимит Telegram`
+    : `${shownChars} / ${maxChars} симв. · Выделите фрагмент текста для панели форматирования`;
 
   const templateOptions = BUILTIN_DRAFTS.map((tpl) => ({
     value: tpl.id,
@@ -108,7 +125,7 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
           />
         </div>
 
-        {/* Block-level inserts (Rich: Медиа, Таблица, Якорь) + Undo / Redo / Clear */}
+        {/* Block-level inserts (Rich: Медиа, Таблица, Якорь) + Compact Undo / Redo / Clear */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
             {isRich && (
@@ -140,38 +157,54 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onOpenAnchorModal('create')}
                 />
+                {resolvedIsPremium && (
+                  <ResponsiveActionBtn
+                    icon={<Sparkles size={16} />}
+                    label="Премиум эмодзи"
+                    title="Вставить кастомный Telegram-эмодзи (доступно с Telegram Premium)"
+                    showLabelFrom="sm"
+                    variant="outline"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onOpenEmojiTimeModal('custom_emoji')}
+                  />
+                )}
               </>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 ml-auto">
-            <ResponsiveActionBtn
-              icon={<Undo2 size={16} />}
-              label="Отменить"
-              showLabelFrom="never"
-              variant="outline"
+          <div className="flex items-center gap-1 ml-auto">
+            <button
+              type="button"
               disabled={!canUndo}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onUndo}
-            />
-            <ResponsiveActionBtn
-              icon={<Redo2 size={16} />}
-              label="Повторить"
-              showLabelFrom="never"
-              variant="outline"
+              title="Отменить"
+              aria-label="Отменить"
+              className="w-8 h-8 rounded-xl bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 border border-pink-300/90 text-pink-600 flex items-center justify-center shadow-2xs hover:brightness-102 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Undo2 size={14} />
+            </button>
+            <button
+              type="button"
               disabled={!canRedo}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onRedo}
-            />
+              title="Повторить"
+              aria-label="Повторить"
+              className="w-8 h-8 rounded-xl bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 border border-pink-300/90 text-pink-600 flex items-center justify-center shadow-2xs hover:brightness-102 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Redo2 size={14} />
+            </button>
             {postText.length > 0 && (
-              <ResponsiveActionBtn
-                icon={<Eraser size={16} />}
-                label="Очистить"
-                showLabelFrom="never"
-                title="Очистить поле текста"
-                variant="danger"
+              <button
+                type="button"
                 onClick={onClearText}
-              />
+                title="Очистить поле текста"
+                aria-label="Очистить поле текста"
+                className="w-8 h-8 rounded-xl bg-gradient-to-r from-rose-500 via-pink-600 to-orange-500 text-white flex items-center justify-center shadow-2xs hover:brightness-105 transition-all cursor-pointer"
+              >
+                <Eraser size={14} />
+              </button>
             )}
           </div>
         </div>
@@ -183,6 +216,7 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
             toolbarPos={toolbarPos}
             selectedText={selectedText}
             messageFormat={messageFormat}
+            isTelegramPremium={resolvedIsPremium}
             activeStyles={activeStyles}
             onApplyFormat={onApplyFormat}
             onOpenLinkModal={onOpenLinkModal}
@@ -211,7 +245,15 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
                 ? 'Введите текст статьи... Выделите любое слово или абзац, чтобы открыть всплывающую панель форматирования Rich / Instant View.'
                 : 'Введите текст поста... Выделите фрагмент текста для быстрого оформления жирного шрифта, курсива, спойлера, цитаты или ссылки.'
             }
-            className="w-full min-h-[260px] px-4 py-3 rounded-2xl bg-white/85 border border-pink-300/80 text-[15px] text-slate-900 leading-relaxed placeholder:text-slate-500 focus:outline-none focus:border-pink-500 resize-y"
+            className={`w-full min-h-[260px] px-4 py-3 rounded-2xl text-[15px] text-slate-900 leading-relaxed placeholder:text-slate-500 focus:outline-none resize-y transition-all ${
+              isOverLimit
+                ? `bg-rose-50/55 border-2 border-rose-500 focus:border-rose-600 ${
+                    limitHighlightPulse
+                      ? 'ring-4 ring-rose-400/80 shadow-[0_0_20px_rgba(244,63,94,0.35)]'
+                      : 'ring-2 ring-rose-400/55'
+                  }`
+                : 'bg-white/85 border border-pink-300/80 focus:border-pink-500'
+            }`}
           />
         </div>
 
@@ -228,12 +270,17 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
             </span>
           </label>
 
-          <UnboxedMetaLine
-            items={[
-              `${postText.length} / ${maxChars} симв.`,
-              postText.length > maxChars ? 'Превышен лимит Telegram' : undefined
-            ]}
-          />
+          {isOverLimit ? (
+            <div
+              className={`px-3 py-1.5 rounded-xl bg-rose-100/95 border-2 border-rose-500 text-rose-800 text-[14px] font-bold leading-snug break-words ${
+                limitHighlightPulse ? 'ring-2 ring-rose-400/80' : ''
+              }`}
+            >
+              {shownChars} / {maxChars} симв. · Превышен лимит Telegram (удалите минимум {shownChars - maxChars} симв.)
+            </div>
+          ) : (
+            <UnboxedMetaLine items={[`${shownChars} / ${maxChars} симв.`]} />
+          )}
         </div>
       </div>
     </CollapsibleSection>

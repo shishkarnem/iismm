@@ -19,7 +19,7 @@ import AuthModal from '../components/AuthModal';
 import ModerationAlertModal from '../components/ModerationAlertModal';
 import AudioField from '../components/AudioField';
 import GradientAudioPlayer from '../components/GradientAudioPlayer';
-import { EcosystemProductsBar } from '../components/footer/EcosystemProductsBar';
+import { LandingFooter } from '../components/footer/LandingFooter';
 
 const OfertaPage = lazy(() => import('./OfertaPage'));
 const AcademyPage = lazy(() =>
@@ -2039,91 +2039,7 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
       )}
 
       {/* 5. Pure Landing Footer on landing page */}
-      <footer className="mt-auto py-8 sm:py-10 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-xl text-slate-800 border-t border-pink-300/80 px-[2%] sm:px-6 rounded-t-2xl sm:rounded-t-3xl w-full">
-        <div className="max-w-7xl mx-auto space-y-6 text-[14px] font-semibold min-w-0">
-          {/* Ecosystem Product Links Row */}
-          <EcosystemProductsBar />
-
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 min-w-0">
-            {/* Brand & Copy */}
-            <div className="flex flex-col gap-2 max-w-xs">
-              <div className="flex items-center gap-3">
-                <ShinyLogo height={32} />
-              </div>
-              <p className="text-slate-700 font-medium text-[14px] leading-snug">
-                &copy; 2026 ИИSMM {appVersion}. Все права защищены.
-              </p>
-              <span className="font-mono text-[14px] text-slate-600">Платформа SMM-автопостинга</span>
-            </div>
-
-            {/* Requisites Block */}
-            <div className="text-left text-[14px] text-slate-800 space-y-1.5 bg-gradient-to-r from-sky-50/80 via-pink-50/80 via-orange-50/80 via-pink-50/80 to-sky-50/80 backdrop-blur-md p-4 rounded-2xl border border-pink-300 shadow-2xs w-full md:w-auto min-w-0">
-              <div className="font-bold text-slate-900 text-[15px]">ООО «РентРоп» (ОСН, НДС 5% на подписки)</div>
-              <div><span className="text-slate-600">Юридический адрес:</span> г. Москва, пер. Духовской, д. 17, стр. 15, помещ. 11Н/2</div>
-              <div className="flex flex-wrap gap-x-4">
-                <span><span className="text-slate-600">ОГРН:</span> 1217700234157</span>
-                <span><span className="text-slate-600">ИНН:</span> 7726477438</span>
-              </div>
-              <div>
-                <span className="text-slate-600">E-mail:</span>{' '}
-                <a href="mailto:info@arenda-ropa.com" className="text-sky-700 hover:underline font-bold">
-                  info@arenda-ropa.com
-                </a>
-              </div>
-              <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-pink-200/80">
-                <a
-                  href="/oferta"
-                  onClick={(e) => { e.preventDefault(); onNavigate('/oferta'); }}
-                  className="px-3.5 py-2 rounded-xl text-white font-bold text-[14px] bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 shadow-2xs cursor-pointer transition-all text-center"
-                >
-                  Публичная оферта
-                </a>
-                <a
-                  href="/privacy"
-                  onClick={(e) => { e.preventDefault(); onNavigate('/privacy'); }}
-                  className="px-3.5 py-2 rounded-xl text-white font-bold text-[14px] bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 shadow-2xs cursor-pointer transition-all text-center"
-                >
-                  Политика конфиденциальности
-                </a>
-                <a
-                  href="/agreement"
-                  onClick={(e) => { e.preventDefault(); onNavigate('/agreement'); }}
-                  className="px-3.5 py-2 rounded-xl text-white font-bold text-[14px] bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 shadow-2xs cursor-pointer transition-all text-center"
-                >
-                  Пользовательское соглашение
-                </a>
-                <a
-                  href="/consent"
-                  onClick={(e) => { e.preventDefault(); onNavigate('/consent'); }}
-                  className="px-3.5 py-2 rounded-xl text-white font-bold text-[14px] bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 shadow-2xs cursor-pointer transition-all text-center"
-                >
-                  Согласие на обработку данных
-                </a>
-              </div>
-            </div>
-
-            {/* Action Links & Buttons */}
-            <div className="flex flex-col sm:flex-row md:flex-col gap-2.5 w-full md:w-auto shrink-0">
-              <a 
-                href="https://rent-rop.com/" 
-                target="_blank" 
-                rel="noopener noreferrer"
-                className="px-4 py-2.5 text-white font-bold text-[14px] rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 hover:opacity-95 border border-pink-300 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500"
-              >
-                🌐 Продукт компании РентРоп
-              </a>
-              <a 
-                href="https://t.me/+Ebz9dE5gS1plNDRi" 
-                target="_blank" 
-                rel="noopener noreferrer"
-                className="px-4 py-2.5 text-white font-bold text-[14px] rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 hover:opacity-95 border border-pink-300 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500"
-              >
-                💬 Чат техподдержки
-              </a>
-            </div>
-          </div>
-        </div>
-      </footer>
+      <LandingFooter appVersion={appVersion} onNavigate={onNavigate} />
 
     </div>
   );

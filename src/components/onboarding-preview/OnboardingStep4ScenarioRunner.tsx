@@ -10,7 +10,8 @@ import {
   Radio,
   Smartphone,
   FileText,
-  Sparkles
+  Sparkles,
+  Square
 } from 'lucide-react';
 import { Channel } from '../../types';
 import {
@@ -22,6 +23,10 @@ import { OnboardingTelegramPreviewCard } from './OnboardingTelegramPreviewCard';
 import { OnboardingFormattedTextField } from './OnboardingFormattedTextField';
 import { usePricingConfig } from '../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../shared/pricingConfig';
+import {
+  V2_LAYOUT_PRESETS,
+  hasConfiguredV2BeautyStep
+} from '../../shared/beautyPostPresets';
 
 export interface OnboardingStep4ScenarioRunnerProps {
   userId: string;
@@ -52,6 +57,7 @@ interface ScenarioRunFinalResult {
   generatedImageUrl: string;
   inlineButtons?: any[][];
   messageFormat: 'v2' | 'rich';
+  includeTitleInPost?: boolean;
   targetChannels?: string[];
   published?: boolean;
   publishTimingMode?: string;
@@ -84,6 +90,9 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   const [activeFormatOverride, setActiveFormatOverride] = useState<'v2' | 'rich'>(
     SCENARIO_STARTER_TEMPLATES[0].format
   );
+  const [v2LayoutPreset, setV2LayoutPreset] = useState<string>('magazine_v2');
+  const [beautyExampleTemplate, setBeautyExampleTemplate] = useState<string>('');
+  const [showBeautyOptions, setShowBeautyOptions] = useState<boolean>(false);
 
   const defaultChannelObj =
     channels.find((c) => c.id === selectedChannelId) || channels[0] || null;
@@ -106,6 +115,8 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   const [liveSteps, setLiveSteps] = useState<LiveStepItem[]>([]);
   const [runResult, setRunResult] = useState<ScenarioRunFinalResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const activeRunAbortRef = React.useRef<AbortController | null>(null);
+  const runningScenarioIdRef = React.useRef<string>('');
 
   const buildConfiguredScenario = () => {
     const tpl =
@@ -148,9 +159,37 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       built.id = savedScenarioId;
     }
 
+    const isV2BeautyConfigured =
+      effectiveFormat === 'v2' &&
+      hasConfiguredV2BeautyStep({
+        v2LayoutPreset,
+        formatExampleV2: beautyExampleTemplate.trim()
+      });
+
     built.targetChannels = effectiveChannels;
     built.nodes = built.nodes.map((n) => {
       if (n.type === 'ai_generate_text') {
+        if (effectiveFormat === 'v2') {
+          return {
+            ...n,
+            cost: isV2BeautyConfigured
+              ? pricing.scenarioAi.textGenerationV2
+              : pricing.scenarioAi.textGeneration,
+            subtitle: isV2BeautyConfigured
+              ? 'Текст + ИИ-оформление v2 (2 шага) • до 900 симв.'
+              : 'Только текст v2 (1 шаг) • до 900 симв.',
+            config: {
+              ...n.config,
+              messageFormat: 'v2',
+              v2LayoutPreset,
+              formatExampleV2: beautyExampleTemplate.trim(),
+              v2BeautyEnabled: isV2BeautyConfigured,
+              ...(scenarioCustomTextTemplate.trim()
+                ? { userPrompt: scenarioCustomTextTemplate.trim() }
+                : {})
+            }
+          };
+        }
         return {
           ...n,
           config: {
@@ -159,6 +198,15 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
             ...(scenarioCustomTextTemplate.trim()
               ? { userPrompt: scenarioCustomTextTemplate.trim() }
               : {})
+          }
+        };
+      }
+      if (n.type === 'format_beauty_post' && effectiveFormat === 'rich' && beautyExampleTemplate.trim()) {
+        return {
+          ...n,
+          config: {
+            ...n.config,
+            formatExampleRich: beautyExampleTemplate.trim()
           }
         };
       }
@@ -228,6 +276,24 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
     return { finalId, cleanDmId, format: built.messageFormat || 'v2' };
   };
 
+  const handleStopScenarioRun = async () => {
+    const scenId = runningScenarioIdRef.current || savedScenarioId;
+    activeRunAbortRef.current?.abort();
+    activeRunAbortRef.current = null;
+    if (scenId) {
+      await fetch(`/api/scenarios/${encodeURIComponent(scenId)}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason: 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+        })
+      }).catch(() => null);
+    }
+    setIsRunning(false);
+    setLiveStatusDetail('Запуск сценария остановлен. Иирки не списаны.');
+    setErrorMsg('Запуск сценария остановлен пользователем. Иирки по цепочке не списаны.');
+  };
+
   const handleCreateAndRunImmediately = async () => {
     setErrorMsg('');
     if (deliveryMode === 'channel' && !targetChannelKey) {
@@ -246,6 +312,9 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       }
     }
 
+    const controller = new AbortController();
+    activeRunAbortRef.current = controller;
+
     setIsRunning(true);
     setRunResult(null);
     setOverallPercent(4);
@@ -254,6 +323,7 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
 
     try {
       const { finalId, cleanDmId } = await saveScenarioToServer();
+      runningScenarioIdRef.current = finalId;
 
       const streamRes = await fetch(
         `/api/scenarios/${encodeURIComponent(finalId)}/run-stream`,
@@ -263,7 +333,8 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           body: JSON.stringify({
             userId,
             telegramId: cleanDmId || telegramId
-          })
+          }),
+          signal: controller.signal
         }
       );
 
@@ -273,6 +344,7 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       }
 
       let completedPayload: ScenarioRunFinalResult | null = null;
+      let stoppedNotice = '';
 
       const handleEvent = (evt: any) => {
         if (!evt || typeof evt !== 'object') return;
@@ -313,6 +385,10 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
                 : s
             )
           );
+        } else if (evt.type === 'stopped') {
+          stoppedNotice =
+            evt.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.';
+          setLiveStatusDetail(stoppedNotice);
         } else if (evt.type === 'complete' && evt.result) {
           completedPayload = evt.result as ScenarioRunFinalResult;
           setOverallPercent(100);
@@ -368,7 +444,8 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-user-id': userId },
-            body: JSON.stringify({ userId, telegramId: cleanDmId || telegramId })
+            body: JSON.stringify({ userId, telegramId: cleanDmId || telegramId }),
+            signal: controller.signal
           }
         );
         const fallbackData = await fallbackRes.json();
@@ -378,13 +455,25 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
         completedPayload = fallbackData;
       }
 
+      if (stoppedNotice) {
+        setErrorMsg(stoppedNotice);
+        return;
+      }
+
       if (completedPayload) {
         setRunResult(completedPayload);
         await onScenarioTested(finalId);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Ошибка при создании и запуске сценария');
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        setErrorMsg('Запуск сценария остановлен пользователем. Иирки по цепочке не списаны.');
+      } else {
+        setErrorMsg(err?.message || 'Ошибка при создании и запуске сценария');
+      }
     } finally {
+      if (activeRunAbortRef.current === controller) {
+        activeRunAbortRef.current = null;
+      }
       setIsRunning(false);
     }
   };
@@ -429,19 +518,26 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
               Создайте и сразу протестируйте автоматический сценарий в действии
             </h4>
             <p className="text-[14px] text-slate-700 font-medium break-words">
-              При создании сценария по шаблону он моментально запустится прямо сейчас: сгенерирует тему, напишет и сразу оформит пост (в v2 — единым шагом за {formatIirkyCount(pricing.scenarioAi.textGeneration)} + системная проверка лимитов и медиа перед отправкой; в Rich — текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)} и отдельная нейро-верстка за {formatIirkyCount(pricing.textAi.beautyPostAi)}; иллюстрации через модели 621, 784 или 791) и покажет готовый результат!
+              При создании сценария по шаблону он моментально запустится прямо сейчас: сгенерирует тему, напишет и оформит пост (в v2 сначала генерируется текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)}, а если настроено красивое оформление или шаблон — блок строго дожидается 2-го ответа ИИ для оформления и правки длины за +{formatIirkyCount(pricing.scenarioAi.textGeneration)} = {formatIirkyCount(pricing.scenarioAi.textGenerationV2)}, иначе отправляет сразу после 1-го шага; в Rich — текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)} и отдельная нейро-верстка за {formatIirkyCount(pricing.textAi.beautyPostAi)}; иллюстрации через модели 621, 784 или 791) и покажет готовый результат!
             </p>
           </div>
         </div>
 
         <GradientSelect
-          label="Выберите готовый шаблон цепочки сценария (V2 или Rich)"
+          label="Выберите готовый шаблон цепочки сценария (v2 или Rich)"
           value={scenarioTplId}
           onChange={(nextId) => {
             setScenarioTplId(nextId);
             const foundTpl = SCENARIO_STARTER_TEMPLATES.find((t) => t.id === nextId);
             if (foundTpl) {
               setActiveFormatOverride(foundTpl.format);
+            }
+            if (nextId === 'v2_light_no_beauty') {
+              setV2LayoutPreset('none');
+            } else if (nextId === 'v2_deep_history') {
+              setV2LayoutPreset('expert_cards_v2');
+            } else if (nextId === 'v2_fast_autopost') {
+              setV2LayoutPreset('magazine_v2');
             }
           }}
           options={SCENARIO_STARTER_TEMPLATES.map((t) => ({
@@ -510,16 +606,78 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           </div>
 
           <OnboardingFormattedTextField
-            label={`Шаблон задания и примера оформления для поста (${
-              activeFormatOverride === 'rich' ? 'Rich' : 'Telegram V2'
+            label={`Задание и инструкция для генерации текста (${
+              activeFormatOverride === 'rich' ? 'Rich' : 'Telegram v2'
             })`}
             format={activeFormatOverride}
             userId={userId}
             minRows={3}
             value={scenarioCustomTextTemplate}
             onChange={setScenarioCustomTextTemplate}
-            placeholder="Опишите пожелания или пример верстки поста — выделите фрагмент текста для открытия панели форматирования V2 / Rich..."
+            placeholder="Опишите задачу для генерации текста — выделите фрагмент текста для открытия панели форматирования v2 / Rich..."
           />
+
+          <div className="rounded-2xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300 p-3 space-y-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowBeautyOptions((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-left text-[14px] font-extrabold text-slate-900 cursor-pointer min-w-0"
+            >
+              <span className="break-words">
+                Красивое ИИ-оформление и шаблон текста ({activeFormatOverride === 'rich' ? 'отдельный блок в Rich' : '2-й шаг ИИ в блоке, необязательно'})
+              </span>
+              <span className="shrink-0 text-[14px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-500 bg-clip-text text-transparent">
+                {showBeautyOptions ? 'Скрыть' : 'Настроить'}
+              </span>
+            </button>
+
+            {activeFormatOverride === 'v2' && (
+              <p className="text-[14px] text-slate-700 font-medium break-words">
+                {hasConfiguredV2BeautyStep({
+                  v2LayoutPreset,
+                  formatExampleV2: beautyExampleTemplate.trim()
+                })
+                  ? `Сейчас активно: ${formatIirkyCount(pricing.scenarioAi.textGenerationV2)} (2 последовательных запуска ИИ в блоке с ожиданием 2-го ответа для оформления и правки длины).`
+                  : `Сейчас без 2-го шага: ${formatIirkyCount(pricing.scenarioAi.textGeneration)} (1 шаг генерации текста без ожидания 2-го ответа ИИ).`}
+              </p>
+            )}
+
+            {showBeautyOptions && (
+              <div className="space-y-2.5 pt-1 min-w-0">
+                {activeFormatOverride === 'v2' && (
+                  <GradientSelect
+                    label="Схема красивого ИИ-оформления (2-й шаг v2)"
+                    value={v2LayoutPreset}
+                    onChange={setV2LayoutPreset}
+                    options={V2_LAYOUT_PRESETS.map((preset) => ({
+                      value: preset.id,
+                      label:
+                        preset.id === 'none'
+                          ? 'Не выбрано — пропустить 2-й шаг ИИ'
+                          : preset.title,
+                      hint: preset.shortHint
+                    }))}
+                  />
+                )}
+
+                <OnboardingFormattedTextField
+                  label={`Пример или шаблон оформления поста (${
+                    activeFormatOverride === 'rich' ? 'Rich' : 'Telegram v2'
+                  }, необязательно)`}
+                  format={activeFormatOverride}
+                  userId={userId}
+                  minRows={3}
+                  value={beautyExampleTemplate}
+                  onChange={setBeautyExampleTemplate}
+                  placeholder={
+                    activeFormatOverride === 'v2'
+                      ? 'Вставьте пример вашего идеального поста v2 (абзацы, теги, отступы) — ИИ оформит текст по этому шаблону на 2-м шаге...'
+                      : 'Вставьте эталонный пример верстки Rich — блок красивого оформления воспроизведет его структуру...'
+                  }
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Delivery Target Selector (Vertical / Grid, zero horizontal scrolling) */}
@@ -604,25 +762,38 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={isRunning}
-          onClick={handleCreateAndRunImmediately}
-          className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 disabled:opacity-60 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-        >
-          {isRunning ? (
-            <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-          ) : (
-            <Play className="w-5 h-5 shrink-0" />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={handleCreateAndRunImmediately}
+            className="flex-1 py-3 px-5 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 disabled:opacity-60 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-sm min-w-0"
+          >
+            {isRunning ? (
+              <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+            ) : (
+              <Play className="w-5 h-5 shrink-0" />
+            )}
+            <span className="break-words">
+              {isRunning
+                ? `Выполняется сценарий (${overallPercent}%)...`
+                : runResult
+                ? 'Пересоздать и повторно запустить тест сценария сейчас'
+                : 'Создать сценарий по шаблону и сразу запустить тест сейчас'}
+            </span>
+          </button>
+
+          {isRunning && (
+            <button
+              type="button"
+              onClick={handleStopScenarioRun}
+              className="py-3 px-5 rounded-2xl bg-gradient-to-r from-rose-500 via-pink-600 to-orange-500 hover:brightness-105 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-sm shrink-0"
+            >
+              <Square className="w-4 h-4 shrink-0" fill="currentColor" />
+              <span>Остановить</span>
+            </button>
           )}
-          <span className="break-words">
-            {isRunning
-              ? `Выполняется сценарий (${overallPercent}%)...`
-              : runResult
-              ? 'Пересоздать и повторно запустить тест сценария сейчас'
-              : 'Создать сценарий по шаблону и сразу запустить тест сейчас'}
-          </span>
-        </button>
+        </div>
 
         {/* Real-time Execution Progress Block */}
         {(isRunning || liveSteps.length > 0) && (
@@ -717,6 +888,7 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
             mode="sent_result"
             format={runResult.messageFormat || activeFormatOverride || 'v2'}
             title={runResult.generatedTitle}
+            includeTitleInPost={runResult.includeTitleInPost === true}
             content={runResult.generatedText}
             attachmentType={runResult.generatedImageUrl ? 'photo' : 'none'}
             attachmentUrl={runResult.generatedImageUrl || ''}

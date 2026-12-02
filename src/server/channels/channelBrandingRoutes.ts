@@ -148,19 +148,15 @@ export function registerChannelBrandingRoutes(app: Express): void {
         .filter(Boolean)
         .join('\n');
 
-      let generated = '';
-      try {
-        const rawAi = await callProTalkBotApi(fullPrompt, undefined, undefined, `post${canonicalId}`);
-        generated = normalizeNoCapsText(rawAi).slice(0, 240);
-      } catch (aiErr: any) {
-        console.warn('[ChannelBranding] ProTalk fallback used:', aiErr?.message);
-      }
+      const rawAi = await callProTalkBotApi(fullPrompt, undefined, undefined, `post${canonicalId}`);
+      const generated = normalizeNoCapsText(rawAi).slice(0, 240);
 
       if (!generated || generated.length < 12) {
-        const focusText = topicHint || channelName;
-        generated = normalizeNoCapsText(
-          `✨ Авторский канал «${channelName}» — практические разборы, свежие идеи и полезные материалы по теме: ${focusText}. Подписывайтесь, чтобы ничего не пропустить!`
-        ).slice(0, 240);
+        res.status(502).json({
+          error: 'Нейросеть вернула слишком короткое или пустое описание. Иирки не списаны.',
+          noCharge: true
+        });
+        return;
       }
 
       let updatedBalance = Math.max(0, currentBalance - descCost);
@@ -192,8 +188,10 @@ export function registerChannelBrandingRoutes(app: Express): void {
         balance: updatedBalance
       });
     } catch (err: any) {
-      res.status(500).json({
-        error: err?.message || 'Не удалось сгенерировать описание канала'
+      const status = err?.statusCode === 502 || err?.isProTalkError ? 502 : 500;
+      res.status(status).json({
+        error: err?.message || 'Не удалось сгенерировать описание канала. Иирки не списаны.',
+        noCharge: true
       });
     }
   });

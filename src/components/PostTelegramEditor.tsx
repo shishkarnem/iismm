@@ -3,120 +3,79 @@ import { ArrowLeft, Eye, FileEdit, Image as ImageIcon, Plus, Sparkles } from 'lu
 import { InlineButtonRow, ScheduleFrequency } from '../types';
 import { POST_STYLES, PostStyleItem } from './post-editor/core/postStylesData';
 import {
-  AI_IMAGE_MODELS,
-  BUILTIN_DRAFTS,
-  BuiltinTemplateItem,
-  DEFAULT_MARKDOWN_V2_TEMPLATE,
-  ExtractedUrlInfo,
-  PostTelegramEditorProps,
-  PromptEditorProps,
-  escapeMarkdownV2,
-  extractFirstUrl,
-  extractHeadingsFromPost
+  AI_IMAGE_MODELS, BUILTIN_DRAFTS, BuiltinTemplateItem, DEFAULT_MARKDOWN_V2_TEMPLATE,
+  ExtractedUrlInfo, PostTelegramEditorProps, PromptEditorProps,
+  escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost
 } from './post-editor/core/editorTypesAndTemplates';
 import {
-  ActiveSelectionStyles,
-  FormatSpan,
-  detectStylesAtRange,
-  findMatchingFormatSpan,
-  getAllFormatSpans,
-  getStyleDescription
+  ActiveSelectionStyles, FormatSpan, detectStylesAtRange,
+  findMatchingFormatSpan, getAllFormatSpans, getStyleDescription
 } from './post-editor/core/formatSpanHelpers';
 import { isTableDelimiterRow } from './post-editor/core/richBlockParser';
 import { useEditorFormattingActions } from './post-editor/core/useEditorFormattingActions';
 import {
-  RenderMathPreview,
-  TelegramLinkPreviewMockup,
-  TelegramSpoiler,
-  renderFormattedText
+  RenderMathPreview, TelegramLinkPreviewMockup, TelegramSpoiler, renderFormattedText
 } from './post-editor/preview/InlineFormattedRenderer';
 import { RichPreviewRenderer } from './post-editor/preview/RichPreviewRenderer';
 import { EditorPreviewColumn } from './post-editor/preview/EditorPreviewColumn';
 import { EditorBasicParamsSection } from './post-editor/sections/EditorBasicParamsSection';
-import {
-  EditorAttachmentsSection,
-  PostAttachmentType
-} from './post-editor/sections/EditorAttachmentsSection';
+import { EditorAttachmentsSection, PostAttachmentType } from './post-editor/sections/EditorAttachmentsSection';
 import { EditorPublicationTextSection } from './post-editor/sections/EditorPublicationTextSection';
 import { EditorInlineButtonsSection } from './post-editor/sections/EditorInlineButtonsSection';
 import { EditorScheduleSection } from './post-editor/sections/EditorScheduleSection';
-import {
-  EditorLinkModal,
-  EditorQuoteModal
-} from './post-editor/modals/EditorLinkAndQuoteModals';
+import { EditorLinkModal, EditorQuoteModal } from './post-editor/modals/EditorLinkAndQuoteModals';
 import { EditorMediaModal, RichMediaInsertTab } from './post-editor/modals/EditorMediaModal';
 import { EditorRichButtonModal } from './post-editor/modals/rich-constructors/EditorRichButtonModal';
 import { EditorTableModal } from './post-editor/modals/EditorTableModal';
-import {
-  EditorAnchorsModal,
-  EditorEmojiTimeModal
-} from './post-editor/modals/EditorEmojiFormulaAnchorModals';
-import {
-  EditorAiProgressOverlay,
-  EditorDeleteConfirmModal
-} from './post-editor/modals/EditorConfirmAndOverlayModals';
-import {
-  PostStructureFlags,
-  UnifiedPostGeneratorPanel
-} from './post-generator/UnifiedPostGeneratorPanel';
+import { EditorAnchorsModal, EditorEmojiTimeModal } from './post-editor/modals/EditorEmojiFormulaAnchorModals';
+import { EditorAiProgressOverlay, EditorDeleteConfirmModal } from './post-editor/modals/EditorConfirmAndOverlayModals';
+import { PostStructureFlags, UnifiedPostGeneratorPanel } from './post-generator/UnifiedPostGeneratorPanel';
 import { ImageBuilderModal } from './image-builder/ImageBuilderModal';
 import { GallerySelectModal } from './GallerySelectModal';
 import { CollapsibleSection } from './ui-kit/CollapsibleSection';
 import { GradientSelect } from './ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from './ui-kit/ResponsiveActionBtn';
 import {
-  createPostEditorPersistenceHandlers,
-  normalizeToButtonRows
+  buildHydratedDraftPatch,
+  buildRichMediaSnippetFromUrls,
+  createPostEditorPersistenceHandlers
 } from './post-editor/usePostEditorPersistence';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
 import { canUseRazgon } from '../utils/tariff/tariffUtils';
+import { getActiveUserTelegramPremium, isUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 import { getDefaultLocalPlusOneHour, normalizeToLocalDateTimeInput } from '../utils/schedule/localDateTime';
 import { usePricingConfig } from '../hooks/usePricingConfig';
+import {
+  hasTitleOrHeadingInBody,
+  syncTitleHeadingInPostText
+} from '../utils/formatting/postTitleAndTagHelpers';
 
 function normalizeChannelMatchKey(raw?: string | null): string {
   const s = String(raw || '').trim();
-  if (!s) return '';
-  if (/^-?\d+$/.test(s)) return s;
-  return `@${s.replace(/^@+/, '').toLowerCase()}`;
+  return !s ? '' : /^-?\d+$/.test(s) ? s : `@${s.replace(/^@+/, '').toLowerCase()}`;
 }
 
-// Public re-exports for external consumers across the codebase
 export {
-  AI_IMAGE_MODELS,
-  DEFAULT_MARKDOWN_V2_TEMPLATE,
-  BUILTIN_DRAFTS,
-  POST_STYLES,
-  escapeMarkdownV2,
-  extractFirstUrl,
-  extractHeadingsFromPost,
-  TelegramLinkPreviewMockup,
-  RenderMathPreview,
-  TelegramSpoiler,
-  renderFormattedText,
-  isTableDelimiterRow,
-  RichPreviewRenderer,
-  getAllFormatSpans,
-  findMatchingFormatSpan,
-  detectStylesAtRange,
-  getStyleDescription
+  AI_IMAGE_MODELS, DEFAULT_MARKDOWN_V2_TEMPLATE, BUILTIN_DRAFTS, POST_STYLES,
+  escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost, TelegramLinkPreviewMockup,
+  RenderMathPreview, TelegramSpoiler, renderFormattedText, isTableDelimiterRow,
+  RichPreviewRenderer, getAllFormatSpans, findMatchingFormatSpan, detectStylesAtRange, getStyleDescription
 };
 export type {
-  PostTelegramEditorProps,
-  PromptEditorProps,
-  ExtractedUrlInfo,
-  PostStyleItem,
-  ActiveSelectionStyles,
-  FormatSpan
+  PostTelegramEditorProps, PromptEditorProps, ExtractedUrlInfo,
+  PostStyleItem, ActiveSelectionStyles, FormatSpan
 };
 
 export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   currentUser = null,
+  isTelegramPremium: isTelegramPremiumProp,
   telegramId,
   dayRequests,
   channels: externalChannels,
   selectedPostId,
   initialDayRequestId,
   initialNeuroPlanData,
+  initialTakeStyleData,
   onClearInitialNeuroPlanData,
   onSaveDayRequest,
   onDeleteDayRequest,
@@ -125,6 +84,9 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   onBackToPosts,
   onNavigate
 }) => {
+  const resolvedIsTelegramPremium = Boolean(
+    isTelegramPremiumProp || isUserTelegramPremium(currentUser) || getActiveUserTelegramPremium()
+  );
   const { pricing: dynamicPricing } = usePricingConfig(currentUser?.id);
   const effectiveSelectedPostId = initialDayRequestId ?? selectedPostId ?? null;
   const [selectedId, setSelectedId] = useState<string | null>(effectiveSelectedPostId);
@@ -135,6 +97,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [postText, setPostText] = useState<string>('');
   const [messageFormat, setMessageFormat] = useState<'rich' | 'markdown_v2' | 'html'>('markdown_v2');
   const [linkPreviewEnabled, setLinkPreviewEnabled] = useState<boolean>(true);
+  const [includeTitleInPost, setIncludeTitleInPost] = useState<boolean>(false);
   const [publishToSocialFeed, setPublishToSocialFeed] = useState<boolean>(true);
   const [publishedBlogSlug, setPublishedBlogSlug] = useState<string | null>(null);
 
@@ -203,14 +166,21 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [inlineButtons, setInlineButtons] = useState<InlineButtonRow[]>([]);
   const [isGeneratingButtons, setIsGeneratingButtons] = useState<boolean>(false);
 
-  const [selectedStyleId, setSelectedStyleId] = useState<string>(POST_STYLES[0]?.id || 'expert');
-  const [stylePromptOverride, setStylePromptOverride] = useState<string>('');
+  const [stylePreset, setStylePreset] = useState<{
+    styleId: string;
+    styleTitle?: string;
+    stylePrompt: string;
+    structureId?: string;
+    scenarioId?: string;
+    imageStyleId?: string;
+  }>({ styleId: POST_STYLES[0]?.id || 'life_incident', stylePrompt: '' });
+  const [aiGeneratorDefaultOpen, setAiGeneratorDefaultOpen] = useState<boolean>(false);
   const [requestTemplate, setRequestTemplate] = useState<string>('');
   const [imagePrompt, setImagePrompt] = useState<string>('');
   const [maxCharsLimit, setMaxCharsLimit] = useState<number>(1500);
   const [uniquenessMemoryCount, setUniquenessMemoryCount] = useState<number>(5);
   const [structureFlags, setStructureFlags] = useState<PostStructureFlags>({
-    includeHeading: true,
+    includeHeading: false,
     includeLists: true,
     includeChecklist: false,
     includeQuotes: false,
@@ -222,7 +192,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [isGeneratingPost, setIsGeneratingPost] = useState<boolean>(false);
 
   const [triggerEnabled, setTriggerEnabled] = useState<boolean>(false);
-  const [frequency, setFrequency] = useState<ScheduleFrequency>('daily');
+  const [frequency, setFrequency] = useState<ScheduleFrequency>('once');
   const [intervalMinutes, setIntervalMinutes] = useState<number>(60);
   const [intervalHours, setIntervalHours] = useState<number>(4);
   const [triggerTime, setTriggerTime] = useState<string>('10:00');
@@ -237,14 +207,11 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [sleepStartTime, setSleepStartTime] = useState<string>('23:00');
   const [sleepEndTime, setSleepEndTime] = useState<string>('08:00');
 
-  const [isSaving, setIsSaving] = useState<boolean>(false);
-  const [isTestingSend, setIsTestingSend] = useState<boolean>(false);
-  const [isPublishingNow, setIsPublishingNow] = useState<boolean>(false);
-  const [isDeleting, setIsDeleting] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<{
-    type: 'success' | 'error' | 'info';
-    text: string;
-  } | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isTestingSend, setIsTestingSend] = useState(false);
+  const [isPublishingNow, setIsPublishingNow] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [showQuoteModal, setShowQuoteModal] = useState(false);
@@ -254,7 +221,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [mediaModalTab, setMediaModalTab] = useState<RichMediaInsertTab>('photo');
   const [mediaSelectionSeed, setMediaSelectionSeed] = useState('');
   const [showEmojiTimeModal, setShowEmojiTimeModal] = useState(false);
-  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'time' | 'latex'>('emoji');
+  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'custom_emoji' | 'time' | 'latex'>('emoji');
   const [showAnchorsModal, setShowAnchorsModal] = useState(false);
   const [anchorsTab, setAnchorsTab] = useState<'create' | 'link' | 'tg_ref' | 'footnote'>('create');
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -264,7 +231,6 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     targetContext: 'cover' | 'album' | 'custom_cb';
     customCallback?: (url: string) => void;
   }>({ open: false, targetContext: 'cover' });
-
   const [galleryModalState, setGalleryModalState] = useState<{
     open: boolean;
     multiple: boolean;
@@ -275,6 +241,14 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const loadedDraftIdRef = useRef<string | null>(null);
+  const [limitHighlightPulse, setLimitHighlightPulse] = useState(false);
+  const limitPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (limitPulseTimerRef.current) clearTimeout(limitPulseTimerRef.current);
+    };
+  }, []);
 
   const {
     canUndo,
@@ -303,7 +277,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const existingTopics = useMemo(() => {
     const set = new Set<string>();
     for (const r of dayRequests) {
-      if (r.category && r.category.trim()) set.add(r.category.trim().slice(0, 15));
+      if (r.category && r.category.trim()) set.add(r.category.trim());
     }
     return Array.from(set);
   }, [dayRequests]);
@@ -319,77 +293,84 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     if (!found) return;
     loadedDraftIdRef.current = found.id;
 
-    setTitle(found.title || '');
-    setTopic((found.category || 'Блог').slice(0, 15));
-    setPostText(found.postText || '');
-    resetHistory(found.postText || '');
-    setMessageFormat(found.messageFormat === 'rich' ? 'rich' : 'markdown_v2');
-    setRequestTemplate(found.requestTemplate || '');
-    setImagePrompt(found.imagePrompt || '');
-    setLinkPreviewEnabled(found.linkPreviewEnabled !== false);
-    setPublishToSocialFeed(found.publishToSocialFeed !== false);
-    setAttachmentType((found.attachmentType as PostAttachmentType) || 'none');
-    setAttachmentUrl(found.attachmentUrl || '');
-    setAttachmentUrls(Array.isArray(found.attachmentUrls) ? found.attachmentUrls : []);
-    setInlineButtons(normalizeToButtonRows(found.inlineButtons));
-    if (typeof found.uniquenessMemoryCount === 'number') {
-      setUniquenessMemoryCount(found.uniquenessMemoryCount);
-    }
-    const rawDraftChannels =
-      Array.isArray(found.channels) && found.channels.length > 0
-        ? found.channels
-        : found.channel
-        ? [found.channel]
-        : [];
-    const allowedFromDraft = filterToAllowedChannelIds(rawDraftChannels);
-    if (allowedFromDraft.length > 0) {
-      setSelectedChannels(allowedFromDraft);
-    } else if (defaultUserChannels.length > 0 && rawDraftChannels.length === 0) {
-      setSelectedChannels([defaultUserChannels[0].id]);
-    } else {
-      setSelectedChannels([]);
-    }
-    if (found.triggerSchedule) {
-      const ts = found.triggerSchedule;
-      const normalizedExact = normalizeToLocalDateTimeInput(ts.exactDateTime || found.scheduledTime || ((found.status === 'ошибка' || found.status === 'опубликован') ? (found.publishedAt || found.createdAt) : ''));
-      setTriggerEnabled(Boolean(ts.enabled || ((found.status === 'опубликован' || found.status === 'ошибка') && Boolean(normalizedExact))));
-      if (ts.frequency) setFrequency(ts.frequency);
-      if (ts.intervalMinutes) setIntervalMinutes(ts.intervalMinutes);
-      if (ts.intervalHours) setIntervalHours(ts.intervalHours);
-      if (ts.time) setTriggerTime(ts.time);
-      if (normalizedExact) setExactDateTime(normalizedExact);
-      if (Array.isArray(ts.daysOfWeek)) setSelectedDaysOfWeek(ts.daysOfWeek);
-      if (ts.dayOfMonth) setSelectedDayOfMonth(ts.dayOfMonth);
-      if (ts.timezone) setSelectedTimezone(ts.timezone);
-      if (typeof ts.notifyUser === 'boolean') setNotifyUser(ts.notifyUser);
-      setSleepModeEnabled(Boolean(ts.sleepModeEnabled));
-      if (ts.sleepStartTime) setSleepStartTime(ts.sleepStartTime);
-      if (ts.sleepEndTime) setSleepEndTime(ts.sleepEndTime);
-    }
+    const p = buildHydratedDraftPatch(
+      found,
+      defaultUserChannels.map((c) => c.id),
+      filterToAllowedChannelIds
+    );
+    setTitle(p.title);
+    setTopic(p.topic);
+    setPostText(p.postText);
+    resetHistory(p.postText);
+    setMessageFormat(p.messageFormat);
+    setRequestTemplate(p.requestTemplate);
+    setImagePrompt(p.imagePrompt);
+    setLinkPreviewEnabled(p.linkPreviewEnabled);
+    setIncludeTitleInPost(p.includeTitleInPost);
+    setPublishToSocialFeed(p.publishToSocialFeed);
+    setAttachmentType(p.attachmentType);
+    setAttachmentUrl(p.attachmentUrl);
+    setAttachmentUrls(p.attachmentUrls);
+    setInlineButtons(p.inlineButtons);
+    if (p.uniquenessMemoryCount !== undefined) setUniquenessMemoryCount(p.uniquenessMemoryCount);
+    setSelectedChannels(p.selectedChannels);
+    setTriggerEnabled(p.triggerEnabled);
+    setFrequency(p.frequency);
+    setIntervalMinutes(p.intervalMinutes);
+    setIntervalHours(p.intervalHours);
+    setTriggerTime(p.triggerTime); setExactDateTime(p.exactDateTime); setSelectedDaysOfWeek(p.selectedDaysOfWeek);
+    setSelectedDayOfMonth(p.selectedDayOfMonth); setSelectedTimezone(p.selectedTimezone); setNotifyUser(p.notifyUser);
+    setSleepModeEnabled(p.sleepModeEnabled); setSleepStartTime(p.sleepStartTime); setSleepEndTime(p.sleepEndTime);
+    setPublishedBlogSlug(p.publishedBlogSlug);
+    if (p.stylePreset) setStylePreset(p.stylePreset);
   }, [selectedId, dayRequests, resetHistory]);
 
   useEffect(() => {
+    if (initialTakeStyleData) {
+      loadedDraftIdRef.current = '__take_style__';
+      setSelectedId(null);
+      setTitle('');
+      setPostText('');
+      resetHistory('');
+      if (initialTakeStyleData.category) setTopic(initialTakeStyleData.category);
+      if (initialTakeStyleData.messageFormat) {
+        setMessageFormat(initialTakeStyleData.messageFormat === 'rich' ? 'rich' : 'markdown_v2');
+      }
+      setStylePreset({
+        styleId: initialTakeStyleData.styleId || POST_STYLES[0]?.id || 'life_incident',
+        styleTitle: initialTakeStyleData.styleTitle,
+        stylePrompt: initialTakeStyleData.stylePrompt || '',
+        structureId: initialTakeStyleData.structureId,
+        scenarioId: initialTakeStyleData.scenarioId,
+        imageStyleId: initialTakeStyleData.imageStyleId
+      });
+      setAiGeneratorDefaultOpen(true);
+      setStatusMessage({
+        type: 'info',
+        text: `Стиль «${initialTakeStyleData.styleTitle || initialTakeStyleData.sourceTitle || 'выбранного поста'}» применён к новому посту!`
+      });
+      return;
+    }
     if (!initialNeuroPlanData) return;
     setSelectedId(initialNeuroPlanData.id || null);
-    setTopic((initialNeuroPlanData.topic || 'Нейроплан').slice(0, 15));
+    setTopic((initialNeuroPlanData.topic || 'Нейроплан').trim());
     setTitle(initialNeuroPlanData.title || '');
     setRequestTemplate(initialNeuroPlanData.prompt || '');
     if (initialNeuroPlanData.messageFormat) {
       setMessageFormat(initialNeuroPlanData.messageFormat === 'rich' ? 'rich' : 'markdown_v2');
     }
     if (initialNeuroPlanData.postStyle) {
-      setSelectedStyleId(initialNeuroPlanData.postStyle);
+      setStylePreset((prev) => ({ ...prev, styleId: initialNeuroPlanData.postStyle || prev.styleId }));
     }
     if (initialNeuroPlanData.channels?.length) {
-      const validNp = filterToAllowedChannelIds(initialNeuroPlanData.channels);
-      setSelectedChannels(validNp);
+      setSelectedChannels(filterToAllowedChannelIds(initialNeuroPlanData.channels));
     }
     if (initialNeuroPlanData.time) {
       setTriggerTime(initialNeuroPlanData.time);
       setTriggerEnabled(true);
     }
     onClearInitialNeuroPlanData?.();
-  }, [initialNeuroPlanData, onClearInitialNeuroPlanData, filterToAllowedChannelIds]);
+  }, [initialTakeStyleData, initialNeuroPlanData, onClearInitialNeuroPlanData, filterToAllowedChannelIds, resetHistory]);
 
   // Keep selectedChannels synchronized with user/team owned channels
   useEffect(() => {
@@ -421,10 +402,63 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     setAttachmentUrls([]);
     setInlineButtons([]);
     setTriggerEnabled(false);
+    setFrequency('once');
     setExactDateTime(getDefaultLocalPlusOneHour());
+    setIncludeTitleInPost(false);
     setPublishToSocialFeed(true);
     setPublishedBlogSlug(null);
     setStatusMessage({ type: 'info', text: 'Открыт чистый бланк новой публикации' });
+  };
+
+  const handleTitleChange = (nextTitle: string) => {
+    const prevTitle = title;
+    setTitle(nextTitle);
+    if (includeTitleInPost) {
+      const synced = syncTitleHeadingInPostText(postText, nextTitle, {
+        includeTitle: true,
+        messageFormat,
+        previousTitle: prevTitle
+      });
+      if (synced !== postText) {
+        setPostText(synced);
+      }
+    }
+  };
+
+  const handleIncludeTitleChange = (checked: boolean) => {
+    setIncludeTitleInPost(checked);
+    const synced = syncTitleHeadingInPostText(postText, title, {
+      includeTitle: checked,
+      messageFormat,
+      previousTitle: title
+    });
+    if (synced !== postText) {
+      setPostText(synced);
+      pushToHistory(synced);
+    }
+  };
+
+  const effectiveCharLimit = messageFormat === 'rich' ? 32000 : attachmentType !== 'none' ? 1024 : 4096;
+  const previewBodyForCount = postText;
+  const showExternalTitleForCount =
+    includeTitleInPost === true && Boolean(title.trim()) && !hasTitleOrHeadingInBody(previewBodyForCount, title);
+  const effectiveChars =
+    (showExternalTitleForCount ? title.trim().length + 2 : 0) + previewBodyForCount.length;
+  const isOverLimit = effectiveChars > effectiveCharLimit;
+
+  const handleOverLimitAttempt = () => {
+    setMobilePane('editor');
+    setStatusMessage({
+      type: 'error',
+      text: `Превышен лимит Telegram (${effectiveChars} / ${effectiveCharLimit} симв.). Удалите минимум ${effectiveChars - effectiveCharLimit} симв. перед сохранением или отправкой.`
+    });
+    setLimitHighlightPulse(true);
+    if (limitPulseTimerRef.current) clearTimeout(limitPulseTimerRef.current);
+    limitPulseTimerRef.current = setTimeout(() => setLimitHighlightPulse(false), 3500);
+    setTimeout(() => {
+      textareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      textareaRef.current?.focus();
+    }, 60);
   };
 
   const {
@@ -448,11 +482,18 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     requestTemplate,
     imagePrompt,
     setImagePrompt,
+    styleId: stylePreset.styleId,
+    styleTitle: stylePreset.styleTitle,
+    stylePrompt: stylePreset.stylePrompt,
+    structureId: stylePreset.structureId,
+    scenarioId: stylePreset.scenarioId,
+    imageStyleId: stylePreset.imageStyleId,
     maxCharsLimit,
     uniquenessMemoryCount,
     hasRazgonTariff,
     structureFlags,
     linkPreviewEnabled,
+    includeTitleInPost,
     publishToSocialFeed,
     setPublishedBlogSlug,
     selectedChannels,
@@ -463,33 +504,17 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     inlineButtons,
     setInlineButtons,
     scheduleConfig: {
-      frequency,
-      intervalMinutes,
-      intervalHours,
-      triggerTime,
-      exactDateTime,
-      selectedTimezone,
-      selectedDaysOfWeek,
-      selectedDayOfMonth,
-      triggerEnabled,
-      notifyUser,
-      sleepModeEnabled,
-      sleepStartTime,
-      sleepEndTime
+      frequency, intervalMinutes, intervalHours, triggerTime, exactDateTime, selectedTimezone,
+      selectedDaysOfWeek, selectedDayOfMonth, triggerEnabled, notifyUser, sleepModeEnabled, sleepStartTime, sleepEndTime
     },
     onSaveDayRequest,
     onPublishToTelegram,
     onBalanceRefresh,
-    onMarkDraftLoaded: (id: string) => {
-      loadedDraftIdRef.current = id;
-    },
+    onMarkDraftLoaded: (id: string) => { loadedDraftIdRef.current = id; },
     selectedPostStatus: dayRequests.find((d) => d.id === selectedId)?.status,
-    setStatusMessage,
-    setIsGeneratingPost,
-    setIsGeneratingButtons,
-    setIsSaving,
-    setIsTestingSend,
-    setIsPublishingNow
+    isOverLimit,
+    onOverLimitAttempt: handleOverLimitAttempt,
+    setStatusMessage, setIsGeneratingPost, setIsGeneratingButtons, setIsSaving, setIsTestingSend, setIsPublishingNow
   });
 
   const handleConfirmDelete = async () => {
@@ -582,13 +607,26 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
         >
           <EditorBasicParamsSection
             title={title}
-            onChangeTitle={setTitle}
+            onChangeTitle={handleTitleChange}
+            includeTitleInPost={includeTitleInPost}
+            onChangeIncludeTitleInPost={handleIncludeTitleChange}
             topic={topic}
             onChangeTopic={setTopic}
             existingTopics={existingTopics}
             messageFormat={messageFormat}
             onChangeMessageFormat={(fmt) => {
               setMessageFormat(fmt);
+              if (includeTitleInPost && title.trim()) {
+                const synced = syncTitleHeadingInPostText(postText, title, {
+                  includeTitle: true,
+                  messageFormat: fmt,
+                  previousTitle: title
+                });
+                if (synced !== postText) {
+                  setPostText(synced);
+                  pushToHistory(synced);
+                }
+              }
               if (fmt === 'rich' && maxCharsLimit <= 1500) setMaxCharsLimit(5000);
               else if (fmt !== 'rich' && maxCharsLimit > (attachmentType !== 'none' ? 1024 : 4096)) {
                 setMaxCharsLimit(attachmentType !== 'none' ? 1024 : 2500);
@@ -604,16 +642,24 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             title="Нейрогенератор поста и картинки"
             summary="Единый модуль генерации текста и визуала (модели 787, 621, 784, 791)"
             icon={<Sparkles size={17} />}
-            defaultOpen={false}
+            defaultOpen={aiGeneratorDefaultOpen}
           >
             <div className="space-y-4">
               <UnifiedPostGeneratorPanel
                 messageFormat={messageFormat === 'rich' ? 'rich' : 'v2'}
                 hasMediaAttachment={attachmentType !== 'none'}
-                selectedStyleId={selectedStyleId}
-                onSelectStyleId={setSelectedStyleId}
-                stylePromptOverride={stylePromptOverride}
-                onStylePromptOverrideChange={setStylePromptOverride}
+                selectedStyleId={stylePreset.styleId}
+                onSelectStyleId={(id, title) =>
+                  setStylePreset((prev) => ({ ...prev, styleId: id, styleTitle: title || prev.styleTitle }))
+                }
+                selectedStructureId={stylePreset.structureId}
+                onSelectStructureId={(id) =>
+                  setStylePreset((prev) => ({ ...prev, structureId: id || undefined }))
+                }
+                stylePromptOverride={stylePreset.stylePrompt}
+                onStylePromptOverrideChange={(txt) =>
+                  setStylePreset((prev) => ({ ...prev, stylePrompt: txt }))
+                }
                 promptValue={requestTemplate}
                 onPromptValueChange={setRequestTemplate}
                 maxChars={maxCharsLimit}
@@ -706,12 +752,17 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
               pushToHistory(next);
             }}
             messageFormat={messageFormat}
+            isTelegramPremium={resolvedIsTelegramPremium}
             hasAttachment={attachmentType !== 'none'}
+            effectiveChars={effectiveChars}
+            charLimit={effectiveCharLimit}
+            isOverLimit={isOverLimit}
+            limitHighlightPulse={limitHighlightPulse}
             linkPreviewEnabled={linkPreviewEnabled}
             onChangeLinkPreviewEnabled={setLinkPreviewEnabled}
             onApplyTemplate={(tpl: BuiltinTemplateItem) => {
               setMessageFormat(tpl.format);
-              setTopic(tpl.category.slice(0, 15));
+              setTopic(tpl.category.trim());
               setTitle(tpl.postTitle);
               setPostText(tpl.content);
               pushToHistory(tpl.content);
@@ -801,6 +852,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             messageFormat={messageFormat}
             selectedChannels={selectedChannels}
             linkPreviewEnabled={linkPreviewEnabled}
+            includeTitleInPost={includeTitleInPost}
             onDisableLinkPreview={() => setLinkPreviewEnabled(false)}
             attachmentType={attachmentType}
             attachmentUrl={attachmentUrl}
@@ -816,7 +868,9 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             isTestingSend={isTestingSend}
             isPublishingNow={isPublishingNow}
             hasSelectedDraft={Boolean(selectedId)}
+            selectedPostStatus={dayRequests.find((d) => d.id === selectedId)?.status}
             isScheduledOrAutopost={triggerEnabled}
+            onOverLimitAttempt={handleOverLimitAttempt}
             onSaveDraft={handleSaveDraft}
             onTestSendDm={handleTestSendDm}
             onPublishNow={handlePublishNow}
@@ -841,12 +895,8 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             imageBuilderState.customCallback(url);
             return;
           }
-          if (messageFormat === 'rich') {
-            replaceSelectionWithSnippet(`\n![${title || 'Иллюстрация'}](${url})\n`);
-          } else {
-            setAttachmentType('photo');
-            setAttachmentUrl(url);
-          }
+          if (messageFormat === 'rich') replaceSelectionWithSnippet(`\n![${title || 'Иллюстрация'}](${url})\n`);
+          else { setAttachmentType('photo'); setAttachmentUrl(url); }
         }}
         onSelectImages={(urls, targetMode) => {
           if (!urls.length) return;
@@ -855,13 +905,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             return;
           }
           if (messageFormat === 'rich') {
-            if (urls.length === 1 || targetMode === 'photo') {
-              replaceSelectionWithSnippet(`\n![${title || 'Иллюстрация'}](${urls[0]})\n`);
-            } else {
-              const tag = targetMode === 'collage' ? 'tg-collage' : 'tg-slideshow';
-              const body = urls.map((u, idx) => `![Кадр ${idx + 1}](${u})`).join('\n');
-              replaceSelectionWithSnippet(`\n<${tag}>\n${body}\n</${tag}>\n`);
-            }
+            replaceSelectionWithSnippet(buildRichMediaSnippetFromUrls(urls, title, targetMode));
           } else if (urls.length > 1 || targetMode === 'album') {
             setAttachmentType('album');
             setAttachmentUrls((prev) => [...prev, ...urls].slice(0, 10));
@@ -885,26 +929,9 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
         }}
       />
 
-      <EditorLinkModal
-        open={showLinkModal}
-        onClose={() => setShowLinkModal(false)}
-        initialText={selectedText}
-        onInsertLink={(mdLink) => replaceSelectionWithSnippet(mdLink)}
-      />
-
-      <EditorQuoteModal
-        open={showQuoteModal}
-        onClose={() => setShowQuoteModal(false)}
-        initialText={selectedText}
-        isRich={messageFormat === 'rich'}
-        onInsertQuote={(q) => replaceSelectionWithSnippet(q)}
-      />
-
-      <EditorTableModal
-        open={showTableModal}
-        onClose={() => setShowTableModal(false)}
-        onInsertTable={(tbl) => replaceSelectionWithSnippet(tbl)}
-      />
+      <EditorLinkModal open={showLinkModal} onClose={() => setShowLinkModal(false)} initialText={selectedText} onInsertLink={(mdLink) => replaceSelectionWithSnippet(mdLink)} />
+      <EditorQuoteModal open={showQuoteModal} onClose={() => setShowQuoteModal(false)} initialText={selectedText} isRich={messageFormat === 'rich'} onInsertQuote={(q) => replaceSelectionWithSnippet(q)} />
+      <EditorTableModal open={showTableModal} onClose={() => setShowTableModal(false)} onInsertTable={(tbl) => replaceSelectionWithSnippet(tbl)} />
 
       <EditorMediaModal
         open={showMediaModal}
@@ -913,49 +940,19 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
         selectedText={mediaSelectionSeed}
         userId={currentUser?.id}
         onInsertMediaMarkup={(markup) => replaceSelectionWithSnippet(markup)}
-        onOpenGalleryForItem={(cb, filter) =>
-          setGalleryModalState({
-            open: true,
-            multiple: false,
-            allowedMediaTypes: filter || 'images',
-            onPicked: (urls) => {
-              if (urls[0]) cb(urls[0]);
-            }
-          })
-        }
-        onOpenGalleryMultiple={(cb, filter) =>
-          setGalleryModalState({
-            open: true,
-            multiple: true,
-            allowedMediaTypes: filter || 'images_and_videos',
-            onPicked: (urls) => {
-              if (urls.length > 0) cb(urls);
-            }
-          })
-        }
-        onOpenImageBuilderForItem={(cb) =>
-          setImageBuilderState({
-            open: true,
-            targetContext: 'custom_cb',
-            customCallback: cb
-          })
-        }
+        onOpenGalleryForItem={(cb, filter) => setGalleryModalState({
+          open: true, multiple: false, allowedMediaTypes: filter || 'images',
+          onPicked: (urls) => { if (urls[0]) cb(urls[0]); }
+        })}
+        onOpenGalleryMultiple={(cb, filter) => setGalleryModalState({
+          open: true, multiple: true, allowedMediaTypes: filter || 'images_and_videos',
+          onPicked: (urls) => { if (urls.length > 0) cb(urls); }
+        })}
+        onOpenImageBuilderForItem={(cb) => setImageBuilderState({ open: true, targetContext: 'custom_cb', customCallback: cb })}
       />
 
-      <EditorRichButtonModal
-        open={showButtonModal}
-        onClose={() => setShowButtonModal(false)}
-        initialText={selectedText}
-        onInsertButtonMarkup={(markup) => replaceSelectionWithSnippet(markup)}
-      />
-
-      <EditorEmojiTimeModal
-        open={showEmojiTimeModal}
-        onClose={() => setShowEmojiTimeModal(false)}
-        initialTab={emojiTimeTab}
-        onInsertSnippet={(snip) => replaceSelectionWithSnippet(snip)}
-      />
-
+      <EditorRichButtonModal open={showButtonModal} onClose={() => setShowButtonModal(false)} initialText={selectedText} onInsertButtonMarkup={(markup) => replaceSelectionWithSnippet(markup)} />
+      <EditorEmojiTimeModal open={showEmojiTimeModal} onClose={() => setShowEmojiTimeModal(false)} initialTab={emojiTimeTab} isTelegramPremium={resolvedIsTelegramPremium} onInsertSnippet={(snip) => replaceSelectionWithSnippet(snip)} />
       <EditorAnchorsModal
         open={showAnchorsModal}
         onClose={() => setShowAnchorsModal(false)}
@@ -963,9 +960,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
         postText={postText}
         onInsertAnchorMarkup={(snip, appendAtEnd) => {
           replaceSelectionWithSnippet(snip);
-          if (appendAtEnd) {
-            setPostText((prev) => prev + appendAtEnd);
-          }
+          if (appendAtEnd) setPostText((prev) => prev + appendAtEnd);
         }}
       />
 
@@ -981,13 +976,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
       {(isSaving || isPublishingNow || isGeneratingButtons) && (
         <NeurosphereLoader
           variant="viewport"
-          label={
-            isPublishingNow
-              ? 'Отправка публикации в каналы...'
-              : isGeneratingButtons
-              ? 'Нейросеть подбирает инлайн-кнопки...'
-              : 'Сохранение публикации в базу данных...'
-          }
+          label={isPublishingNow ? 'Отправка публикации в каналы...' : isGeneratingButtons ? 'Нейросеть подбирает инлайн-кнопки...' : 'Сохранение публикации в базу данных...'}
         />
       )}
     </div>

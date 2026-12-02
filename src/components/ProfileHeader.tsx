@@ -23,6 +23,7 @@ interface ProfileHeaderProps {
   className?: string;
   isSocialPage?: boolean;
   isOwnProfile?: boolean;
+  isProfileLoading?: boolean;
   academySectionSlug?: AcademySectionSlug;
   onOpenOnboardingTour?: () => void;
 }
@@ -42,6 +43,7 @@ export default function ProfileHeader({
   className = '',
   isSocialPage = false,
   isOwnProfile = true,
+  isProfileLoading = false,
   academySectionSlug,
   onOpenOnboardingTour
 }: ProfileHeaderProps) {
@@ -56,7 +58,9 @@ export default function ProfileHeader({
   const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
   const [subscribing, setSubscribing] = useState<boolean>(false);
 
-  const effectiveTgIdNum = Number(liveUser.telegramId || user.telegramId || 0);
+  const displayUser = { ...user, ...liveUser } as UserAccount;
+
+  const effectiveTgIdNum = Number(displayUser.telegramId || 0);
   const tgId =
     effectiveTgIdNum > 0
       ? effectiveTgIdNum
@@ -64,15 +68,22 @@ export default function ProfileHeader({
       ? '169262990'
       : 'Не привязан';
 
-  const tgUsernameRaw = user.telegramUsername || `@${user.username || 'shishkarnem'}`;
+  const tgUsernameRaw =
+    displayUser.telegramUsername ||
+    (displayUser.username ? (String(displayUser.username).startsWith('@') ? String(displayUser.username) : `@${displayUser.username}`) : '') ||
+    (isOwnProfile ? '@shishkarnem' : '');
   const cleanTgUsername = tgUsernameRaw.replace(/^@/, '').trim();
-  const tgLink = cleanTgUsername ? `https://t.me/${cleanTgUsername}` : (tgId && tgId !== 'Не привязан' ? `https://t.me/user?id=${tgId}` : 'https://t.me/shishkarnem');
+  const tgLink = cleanTgUsername
+    ? `https://t.me/${cleanTgUsername}`
+    : tgId && tgId !== 'Не привязан'
+    ? `https://t.me/user?id=${tgId}`
+    : 'https://t.me/IIrkiBot';
 
   const activeViewerId = currentUser?.id || '16926299042';
 
   // Clean name without duplicate surnames or words
   const cleanDisplayName = (() => {
-    const raw = (user.name || `${user.firstName || ''} ${user.lastName || ''}`).trim();
+    const raw = (displayUser.name || `${displayUser.firstName || ''} ${displayUser.lastName || ''}`).trim();
     if (!raw) return 'Пользователь';
     const words = raw.split(/\s+/).filter(Boolean);
     const seen = new Set<string>();
@@ -89,7 +100,7 @@ export default function ProfileHeader({
 
   // Check subscription status
   useEffect(() => {
-    if (!activeViewerId || !dbId) return;
+    if (!activeViewerId || !dbId || isOwnProfile) return;
     fetch(`/api/subscriptions/check?followerId=${encodeURIComponent(activeViewerId)}&targetId=${encodeURIComponent(dbId)}`)
       .then(res => res.json())
       .then(data => {
@@ -98,7 +109,7 @@ export default function ProfileHeader({
         }
       })
       .catch(() => null);
-  }, [activeViewerId, dbId]);
+  }, [activeViewerId, dbId, isOwnProfile]);
 
   const handleToggleSubscription = async () => {
     if (subscribing) return;
@@ -110,10 +121,10 @@ export default function ProfileHeader({
         body: JSON.stringify({
           followerId: activeViewerId,
           targetId: dbId,
-          targetTelegramId: user.telegramId,
+          targetTelegramId: displayUser.telegramId,
           targetName: cleanDisplayName,
-          targetUsername: user.telegramUsername || user.username || '',
-          targetAvatar: user.avatar || user.photoUrl || '',
+          targetUsername: displayUser.telegramUsername || displayUser.username || '',
+          targetAvatar: displayUser.userAvatar || displayUser.photoUrl || displayUser.avatarUrl || '',
           action: isSubscribed ? 'unsubscribe' : 'subscribe'
         })
       });
@@ -128,41 +139,60 @@ export default function ProfileHeader({
     }
   };
 
-  // Sync with prop changes
+  // Full reset with prop changes (never retain fields from previously viewed user)
   useEffect(() => {
-    setLiveUser(prev => ({ ...prev, ...user }));
+    setLiveUser(user);
   }, [user]);
 
   // Real-time direct PostgreSQL profile & balance fetch
-  const fetchLiveProfile = () => {
-    fetch(`/api/user-profile?userId=${encodeURIComponent(dbId)}`)
-      .then(res => res.json())
+  const fetchLiveProfile = (requestedId = dbId) => {
+    if (!requestedId) return;
+    fetch(`/api/user-profile?userId=${encodeURIComponent(requestedId)}`, { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
-        if (data.success && data.user) {
-          setLiveUser(prev => ({ ...prev, ...data.user }));
-        }
+        if (!data?.success || !data?.user) return;
+        const u = data.user;
+        const matchesId =
+          String(u.id || '') === String(requestedId) ||
+          (u.telegramId && String(u.telegramId) === String(requestedId));
+        if (!matchesId) return;
+        setLiveUser(prev => ({ ...prev, ...u }));
       })
       .catch(() => null);
   };
 
   useEffect(() => {
-    fetchLiveProfile();
+    const requestedId = dbId;
+    fetchLiveProfile(requestedId);
 
-    fetch(`/api/notifications?userId=${encodeURIComponent(dbId)}`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && typeof data.unreadCount === 'number') {
-          setUnreadCount(data.unreadCount);
-        }
-      })
-      .catch(() => null);
+    if (isOwnProfile) {
+      fetch(`/api/notifications?userId=${encodeURIComponent(requestedId)}`)
+        .then(res => res.json())
+        .then(data => {
+          if (data.success && typeof data.unreadCount === 'number') {
+            setUnreadCount(data.unreadCount);
+          }
+        })
+        .catch(() => null);
+    }
 
     const onFocus = () => {
-      fetchLiveProfile();
+      fetchLiveProfile(requestedId);
+    };
+    const onBgSynced = (ev: Event) => {
+      if (!isOwnProfile) return;
+      const synced = (ev as CustomEvent<Partial<UserAccount>>).detail;
+      if (synced) {
+        setLiveUser(prev => ({ ...prev, ...synced }));
+      }
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [dbId]);
+    window.addEventListener('iismm-user-profile-synced', onBgSynced);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('iismm-user-profile-synced', onBgSynced);
+    };
+  }, [dbId, isOwnProfile]);
 
   // Calculate distinct balances per requirements: "ИИрки" = balance, "ИИрки Free" = balance_free
   const totalBalance = liveUser.balance !== undefined 
@@ -216,9 +246,11 @@ export default function ProfileHeader({
         {/* Left Column: Avatar & User Info */}
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 w-full sm:w-auto">
           <ProfileAvatarBlock
-            user={{ ...user, ...liveUser } as UserAccount}
+            user={displayUser}
+            isLoading={isProfileLoading}
+            isOwnProfile={isOwnProfile}
             uploadingAvatar={uploadingAvatar}
-            onAvatarFileUpload={onAvatarFileUpload}
+            onAvatarFileUpload={isOwnProfile ? onAvatarFileUpload : undefined}
             onAvatarGenerated={
               isOwnProfile && (onAvatarGenerated || onAvatarFileUpload)
                 ? async (generatedUrl: string) => {
@@ -258,7 +290,7 @@ export default function ProfileHeader({
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 leading-none">
                 {cleanDisplayName}
               </h1>
-              {user.role === 'admin' && (
+              {displayUser.role === 'admin' && (
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-sm font-bold bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs">
                   <ShieldCheck className="w-3.5 h-3.5 mr-1 text-white" />
                   Админ
@@ -300,16 +332,20 @@ export default function ProfileHeader({
             </div>
             
             <div className="text-sm text-slate-700 font-medium flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1.5 pt-0.5">
-              <a 
-                href={tgLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono text-pink-600 font-bold hover:underline hover:text-pink-700 transition-colors cursor-pointer flex items-center gap-1"
-                title="Открыть Telegram профиль"
-              >
-                {user.telegramUsername || `@${user.username || 'shishkarnem'}`}
-              </a>
-              <span className="text-slate-400">•</span>
+              {tgUsernameRaw && (
+                <>
+                  <a 
+                    href={tgLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-pink-600 font-bold hover:underline hover:text-pink-700 transition-colors cursor-pointer flex items-center gap-1"
+                    title="Открыть Telegram профиль"
+                  >
+                    {tgUsernameRaw}
+                  </a>
+                  <span className="text-slate-400">•</span>
+                </>
+              )}
               <span className="bg-white/90 border border-pink-200 px-2.5 py-0.5 rounded-lg font-mono text-sm">
                 ID: <code className="text-slate-900 font-bold">{dbId}</code>
               </span>
@@ -326,7 +362,7 @@ export default function ProfileHeader({
             </div>
 
             <p className="text-sm text-slate-600 font-medium pt-0.5">
-              Дата регистрации: <strong className="text-slate-800">{user.createdAt ? new Date(user.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }) : new Date().toLocaleDateString('ru-RU')}</strong>
+              Дата регистрации: <strong className="text-slate-800">{displayUser.createdAt ? new Date(displayUser.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'}</strong>
             </p>
 
             {/* Balances Display */}

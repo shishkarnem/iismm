@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, Bot, Coins, Database, FileText, Settings as SettingsIcon, Shield, Sparkles, Users } from 'lucide-react';
+import { Activity, Bot, Coins, Database, FileText, Globe, Settings as SettingsIcon, Shield, Sparkles, Users } from 'lucide-react';
 import { PostgresTableManager } from './PostgresTableManager';
 import TelegramBotSettings from './TelegramBotSettings';
 import { Settings, User } from '../types';
@@ -9,6 +9,7 @@ import { AdminUsersTab } from './admin/AdminUsersTab';
 import { AdminPostsDbTab, AdminTriggersTab } from './admin/AdminTriggersAndPostsTabs';
 import { AdminPricingPanel } from './admin/pricing/AdminPricingPanel';
 import { AdminPromptsTab } from './admin/prompts/AdminPromptsTab';
+import { AdminEcosystemProductsTab } from './admin/ecosystem/AdminEcosystemProductsTab';
 import { notifyPricingConfigUpdated } from '../hooks/usePricingConfig';
 
 interface SystemAdminProps {
@@ -18,7 +19,7 @@ interface SystemAdminProps {
   onEditPost?: (id: string) => void;
 }
 
-type AdminSubTab = 'sql' | 'prompts' | 'bot' | 'triggers' | 'posts' | 'settings' | 'pricing' | 'users';
+type AdminSubTab = 'sql' | 'prompts' | 'ecosystem' | 'bot' | 'triggers' | 'posts' | 'settings' | 'pricing' | 'users';
 
 export default function SystemAdmin({
   currentUserEmail = 'shishkarnem@gmail.com',
@@ -279,6 +280,7 @@ export default function SystemAdmin({
   const adminTabOptions = [
     { value: 'sql', label: 'Инспектор базы данных', icon: <Database size={16} /> },
     { value: 'prompts', label: 'Промпты и шаблоны ИИ', icon: <Sparkles size={16} /> },
+    { value: 'ecosystem', label: 'Продукты экосистемы', icon: <Globe size={16} /> },
     { value: 'pricing', label: 'Цены, ИИрки и тарифы', icon: <Coins size={16} /> },
     { value: 'bot', label: 'Бот, прокси и резервные копии', icon: <Bot size={16} /> },
     { value: 'triggers', label: 'Триггеры и расписания', icon: <Activity size={16} /> },
@@ -370,6 +372,8 @@ export default function SystemAdmin({
       {activeSubTab === 'sql' && <PostgresTableManager triggerToast={triggerToast} />}
 
       {activeSubTab === 'prompts' && <AdminPromptsTab triggerToast={triggerToast} />}
+
+      {activeSubTab === 'ecosystem' && <AdminEcosystemProductsTab triggerToast={triggerToast} />}
 
       {activeSubTab === 'bot' && (
         <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-sm">

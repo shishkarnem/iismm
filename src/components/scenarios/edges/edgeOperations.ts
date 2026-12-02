@@ -112,10 +112,11 @@ function buildFreshNodeConfig(def: NodeTypeDefinition, scenario: Scenario): Reco
     freshConfig.messageFormat = activeFmt;
     freshConfig.maxChars = activeFmt === 'rich' ? 8000 : 2500;
     if (activeFmt === 'v2') {
+      freshConfig.v2BeautyEnabled = false;
       freshConfig.includeTopicHeading = true;
       freshConfig.headingDecor = 'sparkle';
       freshConfig.topicHeadingTemplate = '{{topic}}';
-      freshConfig.v2LayoutPreset = 'magazine_v2';
+      freshConfig.v2LayoutPreset = 'none';
       freshConfig.v2UseBoldAccents = true;
       freshConfig.v2UseItalicLead = true;
       freshConfig.v2UseMonospace = true;

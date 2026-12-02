@@ -26,7 +26,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
   onSaveSettings,
   triggerToast
 }) => {
-  const [appVersionInput, setAppVersionInput] = useState<string>(FALLBACK_APP_VERSION);
+  const [appVersionInput, setAppVersionInput] = useState<string>('');
   const [versionUpdatedAt, setVersionUpdatedAt] = useState<string | null>(null);
   const [isSavingVersion, setIsSavingVersion] = useState<boolean>(false);
 

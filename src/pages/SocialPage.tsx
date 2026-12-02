@@ -19,13 +19,15 @@ export default function SocialPage({
   onLogout,
   onAvatarFileUpload
 }: SocialPageProps) {
-  const [targetUser, setTargetUser] = useState<UserAccount>(user);
-
   // Extract userId from path if present (e.g. /social/16926299042 vs /social/feed)
   const pathParts = currentPath.split('/').filter(Boolean);
   const secondPart = pathParts[1] || '';
   const isKnownSubTab = ['feed', 'feeds', 'messages', 'users', 'deals', 'coauthors', 'saved', 'ratings'].includes(secondPart);
   const targetId = (!isKnownSubTab && secondPart) ? secondPart : null;
+  const isOwnProfile = !targetId || targetId === user.id || targetId === String(user.telegramId);
+
+  const [targetUser, setTargetUser] = useState<UserAccount>(user);
+  const [isProfileLoading, setIsProfileLoading] = useState<boolean>(false);
 
   // If user visits /social/feeds, gracefully redirect to /social/feed
   useEffect(() => {
@@ -40,46 +42,120 @@ export default function SocialPage({
   }, [currentPath]);
 
   useEffect(() => {
-    if (!targetId || targetId === user.id || targetId === String(user.telegramId)) {
+    if (isOwnProfile || !targetId) {
       setTargetUser(user);
+      setIsProfileLoading(false);
       return;
     }
 
-    fetch(`/api/users/${targetId}`)
-      .then(res => res.json())
-      .then(data => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const numericId = !isNaN(Number(targetId)) ? Number(targetId) : undefined;
+
+    setIsProfileLoading(true);
+    setTargetUser({
+      id: targetId,
+      telegramId: numericId,
+      name: 'Загрузка профиля...',
+      firstName: '',
+      lastName: '',
+      username: '',
+      telegramUsername: '',
+      userAvatar: '',
+      photoUrl: '',
+      avatarUrl: '',
+      hasRainbowHeart: false,
+      role: 'user',
+      tariff: 'Старт',
+      tokens: 0,
+      iirky: 0,
+      balanceRub: 0,
+      earningsRub: 0
+    });
+
+    fetch(`/api/users/${encodeURIComponent(targetId)}`, {
+      signal: controller.signal,
+      cache: 'no-store'
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
         if (data && (data.id || data.telegramId || data.success)) {
           const u = data.user || data;
+          const rawUA = u.userAvatar || u.user_avatar || '';
+          const cleanUA = rawUA ? normalizeProTalkMediaUrl(rawUA) : '';
+          const safeUA = cleanUA && cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '';
+          const rawPhoto = u.photoUrl || u.photo_url || u.avatarUrl || '';
+          const cleanPhoto = rawPhoto ? normalizeProTalkMediaUrl(rawPhoto) : '';
+          const safePhoto = cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '';
+
           setTargetUser({
             id: String(u.id || targetId),
-            telegramId: u.telegramId || (isNaN(Number(targetId)) ? undefined : Number(targetId)),
+            telegramId: u.telegramId || numericId,
             name: u.name || `${u.firstName || ''} ${u.lastName || ''}`.trim() || `Пользователь ${targetId}`,
-            firstName: u.firstName || u.name,
+            firstName: u.firstName || u.name || '',
             lastName: u.lastName || '',
-            username: u.username || u.telegramUsername,
-            telegramUsername: u.telegramUsername || (u.username ? `@${u.username}` : undefined),
-            avatarUrl: normalizeProTalkMediaUrl(u.userAvatar || u.photoUrl || u.avatarUrl) || BRAND_ASSETS.heartAvatar,
-            photoUrl: normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl) || BRAND_ASSETS.heartAvatar,
+            username: u.username || u.telegramUsername || '',
+            telegramUsername: u.telegramUsername || (u.username ? (String(u.username).startsWith('@') ? String(u.username) : `@${u.username}`) : ''),
+            userAvatar: safeUA,
+            photoUrl: safePhoto,
+            avatarUrl: safeUA || safePhoto || '',
+            hasRainbowHeart: Boolean(u.hasRainbowHeart),
+            isPremium: Boolean(u.isPremium || Number(u.is_premium || 0) === 1),
+            is_premium: Boolean(u.isPremium || Number(u.is_premium || 0) === 1) ? 1 : 0,
             role: u.role || 'user',
             tariff: u.tariff || 'Старт',
-            iirky: u.balance || u.iirky || 300,
+            tokens: u.balance || u.iirky || 0,
+            iirky: u.balance || u.iirky || 0,
+            balanceRub: 0,
+            earningsRub: 0,
             createdAt: u.createdAt || u.created_at
+          });
+        } else {
+          setTargetUser({
+            id: targetId,
+            telegramId: numericId,
+            name: `Пользователь ${targetId}`,
+            userAvatar: '',
+            photoUrl: '',
+            avatarUrl: '',
+            hasRainbowHeart: false,
+            role: 'user',
+            tariff: 'Старт',
+            tokens: 0,
+            iirky: 0,
+            balanceRub: 0,
+            earningsRub: 0
           });
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (cancelled || err?.name === 'AbortError') return;
         setTargetUser({
           id: targetId,
-          telegramId: isNaN(Number(targetId)) ? undefined : Number(targetId),
+          telegramId: numericId,
           name: `Пользователь ${targetId}`,
+          userAvatar: '',
+          photoUrl: '',
+          avatarUrl: '',
+          hasRainbowHeart: false,
           role: 'user',
           tariff: 'Старт',
-          iirky: 300
+          tokens: 0,
+          iirky: 0,
+          balanceRub: 0,
+          earningsRub: 0
         });
+      })
+      .finally(() => {
+        if (!cancelled) setIsProfileLoading(false);
       });
-  }, [targetId, user]);
 
-  const isOwnProfile = !targetId || targetId === user.id || targetId === String(user.telegramId);
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [targetId, isOwnProfile, user]);
 
   return (
     <div className="space-y-6">
@@ -88,8 +164,9 @@ export default function SocialPage({
         currentUser={user}
         isSocialPage={true}
         isOwnProfile={isOwnProfile}
+        isProfileLoading={!isOwnProfile && isProfileLoading}
         onLogout={onLogout}
-        onAvatarFileUpload={onAvatarFileUpload}
+        onAvatarFileUpload={isOwnProfile ? onAvatarFileUpload : undefined}
         academySectionSlug="social-chats"
       />
       <IirkySocialNetwork 

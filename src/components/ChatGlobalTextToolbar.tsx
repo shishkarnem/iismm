@@ -15,6 +15,7 @@ import {
   ChatModalType 
 } from './ChatFormatModals';
 import { EditorRichButtonModal } from './post-editor/modals/rich-constructors/EditorRichButtonModal';
+import { getActiveUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 
 export interface ChatGlobalTextToolbarProps {
   inputRef?: React.RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
@@ -22,6 +23,7 @@ export interface ChatGlobalTextToolbarProps {
   onInputTextChange?: (newText: string) => void;
   containerRef?: React.RefObject<HTMLElement | null>;
   formatMode: 'v2' | 'rich';
+  isTelegramPremium?: boolean;
   onQuote?: (text: string) => void;
   onInsertToInput?: (text: string) => void;
 }
@@ -32,9 +34,11 @@ export const ChatGlobalTextToolbar: React.FC<ChatGlobalTextToolbarProps> = ({
   onInputTextChange,
   containerRef,
   formatMode,
+  isTelegramPremium,
   onQuote,
   onInsertToInput
 }) => {
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
   const [toolbarPos, setToolbarPos] = useState<{ 
     top: number; 
     left: number; 
@@ -421,7 +425,7 @@ export const ChatGlobalTextToolbar: React.FC<ChatGlobalTextToolbarProps> = ({
       return;
     }
     if (formatType === 'emoji_time' || formatType === 'custom_emoji') {
-      setModalTab('emoji');
+      setModalTab(resolvedIsPremium ? 'emoji' : 'time');
       setActiveModal('emoji_time');
       return;
     }
@@ -634,6 +638,8 @@ export const ChatGlobalTextToolbar: React.FC<ChatGlobalTextToolbarProps> = ({
           toolbarPos={toolbarPos}
           selectedText={selectedText}
           messageFormat={isRich ? 'rich' : 'markdown_v2'}
+          isTelegramPremium={resolvedIsPremium}
+          customEmojiMode="custom_only"
           activeStyles={activeStyles}
           onApplyFormat={handleApplyFormat}
           onOpenLinkModal={() => {
@@ -675,7 +681,8 @@ export const ChatGlobalTextToolbar: React.FC<ChatGlobalTextToolbarProps> = ({
             if (tab === 'latex') {
               setActiveModal('formula');
             } else {
-              setModalTab(tab || 'emoji');
+              const safeTab = !resolvedIsPremium && (tab === 'emoji' || tab === 'custom_emoji') ? 'time' : tab === 'custom_emoji' ? 'emoji' : (tab || (resolvedIsPremium ? 'emoji' : 'time'));
+              setModalTab(safeTab);
               setActiveModal('emoji_time');
             }
           }}
@@ -755,7 +762,12 @@ export const ChatGlobalTextToolbar: React.FC<ChatGlobalTextToolbarProps> = ({
       <ChatEmojiTimeModal
         isOpen={activeModal === 'emoji_time'}
         onClose={() => setActiveModal(null)}
-        initialTab={(modalTab as any) || 'emoji'}
+        initialTab={
+          !resolvedIsPremium && (modalTab === 'emoji' || modalTab === 'custom_emoji')
+            ? 'time'
+            : ((modalTab === 'custom_emoji' ? 'emoji' : modalTab) as any) || (resolvedIsPremium ? 'emoji' : 'time')
+        }
+        isTelegramPremium={resolvedIsPremium}
         formatMode={formatMode}
         onApply={handleInsertFormatted}
       />

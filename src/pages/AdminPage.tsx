@@ -7,9 +7,11 @@ import TelegramBotSettings from '../components/TelegramBotSettings';
 import { AdminAcademyManager } from '../components/academy/AdminAcademyManager';
 import { AdminPricingPanel } from '../components/admin/pricing/AdminPricingPanel';
 import { AdminPromptsTab } from '../components/admin/prompts/AdminPromptsTab';
+import { AdminMailingPage } from '../components/admin/mailing/AdminMailingPage';
+import { AdminEcosystemProductsTab } from '../components/admin/ecosystem/AdminEcosystemProductsTab';
 import AdminAppVersionBar from '../components/footer/AdminAppVersionBar';
 import { UserAccount } from '../types';
-import { Users, FolderGit2, Clock, Bot, Sparkles, Filter, RefreshCw, Coins, BookOpen, ChevronDown, SlidersHorizontal, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Users, FolderGit2, Clock, Bot, Sparkles, Filter, RefreshCw, Coins, BookOpen, ChevronDown, SlidersHorizontal, CheckCircle2, AlertCircle, Send, Globe } from 'lucide-react';
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
 
 interface AdminPageProps {
@@ -17,7 +19,7 @@ interface AdminPageProps {
   onUpdateCurrentUser: (updated: UserAccount) => void;
   allChannelsCount: number;
   currentPath?: string;
-  defaultTab?: 'users' | 'pricing' | 'prompts' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy';
+  defaultTab?: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy';
 }
 
 export default function AdminPage({
@@ -35,10 +37,14 @@ export default function AdminPage({
   };
 
   // Determine active main section
-  let activeSection: 'users' | 'pricing' | 'prompts' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy' = 'users';
+  let activeSection: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy' = 'users';
 
   if (currentPath.startsWith('/admin/prompts')) {
     activeSection = 'prompts';
+  } else if (currentPath.startsWith('/admin/mailing')) {
+    activeSection = 'mailing';
+  } else if (currentPath.startsWith('/admin/ecosystem')) {
+    activeSection = 'ecosystem';
   } else if (currentPath.startsWith('/admin/academy')) {
     activeSection = 'academy';
   } else if (currentPath.startsWith('/admin/pricing')) {
@@ -112,7 +118,7 @@ export default function AdminPage({
           className="w-full px-4 py-3 rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white font-bold text-[14px] shadow-sm flex items-center justify-between gap-2 cursor-pointer"
         >
           <span className="truncate">
-            Раздел: {activeSection === 'prompts' ? 'Промпты ИИ и сценарии' : activeSection === 'pricing' ? 'Цены и ИИрки' : activeSection === 'academy' ? 'Академия (статьи Rich)' : activeSection === 'bot' ? 'Бот, прокси и бэкапы' : activeSection === 'cron' ? 'Триггеры и крон' : activeSection === 'gallery' ? 'Галерея и файлы' : activeSection === 'logs' ? 'Расход и логи затрат' : 'Пользователи и статистика'}
+            Раздел: {activeSection === 'prompts' ? 'Промпты ИИ и сценарии' : activeSection === 'mailing' ? 'Рассылка' : activeSection === 'ecosystem' ? 'Продукты экосистемы' : activeSection === 'pricing' ? 'Цены и ИИрки' : activeSection === 'academy' ? 'Академия (статьи Rich)' : activeSection === 'bot' ? 'Бот, прокси и бэкапы' : activeSection === 'cron' ? 'Триггеры и крон' : activeSection === 'gallery' ? 'Галерея и файлы' : activeSection === 'logs' ? 'Расход и логи затрат' : 'Пользователи и статистика'}
           </span>
           <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${mobileAdminNavOpen ? 'rotate-180' : ''}`} />
         </button>
@@ -122,7 +128,9 @@ export default function AdminPage({
             <div className="rounded-[14.5px] p-2 space-y-1.5 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md">
               {[
                 { key: 'users', path: '/admin', label: 'Пользователи и статистика' },
+                { key: 'mailing', path: '/admin/mailing', label: 'Рассылка' },
                 { key: 'prompts', path: '/admin/prompts', label: 'Промпты ИИ и сценарии' },
+                { key: 'ecosystem', path: '/admin/ecosystem', label: 'Продукты экосистемы' },
                 { key: 'pricing', path: '/admin/pricing', label: 'Цены и ИИрки' },
                 { key: 'academy', path: '/admin/academy', label: 'Академия (статьи Rich)' },
                 { key: 'bot', path: '/admin/bot', label: 'Бот, прокси и бэкапы' },
@@ -166,6 +174,19 @@ export default function AdminPage({
           <span>Пользователи и статистика</span>
         </button>
 
+        {/* 1.1 Рассылка - /admin/mailing */}
+        <button
+          onClick={() => navigateTo('/admin/mailing')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-[14px] transition-all cursor-pointer ${
+            activeSection === 'mailing'
+              ? 'bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white shadow-md scale-[1.02]'
+              : 'text-slate-800 hover:bg-pink-100/60 border border-pink-300/60'
+          }`}
+        >
+          <Send className="w-4 h-4" />
+          <span>Рассылка</span>
+        </button>
+
         {/* 1.2 Промпты ИИ и сценарии - /admin/prompts */}
         <button
           onClick={() => navigateTo('/admin/prompts')}
@@ -177,6 +198,19 @@ export default function AdminPage({
         >
           <Sparkles className="w-4 h-4" />
           <span>Промпты ИИ и сценарии</span>
+        </button>
+
+        {/* 1.3 Продукты экосистемы - /admin/ecosystem */}
+        <button
+          onClick={() => navigateTo('/admin/ecosystem')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-[14px] transition-all cursor-pointer ${
+            activeSection === 'ecosystem'
+              ? 'bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white shadow-md scale-[1.02]'
+              : 'text-slate-800 hover:bg-pink-100/60 border border-pink-300/60'
+          }`}
+        >
+          <Globe className="w-4 h-4" />
+          <span>Продукты экосистемы</span>
         </button>
 
         {/* 1.5 Цены и ИИрки - /admin/pricing */}
@@ -288,6 +322,14 @@ export default function AdminPage({
 
       {/* Main Content Area */}
       <div className="transition-all">
+        {activeSection === 'mailing' && (
+          <AdminMailingPage currentUser={currentUser} />
+        )}
+
+        {activeSection === 'ecosystem' && (
+          <AdminEcosystemProductsTab currentUser={currentUser} triggerToast={showAdminToast} />
+        )}
+
         {activeSection === 'prompts' && (
           <AdminPromptsTab triggerToast={showAdminToast} />
         )}

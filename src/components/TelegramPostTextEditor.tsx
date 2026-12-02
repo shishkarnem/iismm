@@ -20,6 +20,7 @@ export interface TelegramPostTextEditorProps {
   showAiButton?: boolean;
   aiButtonText?: string;
   helperText?: string;
+  isTelegramPremium?: boolean;
   onSelectionChange?: (selectedText: string, range?: { start: number; end: number }) => void;
 }
 
@@ -37,6 +38,7 @@ export const TelegramPostTextEditor: React.FC<TelegramPostTextEditorProps> = ({
   showAiButton = true,
   aiButtonText = 'ИИ улучшение (1 ИИрка)',
   helperText,
+  isTelegramPremium,
   onSelectionChange
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -173,6 +175,7 @@ export const TelegramPostTextEditor: React.FC<TelegramPostTextEditorProps> = ({
           inputText={text}
           onInputTextChange={onChange}
           formatMode={formatMode}
+          isTelegramPremium={isTelegramPremium}
         />
       </div>
 

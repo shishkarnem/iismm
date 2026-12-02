@@ -5,6 +5,8 @@ import { CollapsibleSection } from '../ui-kit/CollapsibleSection';
 import { ResponsiveActionBtn } from '../ui-kit/ResponsiveActionBtn';
 import { usePricingConfig } from '../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../shared/pricingConfig';
+import { TemplateTilePicker } from '../templates/TemplateTilePicker';
+import type { GenerationTemplateItem } from '../templates/useTemplatesCatalog';
 
 export interface NeuroplanTopicItem {
   id: string;
@@ -18,6 +20,11 @@ export interface NeuroplanTopicItem {
 }
 
 interface NeuroplanGeneratorSectionProps {
+  userId?: string;
+  selectedTemplate?: GenerationTemplateItem | null;
+  onSelectTemplate?: (tpl: GenerationTemplateItem | null) => void;
+  selectedStyle?: GenerationTemplateItem | null;
+  onSelectStyle?: (tpl: GenerationTemplateItem | null) => void;
   hasRazgonAccess: boolean;
   neuroplanIdea: string;
   onChangeNeuroplanIdea: (val: string) => void;
@@ -32,6 +39,11 @@ interface NeuroplanGeneratorSectionProps {
 }
 
 export const NeuroplanGeneratorSection: React.FC<NeuroplanGeneratorSectionProps> = ({
+  userId,
+  selectedTemplate,
+  onSelectTemplate,
+  selectedStyle,
+  onSelectStyle,
   hasRazgonAccess,
   neuroplanIdea,
   onChangeNeuroplanIdea,
@@ -79,7 +91,42 @@ export const NeuroplanGeneratorSection: React.FC<NeuroplanGeneratorSectionProps>
           </div>
         )}
 
-        <div className="space-y-2">
+        <div className="space-y-3">
+          {onSelectTemplate && (
+            <TemplateTilePicker
+              category="neuroplan_template"
+              userId={userId}
+              selectedId={selectedTemplate?.id || 'none'}
+              columns={2}
+              collapsible={true}
+              defaultExpanded={false}
+              noneOptionLabel="Своя стратегия без шаблона"
+              title="Шаблоны контент-плана на 15 дней"
+              subtitle="Живые форматы серий постов от первого лица — или создайте свой публичный шаблон."
+              onSelect={(tpl) => {
+                onSelectTemplate(tpl);
+                if (tpl && !neuroplanIdea.trim()) {
+                  onChangeNeuroplanIdea(tpl.title);
+                }
+              }}
+            />
+          )}
+
+          {onSelectStyle && (
+            <TemplateTilePicker
+              category="post_style"
+              userId={userId}
+              selectedId={selectedStyle?.id || 'none'}
+              columns={2}
+              collapsible={true}
+              defaultExpanded={false}
+              noneOptionLabel="Автоматический человеческий тон"
+              title="Стиль написания постов в плане (для кнопки «Взять стиль»)"
+              subtitle="Выбранный стиль сохранится за созданными черновиками и публикациями."
+              onSelect={(tpl) => onSelectStyle(tpl)}
+            />
+          )}
+
           <label className="block text-[14px] font-bold text-slate-800">
             Ваша идея, ниша или тематика для контент-плана
           </label>

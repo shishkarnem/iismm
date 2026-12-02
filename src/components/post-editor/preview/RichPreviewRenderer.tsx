@@ -11,6 +11,7 @@ import {
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
 import { CachedMediaImage } from '../../CachedMediaImage';
 import { normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
+import { renderV2Mode } from '../../markdown/markdownRenderers';
 
 const ExpandableQuoteBlock: React.FC<{
   text: string;
@@ -109,6 +110,23 @@ export const RichPreviewRenderer: React.FC<{
   hideEmptyPlaceholder?: boolean;
 }> = ({ content, postText, isRich = true, hideEmptyPlaceholder = false }) => {
   const effectiveContent = content ?? postText ?? '';
+
+  if (!isRich) {
+    if (!effectiveContent.trim()) {
+      if (hideEmptyPlaceholder) return null;
+      return (
+        <p className="text-[14px] text-slate-500 italic">
+          Текст публикации пока пуст — введите текст или сгенерируйте пост с помощью нейрогенератора.
+        </p>
+      );
+    }
+    return (
+      <div className="text-[14px] text-slate-900 leading-relaxed break-words min-w-0">
+        {renderV2Mode(effectiveContent, false)}
+      </div>
+    );
+  }
+
   const blocks = parseRichBlocks(effectiveContent);
 
   if (blocks.length === 0) {

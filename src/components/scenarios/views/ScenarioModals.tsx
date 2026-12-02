@@ -13,7 +13,8 @@ import {
   CheckCircle2,
   Eye,
   GitBranch,
-  Clock
+  Clock,
+  Square
 } from 'lucide-react';
 import {
   Scenario,
@@ -36,6 +37,7 @@ import { summarizeStepLivePreview } from '../edges/edgeOperations';
 import { NeurosphereLoader } from '../../loaders/NeurosphereLoader';
 import { usePricingConfig } from '../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../shared/pricingConfig';
+import MarkdownRenderer from '../../MarkdownRenderer';
 
 interface ShellProps {
   title: string;
@@ -115,6 +117,7 @@ export const ScenarioTestChoiceModal: React.FC<{
   testProgress?: ScenarioTestProgressState | null;
   liveResults?: Record<string, ScenarioNodeTestRecord>;
   onOpenStepResult?: (nodeId: string) => void;
+  onStopTest?: () => void;
   onClose: () => void;
   onRunTest: (node: WorkflowNode, mode: 'single' | 'chain', allowLivePublish?: boolean) => void;
 }> = ({
@@ -125,6 +128,7 @@ export const ScenarioTestChoiceModal: React.FC<{
   testProgress,
   liveResults,
   onOpenStepResult,
+  onStopTest,
   onClose,
   onRunTest
 }) => {
@@ -159,20 +163,31 @@ export const ScenarioTestChoiceModal: React.FC<{
         if (!isTesting) onClose();
       }}
       footer={
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[14px] text-slate-700 font-medium">
             {isTesting
-              ? 'Результаты этапов автоматически сохраняются в базу данных'
+              ? 'Нажмите «Остановить», чтобы прервать цепочку без списания Иирок'
               : 'Результаты теста сразу фиксируются на сервере'}
           </span>
-          <ResponsiveActionBtn
-            variant="secondary"
-            icon={<X size={16} />}
-            label="Отмена"
-            title="Отменить тестирование"
-            disabled={isTesting}
-            onClick={onClose}
-          />
+          {isTesting && onStopTest ? (
+            <ResponsiveActionBtn
+              variant="danger"
+              showLabelFrom="always"
+              icon={<Square size={15} fill="currentColor" />}
+              label="Остановить"
+              title="Остановить выполнение теста и не списывать Иирки"
+              onClick={onStopTest}
+            />
+          ) : (
+            <ResponsiveActionBtn
+              variant="secondary"
+              icon={<X size={16} />}
+              label="Отмена"
+              title="Отменить тестирование"
+              disabled={isTesting}
+              onClick={onClose}
+            />
+          )}
         </div>
       }
     >
@@ -381,6 +396,7 @@ export const ScenarioTestResultModal: React.FC<{
   const [activeNodeId, setActiveNodeId] = useState<string>(initialNode?.id || '');
   const [isLoadingDb, setIsLoadingDb] = useState(false);
   const [dbResultsMap, setDbResultsMap] = useState<Record<string, ScenarioNodeTestRecord>>({});
+  const [showRawText, setShowRawText] = useState(false);
 
   useEffect(() => {
     if (initialNode?.id) {
@@ -609,28 +625,51 @@ export const ScenarioTestResultModal: React.FC<{
             </div>
           )}
 
-          {output.text && (
-            <div className="bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 p-4 rounded-2xl border border-pink-200 space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[14px] font-bold text-pink-700">
-                  Текст публикации ({output.text.length} симв.):
-                </span>
-                <ResponsiveActionBtn
-                  variant="secondary"
-                  icon={<Copy size={14} />}
-                  label="Копировать текст"
-                  title="Скопировать текст публикации"
-                  onClick={() => {
-                    navigator.clipboard.writeText(output.text);
-                    onCopySuccess('Текст результата скопирован в буфер обмена');
-                  }}
-                />
+          {output.text && (() => {
+            const outAny = output as any;
+            const rawStepFmt =
+              outAny.format ||
+              outAny.messageFormat ||
+              currentNode.config?.messageFormat ||
+              scenario.messageFormat ||
+              'v2';
+            const stepFormat: 'v2' | 'rich' = rawStepFmt === 'rich' ? 'rich' : 'v2';
+            return (
+              <div className="bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 p-4 rounded-2xl border border-pink-200 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[14px] font-bold text-pink-700">
+                    Текст публикации ({output.text.length} симв. · {stepFormat === 'rich' ? 'Rich' : 'V2'}):
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowRawText((p) => !p)}
+                      className="px-3 py-1.5 rounded-xl bg-white/90 hover:bg-white border border-pink-300 text-[14px] font-bold text-slate-800 cursor-pointer"
+                    >
+                      {showRawText ? 'Предпросмотр' : 'Исходный текст'}
+                    </button>
+                    <ResponsiveActionBtn
+                      variant="secondary"
+                      icon={<Copy size={14} />}
+                      label="Копировать текст"
+                      title="Скопировать текст публикации"
+                      onClick={() => {
+                        navigator.clipboard.writeText(output.text);
+                        onCopySuccess('Текст результата скопирован в буфер обмена');
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="text-[14px] text-slate-800 leading-relaxed max-h-[300px] overflow-y-auto p-3.5 bg-white/80 rounded-xl border border-pink-200 break-words">
+                  {showRawText ? (
+                    <div className="whitespace-pre-line font-mono text-[14px]">{output.text}</div>
+                  ) : (
+                    <MarkdownRenderer content={output.text} format={stepFormat} />
+                  )}
+                </div>
               </div>
-              <div className="text-[14px] text-slate-800 whitespace-pre-line leading-relaxed max-h-[280px] overflow-y-auto p-3.5 bg-sky-50/60 rounded-xl border border-pink-200 break-words">
-                {output.text}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {imageList.length > 0 && (
             <div className="bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 p-4 rounded-2xl border border-pink-200 space-y-2.5">
@@ -854,7 +893,10 @@ export const ScenarioCatalogModal: React.FC<{
               enabled: true,
               cost: def.cost,
               isUnderDevelopment: def.isUnderDevelopment,
-              config: def.type === 'format_inline_buttons' ? { buttonsMode: 'ai_from_post' } : {}
+              config: {
+                messageFormat: scenarioFormat,
+                ...(def.type === 'format_inline_buttons' ? { buttonsMode: 'ai_from_post' } : {})
+              }
             } as WorkflowNode,
             effectiveCosts
           );

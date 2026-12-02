@@ -79,6 +79,11 @@ export async function generateAiReplyForReview(params: {
       new Promise<string>((_, reject) => setTimeout(() => reject(new Error('AI reply timeout')), 8500))
     ]);
 
+    const { isAiErrorResponse } = await import('../protalk/protalkBotTransport');
+    if (isAiErrorResponse(rawReply)) {
+      return fallback;
+    }
+
     const cleaned = stripCapsLockWords(
       String(rawReply || '')
         .replace(/^["«„]+|["»“]+$/g, '')

@@ -253,9 +253,11 @@ export default function AppleCalendarView({
   // Helper to determine exact publication message format (V2 vs Rich)
   const getPublicationFormat = (item: UnifiedPublicationItem): 'v2' | 'rich' => {
     const text = item.text || '';
-    const hasRich = /(?:^|\n)\s*#{1,6}\s+|<details|<tg-collage|<tg-slideshow|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|\|:?---|-(?:\s*\[[ xX]\])|<table>|<blockquote>|<spoiler>|<\/tg-/i.test(text);
-    if (item.messageFormat === 'rich' || item.messageFormat === 'html' || hasRich) return 'rich';
-    return 'v2';
+    const hasStrictRich = /<details|<tg-collage|<tg-slideshow|<tg-button|<tg-document|<video|<audio|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|<table\b|<\/tg-(?:collage|slideshow|button|document)/i.test(text);
+    if (item.messageFormat === 'rich' || hasStrictRich) return 'rich';
+    if (item.messageFormat === 'v2') return 'v2';
+    const hasAutoRich = /(?:^|\n)\s*#{1,6}\s+[^\s#]|\|:?---|(?:^|\n)\s*[-*]\s*\[[ xX]\]/i.test(text);
+    return hasAutoRich ? 'rich' : 'v2';
   };
 
   // Global Filtered and Sorted publications

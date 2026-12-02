@@ -6,6 +6,7 @@ import {
   deleteRow,
   normalizeUserId
 } from '../../db/postgres';
+import { isDefaultBrandAvatarUrl, normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
 
 let userCache: User[] = [];
 
@@ -30,8 +31,11 @@ export class UserDomain {
         const email = row.email || undefined;
         const passwordHash = row.password_hash || undefined;
         const role = row.role || 'user';
-        const userAvatar = row.user_avatar || (row as any).userAvatar || undefined;
-        const finalPhoto = userAvatar || row.photo_url || '';
+        const rawUserAvatar = normalizeProTalkMediaUrl(row.user_avatar || (row as any).userAvatar || '');
+        const rawPhotoUrl = normalizeProTalkMediaUrl(row.photo_url || '');
+        const userAvatar = !isDefaultBrandAvatarUrl(rawUserAvatar) ? rawUserAvatar : undefined;
+        const cleanPhotoUrl = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? rawPhotoUrl : '';
+        const finalPhoto = userAvatar || cleanPhotoUrl || '';
 
         return {
           id,
@@ -47,8 +51,18 @@ export class UserDomain {
           userAvatar,
           user_avatar: userAvatar,
           bio: row.bio || '',
+          isPremium: Boolean(Number(row.is_premium || 0)),
+          is_premium: Number(row.is_premium || 0) ? 1 : 0,
+          tgPhotoUniqueId: row.tg_photo_unique_id ? String(row.tg_photo_unique_id) : '',
           status: (row.status as any) || 'Активный',
           tariff: row.tariff || 'Старт',
+          emailMarketingConsent: row.email_marketing_consent !== undefined && row.email_marketing_consent !== null
+            ? Number(row.email_marketing_consent) !== 0
+            : true,
+          email_marketing_consent: row.email_marketing_consent !== undefined && row.email_marketing_consent !== null
+            ? Number(row.email_marketing_consent)
+            : 1,
+          emailUnsubscribeToken: row.email_unsubscribe_token ? String(row.email_unsubscribe_token) : undefined,
           balance: row.balance !== undefined && row.balance !== null ? Number(row.balance) : 0,
           referredBy: row.referred_by
             ? (isNaN(Number(row.referred_by)) ? String(row.referred_by) : Number(row.referred_by))
@@ -112,9 +126,15 @@ export class UserDomain {
         last_name: user.lastName,
         username: user.username,
         photo_url: user.photoUrl,
+        tg_photo_unique_id: user.tgPhotoUniqueId || user.tg_photo_unique_id || '',
+        is_premium: user.isPremium || Number(user.is_premium || 0) === 1 ? 1 : 0,
         referred_by: user.referredBy ?? null,
         referral_reward_balance: user.referralRewardBalance ?? 0,
         balance: user.balance !== undefined ? user.balance : 0,
+        email_marketing_consent: user.email_marketing_consent !== undefined
+          ? Number(user.email_marketing_consent)
+          : (user.emailMarketingConsent === false ? 0 : 1),
+        email_unsubscribe_token: user.emailUnsubscribeToken || '',
         created_at: user.createdAt || new Date().toISOString()
       }).catch(() => null);
     }
@@ -156,9 +176,14 @@ export class UserDomain {
     if (updatedUser.firstName !== undefined) sqlRow.first_name = updatedUser.firstName;
     if (updatedUser.lastName !== undefined) sqlRow.last_name = updatedUser.lastName;
     if (updatedUser.username !== undefined) sqlRow.username = updatedUser.username;
-    if (updatedUser.photoUrl !== undefined) sqlRow.photo_url = updatedUser.photoUrl;
+    if (updatedUser.photoUrl !== undefined) {
+      const normalizedPhoto = normalizeProTalkMediaUrl(updatedUser.photoUrl);
+      sqlRow.photo_url = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
+    }
     if (updatedUser.userAvatar !== undefined || (updatedUser as any).user_avatar !== undefined) {
-      sqlRow.user_avatar = updatedUser.userAvatar || (updatedUser as any).user_avatar;
+      const rawUA = updatedUser.userAvatar ?? (updatedUser as any).user_avatar ?? '';
+      const normalizedUA = normalizeProTalkMediaUrl(rawUA);
+      sqlRow.user_avatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
     }
     if (updatedUser.balance !== undefined) sqlRow.balance = updatedUser.balance;
     if (updatedUser.referredBy !== undefined) sqlRow.referred_by = updatedUser.referredBy;
@@ -166,6 +191,23 @@ export class UserDomain {
       sqlRow.referral_reward_balance = updatedUser.referralRewardBalance;
     }
     if (updatedUser.timezone !== undefined) sqlRow.timezone = updatedUser.timezone;
+    if (updatedUser.bio !== undefined) sqlRow.bio = updatedUser.bio;
+    if (updatedUser.is_premium !== undefined) {
+      sqlRow.is_premium = Number(updatedUser.is_premium) ? 1 : 0;
+    } else if (updatedUser.isPremium !== undefined) {
+      sqlRow.is_premium = updatedUser.isPremium ? 1 : 0;
+    }
+    if (updatedUser.tgPhotoUniqueId !== undefined || updatedUser.tg_photo_unique_id !== undefined) {
+      sqlRow.tg_photo_unique_id = updatedUser.tgPhotoUniqueId ?? updatedUser.tg_photo_unique_id ?? '';
+    }
+    if (updatedUser.email_marketing_consent !== undefined) {
+      sqlRow.email_marketing_consent = Number(updatedUser.email_marketing_consent) ? 1 : 0;
+    } else if (updatedUser.emailMarketingConsent !== undefined) {
+      sqlRow.email_marketing_consent = updatedUser.emailMarketingConsent ? 1 : 0;
+    }
+    if (updatedUser.emailUnsubscribeToken !== undefined) {
+      sqlRow.email_unsubscribe_token = updatedUser.emailUnsubscribeToken;
+    }
 
     void updateRow('users', updatedUser.id, sqlRow).catch(() => null);
 

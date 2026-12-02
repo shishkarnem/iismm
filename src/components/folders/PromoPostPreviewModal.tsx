@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, ExternalLink, Clock } from 'lucide-react';
+import { X, ExternalLink, Clock, AlertCircle } from 'lucide-react';
 import MarkdownRenderer, {
   getInlineButtonStyleClasses,
   renderMediaAttachment
@@ -7,6 +7,11 @@ import MarkdownRenderer, {
 import { RichPreviewRenderer } from '../post-editor/preview/RichPreviewRenderer';
 import { CachedMediaImage } from '../CachedMediaImage';
 import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import {
+  isValidTelegramFolderLink,
+  substituteFolderLinkInButtons,
+  substituteFolderLinkInText
+} from '../../shared/promoLifecycle';
 
 interface PromoPostPreviewModalProps {
   isOpen: boolean;
@@ -66,10 +71,15 @@ export const PromoPostPreviewModal: React.FC<PromoPostPreviewModalProps> = ({
   const isFolder = mode === 'folder';
   const hasRepeat = isFolder && Number(item.repeat_post_enabled || 0) === 1;
   const activeTab = hasRepeat ? folderTab : 'main';
+  const hasValidFolderLink = isFolder && isValidTelegramFolderLink(item.telegram_folder_link);
 
-  const rawText = isFolder
+  const rawTextOriginal = isFolder
     ? (activeTab === 'main' ? item.post_text : item.repeat_post_text) || ''
     : item.post_text || '';
+
+  const rawText = hasValidFolderLink
+    ? substituteFolderLinkInText(rawTextOriginal, item.telegram_folder_link)
+    : rawTextOriginal;
 
   const activeFormat = isFolder
     ? ((activeTab === 'main' ? item.message_format : item.repeat_message_format) === 'rich' ? 'rich' : 'v2')
@@ -125,11 +135,20 @@ export const PromoPostPreviewModal: React.FC<PromoPostPreviewModalProps> = ({
     attachmentType !== 'none' &&
     resolvedAttachmentList.length > 0;
 
-  const buttonRows = parseButtonRows(
+  const rawButtonRows = parseButtonRows(
     isFolder
       ? (activeTab === 'main' ? item.inline_buttons : item.repeat_inline_buttons)
       : item.inline_buttons
   );
+  const buttonRows = hasValidFolderLink
+    ? substituteFolderLinkInButtons(rawButtonRows, item.telegram_folder_link)
+    : rawButtonRows;
+
+  const usesFolderMacroPending =
+    isFolder &&
+    !hasValidFolderLink &&
+    (/\{\{?\s*folder_link\s*\}?\}/i.test(rawTextOriginal) ||
+      JSON.stringify(rawButtonRows).toLowerCase().includes('folder_link'));
 
   const activeChannels = Array.isArray(item.channels)
     ? item.channels.filter((c: any) => !c.status || c.status === 'active')
@@ -157,8 +176,6 @@ export const PromoPostPreviewModal: React.FC<PromoPostPreviewModalProps> = ({
     Boolean(rulesText) &&
     !rawText.includes(String(rulesText).trim());
 
-  // For Rich selection posts that embed both cover ![](url) and a reused channel ![](url) with the exact same URL,
-  // keep the first cover occurrence in displayRawText and strip subsequent duplicate identical cover lines.
   const displayRawText =
     !rawText.trim() || !normalizedImageUrl || isFolder
       ? rawText
@@ -237,6 +254,15 @@ export const PromoPostPreviewModal: React.FC<PromoPostPreviewModalProps> = ({
                   <span>Повторный пост</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {usesFolderMacroPending && (
+            <div className="p-3.5 rounded-2xl bg-amber-50/95 border border-amber-300 text-amber-900 text-[14px] flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                В тексте или кнопках используется макрос <strong className="font-bold">{'{{folder_link}}'}</strong> — реальная ссылка автоматически подставится, как только организатор сохранит ссылку на папку.
+              </span>
             </div>
           )}
 

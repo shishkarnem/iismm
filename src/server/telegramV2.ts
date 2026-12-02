@@ -8,6 +8,7 @@ import {
   getTelegramBotConfig, cleanTelegramBaseUrl
 } from './telegram';
 import { truncateTelegramHtmlSafe } from './telegram/htmlCaptionHelper';
+import { ensureTitleHeadingInPostText } from './formatting/textParagraphFormatter';
 import {
   resolveTargetChannelIdentifier,
   fetchTelegramV2Api,
@@ -29,6 +30,7 @@ export interface TelegramV2SendResponse {
 export interface TelegramV2SendOptions {
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html';
   uppercaseHeader?: boolean; signature?: string; linkPreviewEnabled?: boolean;
+  includeTitleInPost?: boolean;
   attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note' | 'voice';
   audioFormat?: 'audio' | 'voice'; audioTitle?: string; audioPerformer?: string; protectContent?: boolean;
   attachmentUrl?: string; attachmentUrls?: string[];
@@ -37,6 +39,8 @@ export interface TelegramV2SendOptions {
   dedupKey?: string;
   isTest?: boolean;
   __internalDedupClaimed?: boolean;
+  botTokenOverride?: string;
+  botApiBaseOverride?: string;
 }
 
 type FetchedBufferItem = { buffer: Buffer; filename: string; contentType: string; mediaType: 'photo' | 'video' | 'audio' | 'document' };
@@ -420,8 +424,15 @@ export async function sendV2TelegramMessage(
   await getPgDB().catch(() => null);
   const botConfig = await getTelegramBotConfig();
   const settings = DB.getSettings();
-  const token = botConfig.botToken || getBotTokenFromPg() || settings.telegramBotToken || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
-  const apiBase = cleanTelegramBaseUrl(botConfig.apiBaseUrl || 'https://eu1.account.dialog.ai.atiks.org');
+  const token =
+    options?.botTokenOverride?.trim() ||
+    botConfig.botToken ||
+    getBotTokenFromPg() ||
+    settings.telegramBotToken ||
+    '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+  const apiBase = cleanTelegramBaseUrl(
+    options?.botApiBaseOverride?.trim() || botConfig.apiBaseUrl || 'https://eu1.account.dialog.ai.atiks.org'
+  );
 
   const defaultFallbackChannel = getDefaultChannelIdentifier();
   const targetChannels = options?.channels?.length
@@ -453,13 +464,34 @@ export async function sendV2TelegramMessage(
     : [];
   const inlineButtons = options?.inlineButtons || dayRequest.inlineButtons || [];
 
+  const formatMode = options?.messageFormat || 'v2';
+  const includeTitleInPost =
+    options?.includeTitleInPost !== undefined
+      ? options.includeTitleInPost === true
+      : dayRequest?.includeTitleInPost === true;
+
   let rawText = content !== undefined && content !== null ? content : '';
+  if (includeTitleInPost && _title && _title.trim()) {
+    if (rawText.trim()) {
+      rawText = ensureTitleHeadingInPostText(
+        rawText,
+        _title,
+        formatMode === 'rich' ? 'rich' : 'v2'
+      );
+    } else {
+      const cleanT = _title.trim().replace(/^#+\s*/, '').replace(/<\/?(?:b|strong)>/gi, '').trim();
+      const isGeneric =
+        !cleanT ||
+        /^(?:новый\s+пост(?:\s+без\s+названия)?(?:\s*\(\d+\))?|черновик\s+поста|новая\s+публикация|автопубликация|публикация(?:\s+из\s+(?:бд|базы\s+данных))?|пост(?:\s+из\s+сценария)?|тестовое\s+сообщение|без\s+названия)$/i.test(cleanT);
+      if (!isGeneric) {
+        rawText = formatMode === 'rich' ? `# ${cleanT}` : `<b>${cleanT}</b>`;
+      }
+    }
+  }
   const sig = String(options?.signature ?? dayRequest?.signature ?? '').trim();
   if (sig && !rawText.includes(sig)) {
     rawText = rawText.trim() ? `${rawText.trim()}\n\n${sig}` : sig;
   }
-
-  const formatMode = options?.messageFormat || 'v2';
   const hasAnyAttachment =
     attachmentType !== 'none' &&
     attachmentType !== 'video_note' &&

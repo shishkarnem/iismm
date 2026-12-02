@@ -172,7 +172,7 @@ export const TelegramUsersSyncModal: React.FC<TelegramUsersSyncModalProps> = ({
                   Каскадное обновление пользователей Telegram
                 </h3>
                 <p className="text-[14px] text-slate-700 font-medium break-words">
-                  Пакетная проверка диалогов и загрузка полных ссылок на фото в галерею без таймаутов
+                  Пакетная проверка диалогов и каскадное обновление фото Telegram для всех активных аккаунтов (с сохранением своих аватарок)
                 </p>
               </div>
             </div>

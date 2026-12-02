@@ -33,6 +33,8 @@ import { CollapsibleSection } from '../../ui-kit/CollapsibleSection';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../../ui-kit/ResponsiveActionBtn';
 import { AutoGrowVoiceTextarea } from '../../ui-kit/AutoGrowVoiceTextarea';
 import { usePricingConfig } from '../../../hooks/usePricingConfig';
+import { TemplateTilePicker } from '../../templates/TemplateTilePicker';
+import type { TemplateCategory } from '../../templates/useTemplatesCatalog';
 
 export interface UnifiedImageGeneratorPanelProps {
   /** Scenario mode shows promptMode ('auto' | 'custom') + variable insertion and syncs every change */
@@ -117,6 +119,8 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
       (ASPECT_RATIO_OPTIONS_791.some(o => o.value === initialAspectRatio) ? initialAspectRatio : 'auto')
   );
   const [prompt, setPrompt] = useState(initialPrompt || '');
+  const [selectedImageStyleId, setSelectedImageStyleId] = useState<string>('none');
+  const [appliedStylePromptRef, setAppliedStylePromptRef] = useState<string>('');
   const [imageCount, setImageCount] = useState<number>(() => {
     if (initialCount && initialCount >= 1) return allowMultiple ? Math.min(10, initialCount) : 1;
     return 1;
@@ -361,7 +365,10 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         const payload: Record<string, any> = {
           mode,
           prompt: `${cleanPrompt}${variationHint}`.slice(0, maxPromptChars),
-          userId
+          userId,
+          ...(selectedImageStyleId && selectedImageStyleId !== 'none'
+            ? { imageStyleId: selectedImageStyleId }
+            : {})
         };
 
         if (mode === 'func_791') {
@@ -547,6 +554,54 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
           ]}
         />
       )}
+
+      <TemplateTilePicker
+        category={
+          allowMultiple && imageCount > 1
+            ? (['image_style', 'album_template'] as TemplateCategory[])
+            : 'image_style'
+        }
+        allowedCategories={
+          allowMultiple && imageCount > 1
+            ? [
+                { value: 'image_style', label: 'Стили одной картинки' },
+                { value: 'album_template', label: 'Сюжеты фотоальбомов (серии)' }
+              ]
+            : undefined
+        }
+        defaultNewCategory={allowMultiple && imageCount > 1 ? 'album_template' : 'image_style'}
+        userId={userId}
+        selectedId={selectedImageStyleId}
+        title={
+          allowMultiple && imageCount > 1
+            ? 'Визуальные стили и шаблоны альбомов'
+            : 'Стиль картинки и визуальная подача'
+        }
+        subtitle="Выберите готовый визуальный стиль (комикс, фото из жизни, мем, эстетика...) или создайте свой"
+        noneOptionLabel="Свободный стиль (только по тексту ниже)"
+        columns={2}
+        collapsible
+        defaultExpanded={false}
+        onSelect={(tpl) => {
+          if (!tpl) {
+            setSelectedImageStyleId('none');
+            if (appliedStylePromptRef && prompt.includes(appliedStylePromptRef)) {
+              setPrompt(prompt.replace(appliedStylePromptRef, '').trim());
+            }
+            setAppliedStylePromptRef('');
+            return;
+          }
+          setSelectedImageStyleId(tpl.id);
+          const snippet = tpl.prompt.trim();
+          setPrompt((prev) => {
+            const base = appliedStylePromptRef && prev.includes(appliedStylePromptRef)
+              ? prev.replace(appliedStylePromptRef, '').trim()
+              : prev.trim();
+            return base ? `${base}\n\n${snippet}` : snippet;
+          });
+          setAppliedStylePromptRef(snippet);
+        }}
+      />
 
       <div className="space-y-1.5 min-w-0">
         <AutoGrowVoiceTextarea

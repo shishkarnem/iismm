@@ -78,6 +78,11 @@ export async function syncScenarioCronEntry(scenario: any): Promise<void> {
 
     const isActive = merged.enabled !== false && calc.hasScheduleTrigger;
 
+    const nextHumanSched = calc.humanSchedule;
+    const nextRunIsoVal = calc.nextRunIso || null;
+    const schedChanged =
+      merged.schedule !== nextHumanSched || (merged.nextRunAt || null) !== nextRunIsoVal;
+
     db.run(
       `INSERT OR REPLACE INTO cron (
         id, item_type, item_id, title, cron_expression, schedule_human, next_run, last_run, status, created_at
@@ -87,27 +92,28 @@ export async function syncScenarioCronEntry(scenario: any): Promise<void> {
         String(merged.id),
         `Автосценарий: ${merged.name || 'Сценарий'}`,
         calc.cronExpr,
-        calc.humanSchedule,
-        calc.nextRunIso,
+        nextHumanSched,
+        nextRunIsoVal,
         merged.lastRunAt || null,
         isActive ? 'active' : 'paused',
         merged.createdAt || new Date().toISOString()
       ]
     );
 
-    upsertScenarioInDb(db, {
-      ...merged,
-      schedule: calc.humanSchedule,
-      nextRunAt: calc.nextRunIso
-    });
-    savePgDB();
-
-    try {
-      DB.updateScenario(merged.id, {
-        schedule: calc.humanSchedule,
-        nextRunAt: calc.nextRunIso || undefined
+    if (schedChanged) {
+      upsertScenarioInDb(db, {
+        ...merged,
+        schedule: nextHumanSched,
+        nextRunAt: nextRunIsoVal
       });
-    } catch {}
+      try {
+        DB.updateScenario(merged.id, {
+          schedule: nextHumanSched,
+          nextRunAt: nextRunIsoVal || undefined
+        });
+      } catch {}
+    }
+    savePgDB();
   } catch (err) {
     console.error('[Scenario Cron Sync] Error syncing scenario cron entry:', err);
   }
@@ -335,6 +341,7 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
   inlineButtons: any[];
   signature: string;
   uppercaseHeader: boolean;
+  includeTitleInPost: boolean;
   publishToSocialFeed: boolean;
 } {
   const defaultChan = getDefaultChannelIdentifier();
@@ -364,6 +371,7 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       inlineButtons: [],
       signature: '',
       uppercaseHeader: false,
+      includeTitleInPost: false,
       publishToSocialFeed: false
     };
   }
@@ -383,6 +391,7 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       inlineButtons: [],
       signature: '',
       uppercaseHeader: false,
+      includeTitleInPost: false,
       publishToSocialFeed: false
     };
   }
@@ -402,6 +411,7 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       inlineButtons: [],
       signature: '',
       uppercaseHeader: false,
+      includeTitleInPost: false,
       publishToSocialFeed: false
     };
   }
@@ -471,6 +481,11 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       ? Boolean(parentPost.uppercaseHeader)
       : pub.uppercaseHeader !== false;
 
+  const includeTitleInPost =
+    parentPost && parentPost.includeTitleInPost !== undefined
+      ? parentPost.includeTitleInPost === true
+      : (pub as any).includeTitleInPost === true;
+
   const publishToSocialFeed =
     parentPost && parentPost.publishToSocialFeed !== undefined
       ? parentPost.publishToSocialFeed !== false
@@ -490,6 +505,7 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
     inlineButtons,
     signature,
     uppercaseHeader,
+    includeTitleInPost,
     publishToSocialFeed
   };
 }

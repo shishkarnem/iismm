@@ -10,7 +10,7 @@ interface SitePreloaderProps {
 
 // Critical images from Landing Page to cache into browser memory
 const CRITICAL_LANDING_IMAGES = [
-  '/pwa/heart-loader.png',
+  BRAND_ASSETS.heartCompact,
   ...GALLERY_AVATAR_POOL.slice(0, 4),
   BRAND_ASSETS.socialLight,
   BRAND_ASSETS.heroScreenshot,

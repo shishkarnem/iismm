@@ -1,6 +1,10 @@
 import { DB } from '../../db';
 import { callProTalkBotApi, removeMarkdownEscaping } from '../../protalk';
 import {
+  ProTalkBotError,
+  throwIfAborted
+} from '../../protalk/protalkBotTransport';
+import {
   combineSystemAndUserPrompt,
   getRequiredScenarioPrompt,
   renderPromptTemplate
@@ -187,11 +191,13 @@ export async function parseScheduleWithAi1Iirka(params: {
   userPrompt: string;
   currentTimezone?: string;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<{
   timezone: string;
   schedules: ScenarioScheduleRule[];
   summary: string;
 }> {
+  throwIfAborted(params.signal);
   const cleanPrompt = String(params.userPrompt || '').trim();
   const baseTz = resolveTimezoneInfo(params.currentTimezone || 'Europe/Moscow').timezone;
   const nowZoned = getZonedDateParts(new Date(), baseTz);
@@ -215,75 +221,69 @@ export async function parseScheduleWithAi1Iirka(params: {
   });
   const aiInstruction = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUser);
 
-  if (botId && botToken && cleanPrompt) {
-    try {
-      const raw = await callProTalkBotApi(aiInstruction, botId, botToken, params.userId);
-      const cleaned = removeMarkdownEscaping(String(raw || '')).trim();
-      const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (parsed && Array.isArray(parsed.schedules) && parsed.schedules.length > 0) {
-          const resolvedTz = TIMEZONE_OFFSETS_MINUTES[String(parsed.timezone || '')]
-            ? String(parsed.timezone)
-            : detectTimezoneFromText(cleanPrompt, baseTz);
+  if (!botId || !botToken || !cleanPrompt) {
+    throw new ProTalkBotError('ProTalk API не настроен для ИИ-разбора расписания.');
+  }
 
-          const validTypes: ScenarioScheduleRuleType[] = [
-            'once',
-            'daily',
-            'weekly',
-            'monthly',
-            'interval_hours',
-            'interval_minutes'
-          ];
+  const raw = await callProTalkBotApi(aiInstruction, botId, botToken, params.userId, {
+    signal: params.signal
+  });
+  const cleaned = removeMarkdownEscaping(String(raw || '')).trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (parsed && Array.isArray(parsed.schedules) && parsed.schedules.length > 0) {
+      const resolvedTz = TIMEZONE_OFFSETS_MINUTES[String(parsed.timezone || '')]
+        ? String(parsed.timezone)
+        : detectTimezoneFromText(cleanPrompt, baseTz);
 
-          const mappedSchedules: ScenarioScheduleRule[] = parsed.schedules
-            .slice(0, 8)
-            .map((item: any, idx: number) => {
-              const t: ScenarioScheduleRuleType = validTypes.includes(item?.type)
-                ? item.type
-                : 'daily';
-              const time = sanitizeTime(item?.time, '10:00');
-              const dows = Array.isArray(item?.daysOfWeek)
-                ? item.daysOfWeek.map(Number).filter((d: number) => d >= 1 && d <= 7)
-                : [1, 3, 5];
-              const doms = Array.isArray(item?.daysOfMonth)
-                ? item.daysOfMonth.map(Number).filter((d: number) => d >= 1 && d <= 31)
-                : item?.dayOfMonth
-                ? [Math.min(31, Math.max(1, Number(item.dayOfMonth)))]
-                : [1];
+      const validTypes: ScenarioScheduleRuleType[] = [
+        'once',
+        'daily',
+        'weekly',
+        'monthly',
+        'interval_hours',
+        'interval_minutes'
+      ];
 
-              return {
-                id: `sched_ai_${Date.now()}_${idx}`,
-                enabled: true,
-                type: t,
-                time,
-                exactDate:
-                  typeof item?.exactDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.exactDate)
-                    ? item.exactDate
-                    : nowZoned.dateKey,
-                daysOfWeek: dows.length > 0 ? dows : [1],
-                daysOfMonth: doms.length > 0 ? doms : [1],
-                intervalHours: Math.min(72, Math.max(1, Number(item?.intervalHours || 2))),
-                intervalMinutes: Math.min(720, Math.max(5, Number(item?.intervalMinutes || 30))),
-                completedAt: null
-              };
-            });
+      const mappedSchedules: ScenarioScheduleRule[] = parsed.schedules
+        .slice(0, 8)
+        .map((item: any, idx: number) => {
+          const t: ScenarioScheduleRuleType = validTypes.includes(item?.type)
+            ? item.type
+            : 'daily';
+          const time = sanitizeTime(item?.time, '10:00');
+          const dows = Array.isArray(item?.daysOfWeek)
+            ? item.daysOfWeek.map(Number).filter((d: number) => d >= 1 && d <= 7)
+            : [1, 3, 5];
+          const doms = Array.isArray(item?.daysOfMonth)
+            ? item.daysOfMonth.map(Number).filter((d: number) => d >= 1 && d <= 31)
+            : item?.dayOfMonth
+            ? [Math.min(31, Math.max(1, Number(item.dayOfMonth)))]
+            : [1];
 
-          const tzShort = resolveTimezoneInfo(resolvedTz).shortLabel;
-          const summary = `${mappedSchedules.map(formatSingleRuleHuman).join(' · ')} (${tzShort})`;
-          return { timezone: resolvedTz, schedules: mappedSchedules, summary };
-        }
-      }
-    } catch (err: any) {
-      console.warn('[AI Schedule Parser] ProTalk fallback:', err?.message);
+          return {
+            id: `sched_ai_${Date.now()}_${idx}`,
+            enabled: true,
+            type: t,
+            time,
+            exactDate:
+              typeof item?.exactDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.exactDate)
+                ? item.exactDate
+                : nowZoned.dateKey,
+            daysOfWeek: dows.length > 0 ? dows : [1],
+            daysOfMonth: doms.length > 0 ? doms : [1],
+            intervalHours: Math.min(72, Math.max(1, Number(item?.intervalHours || 2))),
+            intervalMinutes: Math.min(720, Math.max(5, Number(item?.intervalMinutes || 30))),
+            completedAt: null
+          };
+        });
+
+      const tzShort = resolveTimezoneInfo(resolvedTz).shortLabel;
+      const summary = `${mappedSchedules.map(formatSingleRuleHuman).join(' · ')} (${tzShort})`;
+      return { timezone: resolvedTz, schedules: mappedSchedules, summary };
     }
   }
 
-  const fb = fallbackParseScheduleFromRussianText(cleanPrompt, baseTz);
-  const tzShort = resolveTimezoneInfo(fb.timezone).shortLabel;
-  return {
-    timezone: fb.timezone,
-    schedules: fb.schedules,
-    summary: `${fb.schedules.map(formatSingleRuleHuman).join(' · ')} (${tzShort})`
-  };
+  throw new ProTalkBotError('Нейросеть не смогла распознать расписание. Иирки не списаны.', raw);
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom';
+import { getActiveUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 import { 
   Link as LinkIcon, 
   X, 
@@ -1177,6 +1178,7 @@ export const ChatTableModal: React.FC<ChatTableModalProps> = ({
 // =========================================================================
 export interface ChatEmojiTimeModalProps extends BaseModalProps {
   initialTab?: 'emoji' | 'time' | 'latex';
+  isTelegramPremium?: boolean;
   onApply: (formattedText: string) => void;
 }
 
@@ -1184,9 +1186,13 @@ export const ChatEmojiTimeModal: React.FC<ChatEmojiTimeModalProps> = ({
   isOpen,
   onClose,
   initialTab = 'emoji',
+  isTelegramPremium,
   onApply
 }) => {
-  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'time' | 'latex'>(initialTab);
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
+  const safeTab: 'emoji' | 'time' | 'latex' =
+    initialTab === 'time' || initialTab === 'latex' ? initialTab : resolvedIsPremium ? 'emoji' : 'time';
+  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'time' | 'latex'>(safeTab);
   const [emojiId, setEmojiId] = useState<string>('5368324170671202287');
   const [emojiAlt, setEmojiAlt] = useState<string>('🔥');
   const [timeString, setTimeString] = useState<string>('');
@@ -1195,15 +1201,15 @@ export const ChatEmojiTimeModal: React.FC<ChatEmojiTimeModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setEmojiTimeTab(initialTab);
+      setEmojiTimeTab(safeTab);
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, safeTab]);
 
   if (!isOpen) return null;
 
   const handleInsertEmojiTime = () => {
     let generated = '';
-    if (emojiTimeTab === 'emoji') {
+    if (emojiTimeTab === 'emoji' && resolvedIsPremium) {
       const id = emojiId || '5368324170671202287';
       const alt = emojiAlt || '🔥';
       generated = `![${alt}](tg://emoji?id=${id})`;
@@ -1230,7 +1236,9 @@ export const ChatEmojiTimeModal: React.FC<ChatEmojiTimeModalProps> = ({
         <div className="flex items-center justify-between border-b border-pink-200 pb-3">
           <div className="flex items-center space-x-2">
             <Sparkles size={18} className="text-pink-600" />
-            <h3 className="text-[14px] font-extrabold text-slate-900">Эмодзи, Время и LaTeX</h3>
+            <h3 className="text-[14px] font-extrabold text-slate-900">
+              {resolvedIsPremium ? 'Эмодзи, Время и LaTeX' : 'Время и LaTeX'}
+            </h3>
           </div>
           <button type="button" onClick={onClose} className="text-slate-500 hover:text-slate-900 cursor-pointer">
             <X size={18} />
@@ -1238,17 +1246,19 @@ export const ChatEmojiTimeModal: React.FC<ChatEmojiTimeModalProps> = ({
         </div>
 
         <div className="flex bg-white/80 p-1 rounded-xl border border-pink-200 text-[14px] font-extrabold">
-          <button
-            type="button"
-            onClick={() => setEmojiTimeTab('emoji')}
-            className={`flex-1 py-1.5 rounded-lg transition-all cursor-pointer ${
-              emojiTimeTab === 'emoji' 
-                ? 'bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white shadow-2xs' 
-                : 'text-slate-600'
-            }`}
-          >
-            Премиум Эмодзи
-          </button>
+          {resolvedIsPremium && (
+            <button
+              type="button"
+              onClick={() => setEmojiTimeTab('emoji')}
+              className={`flex-1 py-1.5 rounded-lg transition-all cursor-pointer ${
+                emojiTimeTab === 'emoji' 
+                  ? 'bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white shadow-2xs' 
+                  : 'text-slate-600'
+              }`}
+            >
+              Премиум Эмодзи
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setEmojiTimeTab('time')}
@@ -1274,7 +1284,7 @@ export const ChatEmojiTimeModal: React.FC<ChatEmojiTimeModalProps> = ({
         </div>
 
         <div className="space-y-3 text-[14px]">
-          {emojiTimeTab === 'emoji' && (
+          {resolvedIsPremium && emojiTimeTab === 'emoji' && (
             <>
               <div className="bg-white/80 border border-pink-200 p-3.5 rounded-xl text-[12px] text-slate-800 leading-relaxed space-y-2">
                 <span className="font-extrabold text-pink-700 block">💡 Как получить Telegram Emoji ID:</span>

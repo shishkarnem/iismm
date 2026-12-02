@@ -156,6 +156,48 @@ export function normalizeProTalkMediaUrl(rawUrl?: string | null): string {
   return trimmed;
 }
 
+const DEFAULT_BRAND_AVATAR_URLS = new Set<string>([
+  BRAND_ASSETS.heartAvatar,
+  BRAND_ASSETS.logo,
+  BRAND_ASSETS.heartCompact,
+  BRAND_ASSETS.savLogoWhite
+]);
+
+/**
+ * Checks whether an avatar URL is empty or points to a generic default brand logo / heart placeholder
+ * (and therefore must NOT be treated as a user's manually uploaded custom avatar or cached Telegram photo).
+ */
+export function isDefaultBrandAvatarUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return true;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  const normalized = normalizeProTalkMediaUrl(trimmed);
+  if (!normalized) return true;
+  if (DEFAULT_BRAND_AVATAR_URLS.has(normalized)) return true;
+  const lower = normalized.toLowerCase();
+  if (
+    lower.includes('/api/avatar/') ||
+    lower.includes('/channel-avatar/') ||
+    lower.includes('dicebear.com') ||
+    lower.includes('unsplash.com') ||
+    lower.includes('ui-avatars.com') ||
+    lower.includes('heart.png') ||
+    lower.includes('a06uq4tj')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether an avatar URL is a temporary/expiring Telegram CDN URL rather than a permanent ProTalk gallery link.
+ */
+export function isTelegramTempAvatarUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const lower = rawUrl.trim().toLowerCase();
+  return lower.includes('api.telegram.org/file/') || lower.includes('t.me/i/userpic/');
+}
+
 /**
  * Uploads a File/Blob directly to https://file.pro-talk.ru/tgf with X-Upload-Token and X-Preserve-Alpha: true,
  * returning the full original `https://file.pro-talk.ru/tgf/...` URL.

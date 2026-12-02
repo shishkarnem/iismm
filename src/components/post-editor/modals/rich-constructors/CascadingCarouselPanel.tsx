@@ -5,6 +5,7 @@ import { ResponsiveActionBtn } from '../../../ui-kit/ResponsiveActionBtn';
 import { FileUpload } from '../../../FileUpload';
 import { formatAbsoluteUrl } from '../../../../utils/urlUtils';
 import { usePricingConfig } from '../../../../hooks/usePricingConfig';
+import { TemplateTilePicker } from '../../../templates/TemplateTilePicker';
 
 export interface CascadingGeneratedSlide {
   index: number;
@@ -33,6 +34,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
   const [aspectRatio, setAspectRatio] = useState<string>('1:1');
   const [referenceMode, setReferenceMode] = useState<'first_slide_anchor' | 'custom_ref'>('first_slide_anchor');
   const [referenceUrl, setReferenceUrl] = useState<string>('');
+  const [carouselTemplateId, setCarouselTemplateId] = useState<string>('none');
   const [storyPrompt, setStoryPrompt] = useState<string>(initialIdea);
   const [slidePrompts, setSlidePrompts] = useState<string[]>([]);
   const [isPlanning, setIsPlanning] = useState(false);
@@ -145,6 +147,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
           referenceMode,
           referenceUrl: referenceUrl.trim(),
           slidePrompts: slidePrompts.length > 0 ? slidePrompts : undefined,
+          carouselTemplateId: carouselTemplateId !== 'none' ? carouselTemplateId : undefined,
           userId,
           stream: true
         })
@@ -324,6 +327,30 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
               </div>
             </div>
           )}
+
+          <TemplateTilePicker
+            category="carousel_template"
+            userId={userId}
+            selectedId={carouselTemplateId}
+            columns={2}
+            collapsible={true}
+            defaultExpanded={true}
+            noneOptionLabel="Своя идея без шаблона"
+            title="Готовые шаблоны сюжетных каруселей (20 форматов)"
+            subtitle="Выберите готовый сценарий серии — откройте «Посмотреть пример» или нажмите «Создать свой»."
+            onSelect={(tpl) => {
+              if (!tpl) {
+                setCarouselTemplateId('none');
+                return;
+              }
+              setCarouselTemplateId(tpl.id);
+              setStoryPrompt(tpl.prompt);
+              const cnt = Number(tpl.configJson?.slideCount);
+              if (Number.isFinite(cnt) && cnt >= 2 && cnt <= 10) {
+                setSlideCount(String(cnt));
+              }
+            }}
+          />
 
           <div>
             <label className="block text-[14px] font-bold mb-1 text-slate-900">

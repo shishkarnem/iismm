@@ -6,7 +6,8 @@ import {
   checkAndApplyStartRegistrationBonus,
   format11DigitUserId
 } from '../db/usersTable';
-import { ensureUserTelegramAvatarInGallery } from '../channelAvatarService';
+import { ensureUserTelegramAvatarInGallery, isUserCustomManualAvatar } from '../channelAvatarService';
+import { isDefaultBrandAvatarUrl, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { ensureUserJoinedIismmChat } from '../social/autoJoinGroupService';
 import { getTelegramBotConfig } from '../telegram';
 import { fetchTelegramBotApi } from '../telegram/apiEndpointFallback';
@@ -269,20 +270,14 @@ export async function linkTelegramAccountByIdWithVerification(
   const finalUsername = parsedUsername || String(sqlUser?.username || legacyUser?.username || '').trim();
   const finalBio = parsedBio || String(sqlUser?.bio || '').trim();
   const finalPasswordHash = existingHash || candidateHash;
+  const rawDbPhoto = normalizeProTalkMediaUrl(String(sqlUser?.photo_url || legacyUser?.photoUrl || '').trim());
   const finalPhotoUrl =
     fullGalleryPhotoUrl ||
-    String(sqlUser?.photo_url || legacyUser?.photoUrl || '').trim();
+    (!isDefaultBrandAvatarUrl(rawDbPhoto) ? rawDbPhoto : '');
 
   const existingCustomAvatar = String(sqlUser?.user_avatar || legacyUser?.userAvatar || '').trim();
-  const shouldSetUserAvatar =
-    Boolean(fullGalleryPhotoUrl) &&
-    (!existingCustomAvatar ||
-      existingCustomAvatar.startsWith('/f/') ||
-      existingCustomAvatar.includes('/file/') ||
-      existingCustomAvatar.includes('/api/avatar/') ||
-      existingCustomAvatar.includes('unsplash.com'));
-
-  const finalUserAvatar = shouldSetUserAvatar ? fullGalleryPhotoUrl : (existingCustomAvatar || finalPhotoUrl);
+  const hasManualCustom = isUserCustomManualAvatar(db, existingCustomAvatar, rawDbPhoto);
+  const finalUserAvatar = hasManualCustom ? normalizeProTalkMediaUrl(existingCustomAvatar) : '';
 
   if (!sqlUser) {
     db.run(

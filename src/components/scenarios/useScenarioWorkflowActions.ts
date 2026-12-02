@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Scenario,
   ScenarioNodeTestRecord,
@@ -52,11 +52,40 @@ export function useScenarioWorkflowActions({
   const [testProgress, setTestProgress] = useState<ScenarioTestProgressState | null>(null);
   const [isExecutingWorkflow, setIsExecutingWorkflow] = useState(false);
   const [duplicatingScenarioId, setDuplicatingScenarioId] = useState<string | null>(null);
+  const activeRunAbortRef = useRef<AbortController | null>(null);
+  const activeRunScenarioIdRef = useRef<string | null>(null);
+
+  const handleStopScenarioRun = async () => {
+    const scenId = activeRunScenarioIdRef.current || currentScenario?.id;
+    activeRunAbortRef.current?.abort();
+    activeRunAbortRef.current = null;
+    if (scenId) {
+      await fetch(`/api/scenarios/${encodeURIComponent(scenId)}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason: 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+        })
+      }).catch(() => null);
+    }
+    setIsExecutingWorkflow(false);
+    setIsTestingNode(false);
+    setTestProgress(null);
+    setStatusMessage({
+      type: 'error',
+      text: 'Запуск сценария остановлен пользователем. Иирки по цепочке не списаны.'
+    });
+    fetchScenariosAndLogs();
+  };
 
   const handleRunWholeScenario = async () => {
     if (!currentScenario) return;
     const savedOk = await handleSaveScenario();
     if (!savedOk) return;
+
+    const controller = new AbortController();
+    activeRunAbortRef.current = controller;
+    activeRunScenarioIdRef.current = currentScenario.id;
 
     const activeNodes = (currentScenario.nodes || []).filter((n) => n.enabled !== false);
     setIsExecutingWorkflow(true);
@@ -82,10 +111,20 @@ export function useScenarioWorkflowActions({
         endpoint: `/api/scenarios/${encodeURIComponent(currentScenario.id)}/run-stream`,
         scenarioId: currentScenario.id,
         payload: { userId: activeUserId, telegramId },
+        abortSignal: controller.signal,
         onProgressUpdate: (updater) => setTestProgress(updater),
         onStepRecord: (nodeId, record) =>
           setDbTestResults((prev) => ({ ...prev, [nodeId]: record }))
       });
+
+      if (data?.stopped) {
+        setStatusMessage({
+          type: 'error',
+          text: data.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+        });
+        fetchScenariosAndLogs();
+        return;
+      }
 
       if (data.testResults) setDbTestResults(data.testResults);
       else await fetchScenarioTestResultsFromDb(currentScenario.id);
@@ -111,6 +150,9 @@ export function useScenarioWorkflowActions({
     } catch (err: any) {
       setStatusMessage({ type: 'error', text: err.message || 'Ошибка запуска' });
     } finally {
+      if (activeRunAbortRef.current === controller) {
+        activeRunAbortRef.current = null;
+      }
       setIsExecutingWorkflow(false);
       setTestProgress(null);
     }
@@ -126,6 +168,10 @@ export function useScenarioWorkflowActions({
       setStatusMessage({ type: 'error', text: nameError });
       return;
     }
+
+    const controller = new AbortController();
+    activeRunAbortRef.current = controller;
+    activeRunScenarioIdRef.current = currentScenario.id;
 
     const plannedNodes =
       mode === 'chain'
@@ -175,10 +221,20 @@ export function useScenarioWorkflowActions({
           userId: activeUserId,
           telegramId
         },
+        abortSignal: controller.signal,
         onProgressUpdate: (updater) => setTestProgress(updater),
         onStepRecord: (nodeId, record) =>
           setDbTestResults((prev) => ({ ...prev, [nodeId]: record }))
       });
+
+      if (finalData?.stopped) {
+        setStatusMessage({
+          type: 'error',
+          text: finalData.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+        });
+        fetchScenariosAndLogs();
+        return;
+      }
 
       if (finalData.testResults) setDbTestResults(finalData.testResults);
       else await fetchScenarioTestResultsFromDb(currentScenario.id);
@@ -203,6 +259,9 @@ export function useScenarioWorkflowActions({
     } catch (err: any) {
       setStatusMessage({ type: 'error', text: err.message || 'Ошибка тестирования блока' });
     } finally {
+      if (activeRunAbortRef.current === controller) {
+        activeRunAbortRef.current = null;
+      }
       setIsTestingNode(false);
       setTestProgress(null);
     }
@@ -242,6 +301,7 @@ export function useScenarioWorkflowActions({
     testProgress,
     isExecutingWorkflow,
     duplicatingScenarioId,
+    handleStopScenarioRun,
     handleRunWholeScenario,
     handleRunNodeOrChainTest,
     handleDuplicateScenario

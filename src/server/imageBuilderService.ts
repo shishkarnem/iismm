@@ -8,6 +8,16 @@ import {
   persistGeneratedImageToGallery
 } from './image-gen/persistGeneratedImageToGallery';
 import { getPricingConfig } from './pricing/pricingService';
+import {
+  composeAbortSignal,
+  extractProTalkFunctionError,
+  isAiErrorResponse,
+  isProTalkBotError,
+  isScenarioAbortedError,
+  ProTalkBotError,
+  sleepWithSignal,
+  throwIfAborted
+} from './protalk/protalkBotTransport';
 
 export interface UnifiedImageGenerationParams {
   mode: 'func_621' | 'func_784' | 'func_787' | 'func_791' | 'no_text' | 'with_text' | 'free';
@@ -32,6 +42,7 @@ export interface UnifiedImageGenerationParams {
   skipBilling?: boolean;
   skipHiddenRule?: boolean;
   hostProtocol?: { host: string; protocol: string };
+  signal?: AbortSignal;
 }
 
 export interface UnifiedImageGenerationResult {
@@ -203,6 +214,7 @@ export async function callProTalkFunction784(options: {
   logUrl?: string;
   logChatId?: string;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<{
   imageUrl: string;
   originalUrl: string;
@@ -258,44 +270,65 @@ export async function callProTalkFunction784(options: {
   let resData: any = null;
   let lastErrorMsg = '';
 
+  throwIfAborted(options.signal);
+
   for (let attempt = 1; attempt <= 2; attempt++) {
+    throwIfAborted(options.signal);
+    const { signal: reqSignal, cleanup } = composeAbortSignal(90000, options.signal);
     try {
       const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(90000)
+        signal: reqSignal
       });
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
+        const aiErr = isAiErrorResponse(errText);
+        if (aiErr) {
+          throw new ProTalkBotError(`Функция 784 вернула ошибку: ${aiErr}`, aiErr);
+        }
         lastErrorMsg = sanitizeProTalkError(errText, res.status, 'Функция 784');
         console.warn(`[ImageBuilder 784] Attempt ${attempt} returned HTTP ${res.status}`);
         if (attempt < 2 && res.status >= 500) {
-          await delay(900 * attempt);
+          await sleepWithSignal(900 * attempt, options.signal);
           continue;
         }
         throw new Error(lastErrorMsg);
       }
 
       resData = await res.json();
+      const fnErr = extractProTalkFunctionError(resData);
+      if (fnErr) {
+        throw new ProTalkBotError(`Функция 784 вернула ошибку: ${fnErr}`, fnErr);
+      }
       break;
     } catch (err: any) {
+      if (isScenarioAbortedError(err) || options.signal?.aborted) {
+        throwIfAborted(options.signal);
+        throw err;
+      }
+      if (isProTalkBotError(err)) {
+        throw err;
+      }
       lastErrorMsg = err?.message || 'Ошибка соединения при вызове функции 784';
       if (attempt < 2 && !err?.name?.includes('Timeout')) {
-        await delay(900 * attempt);
+        await sleepWithSignal(900 * attempt, options.signal);
         continue;
       }
       throw new Error(lastErrorMsg);
+    } finally {
+      cleanup();
     }
   }
 
   const imgObj = resData?.images?.[0] || resData?.result?.images?.[0];
   const originalUrl = imgObj?.url;
 
-  if (!originalUrl) {
+  if (!originalUrl || isAiErrorResponse(originalUrl)) {
     const errMsg = resData?.error || resData?.message || resData?.result?.error || 'Функция 784 не вернула изображение';
-    throw new Error(String(errMsg));
+    throw new ProTalkBotError(String(errMsg), String(errMsg));
   }
 
   const tokensUsed = Number(resData?.usage?.total_tokens || resData?.result?.usage?.total_tokens || 60000);
@@ -359,6 +392,7 @@ export async function callProTalkFunction787(options: {
   logUrl?: string;
   logChatId?: string;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<{
   imageUrl: string;
   originalUrl: string;
@@ -444,8 +478,11 @@ export async function callProTalkFunction787(options: {
   let resData: any = null;
   let lastErrorMsg = '';
 
+  throwIfAborted(options.signal);
+
   // Up to 3 attempts with progressive parameter normalization to prevent transient worker or 422 errors
   for (let attempt = 1; attempt <= 3; attempt++) {
+    throwIfAborted(options.signal);
     const attemptPrompt =
       attempt === 1
         ? outbound787Prompt
@@ -473,26 +510,35 @@ export async function callProTalkFunction787(options: {
       arguments: attemptArgs
     };
 
+    const { signal: reqSignal, cleanup } = composeAbortSignal(90000, options.signal);
     try {
       const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(90000)
+        signal: reqSignal
       });
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
+        const aiErr = isAiErrorResponse(errText);
+        if (aiErr) {
+          throw new ProTalkBotError(`Функция 787 вернула ошибку: ${aiErr}`, aiErr);
+        }
         lastErrorMsg = sanitizeProTalkError(errText, res.status, 'Функция 787');
         console.warn(`[ImageBuilder 787] Attempt ${attempt}/3 returned HTTP ${res.status}: ${lastErrorMsg}`);
         if (attempt < 3) {
-          await delay(900 * attempt);
+          await sleepWithSignal(900 * attempt, options.signal);
           continue;
         }
         throw new Error(lastErrorMsg);
       }
 
       const parsed = (await res.json()) as any;
+      const fnErr = extractProTalkFunctionError(parsed);
+      if (fnErr && isAiErrorResponse(fnErr)) {
+        throw new ProTalkBotError(`Функция 787 вернула ошибку: ${fnErr}`, fnErr);
+      }
       const candidateImg = parsed?.images?.[0] || parsed?.result?.images?.[0] || parsed?.data?.[0];
       if (!candidateImg?.url && !candidateImg?.b64_json) {
         const upstreamErr = String(
@@ -516,7 +562,7 @@ export async function callProTalkFunction787(options: {
           console.warn(
             `[ImageBuilder 787] Attempt ${attempt}/3 returned no image (${upstreamErr || 'empty payload'}), retrying with normalized parameters...`
           );
-          await delay(900 * attempt);
+          await sleepWithSignal(900 * attempt, options.signal);
           continue;
         }
       }
@@ -524,13 +570,22 @@ export async function callProTalkFunction787(options: {
       resData = parsed;
       break;
     } catch (err: any) {
+      if (isScenarioAbortedError(err) || options.signal?.aborted) {
+        throwIfAborted(options.signal);
+        throw err;
+      }
+      if (isProTalkBotError(err)) {
+        throw err;
+      }
       lastErrorMsg = err?.message || 'Ошибка соединения при вызове функции 787';
       const isFatalModelError = /временно не работает|модель недоступна/i.test(lastErrorMsg);
       if (attempt < 3 && !isFatalModelError && !err?.name?.includes('Timeout')) {
-        await delay(900 * attempt);
+        await sleepWithSignal(900 * attempt, options.signal);
         continue;
       }
       throw new Error(lastErrorMsg);
+    } finally {
+      cleanup();
     }
   }
 
@@ -614,8 +669,17 @@ export async function handleUnifiedImageGeneration(
     generation_mode = 'sync',
     debug = false,
     skipBilling = false,
-    hostProtocol
+    hostProtocol,
+    signal
   } = params;
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      status: 499,
+      error: 'Генерация остановлена пользователем. Иирки не списаны.'
+    };
+  }
 
   if (!prompt || !prompt.trim()) {
     return { ok: false, status: 400, error: 'Укажите текстовый промпт для генерации картинки' };
@@ -719,7 +783,8 @@ export async function handleUnifiedImageGeneration(
         images_urls: merged791Refs,
         debug: Boolean(debug),
         userId,
-        logChatId: formatImageLogChatId(791, userId)
+        logChatId: formatImageLogChatId(791, userId),
+        signal
       });
     } else if (normalizedMode === 'func_784') {
       const merged784Refs = Array.from(
@@ -738,7 +803,8 @@ export async function handleUnifiedImageGeneration(
         filesUrl: merged784Refs || undefined,
         resolution: '1K',
         userId,
-        logChatId: formatImageLogChatId(784, userId)
+        logChatId: formatImageLogChatId(784, userId),
+        signal
       });
     } else if (normalizedMode === 'func_621') {
       genResult = await callProTalkFunction621({
@@ -748,7 +814,8 @@ export async function handleUnifiedImageGeneration(
         logChatId: formatImageLogChatId(621, userId),
         skipGallerySave: true,
         skipHiddenRule: Boolean(params.skipHiddenRule),
-        hostProtocol
+        hostProtocol,
+        signal
       });
     } else {
       let effectiveSize = size || '1024x1024';
@@ -771,7 +838,8 @@ export async function handleUnifiedImageGeneration(
         mode: generation_mode,
         debug,
         userId,
-        logChatId: formatImageLogChatId(787, userId)
+        logChatId: formatImageLogChatId(787, userId),
+        signal
       });
     }
   } catch (genErr: any) {
@@ -779,7 +847,7 @@ export async function handleUnifiedImageGeneration(
     console.warn(`[ImageBuilder] Generation warning for mode ${normalizedMode}: ${cleanMsg}`);
     return {
       ok: false,
-      status: 502,
+      status: isScenarioAbortedError(genErr) ? 499 : 502,
       error: cleanMsg
     };
   }

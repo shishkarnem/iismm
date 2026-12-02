@@ -2,6 +2,7 @@
  * Постобработчик структуры текста для форматов Telegram v2 и Rich.
  * Правила абзацев для промптов ИИ хранятся исключительно в таблице PostgreSQL scenario_block_prompts.
  */
+import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
 
 export function sanitizeV2NoMarkdownHeadings(text: string): string {
   if (!text) return '';
@@ -52,14 +53,23 @@ export function ensureTitleHeadingInPostText(
     .trim();
   if (
     !cleanTitle ||
-    /^новый\s+пост\s+без\s+названия(?:\s*\(\d+\))?$/i.test(cleanTitle) ||
+    /^новый\s+пост(?:\s+без\s+названия)?(?:\s*\(\d+\))?$/i.test(cleanTitle) ||
     /^черновик\s+поста$/i.test(cleanTitle) ||
-    /^новая\s+публикация$/i.test(cleanTitle)
+    /^новая\s+публикация$/i.test(cleanTitle) ||
+    /^автопубликация$/i.test(cleanTitle) ||
+    /^публикация(?:\s+из\s+(?:бд|базы\s+данных))?$/i.test(cleanTitle) ||
+    /^пост(?:\s+из\s+сценария)?$/i.test(cleanTitle) ||
+    /^тестовое\s+сообщение$/i.test(cleanTitle) ||
+    /^без\s+названия$/i.test(cleanTitle)
   ) {
     return isRich ? rawText : sanitizeV2NoMarkdownHeadings(rawText);
   }
 
   const normalizedRaw = isRich ? rawText : sanitizeV2NoMarkdownHeadings(rawText);
+  if (hasTitleOrHeadingInBody(normalizedRaw, cleanTitle)) {
+    return normalizedRaw;
+  }
+
   const lines = normalizedRaw.replace(/\r\n/g, '\n').split('\n');
   const firstIdx = lines.findIndex((l) => l.trim().length > 0);
   if (firstIdx === -1) return normalizedRaw;
@@ -85,11 +95,11 @@ export function ensureTitleHeadingInPostText(
     return lines.join('\n');
   }
 
-  if (!isRich && /^<b>[^<\n]{3,110}<\/b>$/i.test(firstLine)) {
+  if (!isRich && /^<b>[^<\n]{3,160}<\/b>$/i.test(firstLine)) {
     return normalizedRaw;
   }
 
-  return `${formattedHeading}\n\n${normalizedRaw.trimStart()}`;
+  return `${formattedHeading}${isRich ? '\n\n' : '\n'}${normalizedRaw.trimStart()}`;
 }
 
 type RichLineKind =
@@ -170,7 +180,7 @@ function classifyRichLine(
  * - Выносит склеенные нумерованные и эмодзи-пункты на новые абзацы
  * - Если весь текст пришел одним монолитным блоком без переносов (> 280 симв.), делит по 2 предложения на абзац
  */
-function splitGluedProseWalls(input: string): string {
+function splitGluedProseWalls(input: string, sep: '\n' | '\n\n' = '\n\n'): string {
   if (!input) return '';
 
   const protectedBlocks: string[] = [];
@@ -189,41 +199,43 @@ function splitGluedProseWalls(input: string): string {
 
   // 1. Separate glued HTML blockquotes / protected tags onto clean paragraphs
   working = working
-    .replace(/([^\n])\s*(<blockquote\b|@@PROTECTED_BLOCK_\d+@@)/gi, '$1\n\n$2')
-    .replace(/(<\/blockquote>|@@PROTECTED_BLOCK_\d+@@)\s*([^\n])/gi, '$1\n\n$2');
+    .replace(/([^\n])\s*(<blockquote\b|@@PROTECTED_BLOCK_\d+@@)/gi, `$1${sep}$2`)
+    .replace(/(<\/blockquote>|@@PROTECTED_BLOCK_\d+@@)\s*([^\n])/gi, `$1${sep}$2`);
 
   // 2. Separate glued inline markdown headings ("...текст. ## Глава")
-  working = working.replace(/([^\n#])\s+(#{1,6}\s+[^\n]+)/g, '$1\n\n$2');
+  working = working.replace(/([^\n#])\s+(#{1,6}\s+[^\n]+)/g, `$1${sep}$2`);
 
   // 3. Separate glued step headers / bold emoji lead-ins after sentence end
   working = working.replace(
     /([.!?»”])\s+((?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\s*)+(?:(?:\*\*|\*|<b>)?(?:Шаг|Этап|Пункт|Часть|Правило|Совет|Ошибка|Вывод|Итог|Пример|Факт|Миф)\b[^\n]{0,60}|(?:\*\*[^*\n]{2,80}\*\*|\*[^*\n]{2,80}\*|<b>[^<\n]{2,80}<\/b>)))/giu,
-    '$1\n\n$2'
+    `$1${sep}$2`
   );
 
   // Also separate glued step markers without leading emoji: "...подряд. *Шаг 1...*" or "...подряд. Шаг 1."
   working = working.replace(
     /([.!?»”])\s+((?:\*\*|\*|<b>)?(?:Шаг|Этап|Пункт|Часть|Правило|Совет)\s*\d+\b)/giu,
-    '$1\n\n$2'
+    `$1${sep}$2`
   );
 
   // 4. Separate glued numbered list items after sentence end
   working = working.replace(
     /([.!?»”:])\s+(\d{1,2}[.)]\s+(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\s*)?(?:\*\*|\*|<b>)?[А-ЯЁA-Z])/gu,
-    '$1\n\n$2'
+    `$1${sep}$2`
   );
 
   // 5. Separate glued bullet markers after sentence end / colon
   working = working.replace(
     /([.!?»”:])\s+([•🔹🔸▪️▫️⚡👉📌✅]\s+)/gu,
-    '$1\n\n$2'
+    `$1${sep}$2`
   );
 
   // 6. If any single line paragraph is still a monolithic wall (> 300 chars, >= 4 sentences), split every 2 sentences
-  const blocks = working.split(/\n{2,}/);
+  const splitDelim = sep === '\n\n' ? /\n{2,}/ : '\n';
+  const blocks = working.split(splitDelim);
   const refinedBlocks = blocks.map((block) => {
     const trimmed = block.trim();
     if (
+      !trimmed ||
       trimmed.length <= 300 ||
       trimmed.includes('\n') ||
       trimmed.startsWith('@@PROTECTED_BLOCK_') ||
@@ -251,10 +263,10 @@ function splitGluedProseWalls(input: string): string {
     for (let i = 0; i < sentences.length; i += 2) {
       grouped.push(sentences.slice(i, i + 2).join(' '));
     }
-    return grouped.join('\n\n');
+    return grouped.join(sep);
   });
 
-  working = refinedBlocks.join('\n\n');
+  working = refinedBlocks.join(sep);
 
   // Restore protected blocks
   working = working.replace(/@@PROTECTED_BLOCK_(\d+)@@/g, (_, idxStr) => {
@@ -411,15 +423,14 @@ export function enforceParagraphsAndRichBlocks(
       .trim()
   );
 
-  text = splitGluedProseWalls(text);
+  const isRich = String(format).toLowerCase() === 'rich';
+  text = splitGluedProseWalls(text, isRich ? '\n\n' : '\n');
 
-  if (String(format).toLowerCase() === 'rich') {
+  if (isRich) {
     text = enforceRichLineTypeTransitions(text);
   } else {
-    // In v2: forbid markdown #/##/### headings (convert to <b>...</b>) and keep clean spacing
+    // In v2: forbid markdown #/##/### headings (convert to <b>...</b>) and preserve single-newline or example paragraph rhythm
     text = sanitizeV2NoMarkdownHeadings(text)
-      .replace(/([^\n])\n(>\s+)/g, '$1\n\n$2')
-      .replace(/(>\s+[^\n]+)\n([^\n>])/g, '$1\n\n$2')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }

@@ -139,7 +139,7 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
   ];
 
   return (
-    <div className="w-full max-w-5xl mx-auto space-y-6 pb-20 font-sans min-w-0">
+    <div className="w-full px-0 md:px-[5%] space-y-6 pb-20 font-sans min-w-0">
       {/* Шапка раздела с фирменным прозрачным градиентом */}
       <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-sm">
         <div className="p-4 sm:p-6 rounded-[22.5px] bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md space-y-4">
@@ -314,18 +314,20 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
         </div>
       ) : (
         <div className="space-y-6">
-          {posts.map((post) => (
-            <PostCardRenderer
-              key={post.id}
-              post={post}
-              currentUser={currentUser}
-              isSingleView={false}
-              onNavigate={onNavigate}
-              onPostUpdated={handlePostUpdated}
-              onPostDeleted={handlePostDeleted}
-              onRequireAuth={onRequireAuth}
-            />
-          ))}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+            {posts.map((post) => (
+              <PostCardRenderer
+                key={post.id}
+                post={post}
+                currentUser={currentUser}
+                isSingleView={false}
+                onNavigate={onNavigate}
+                onPostUpdated={handlePostUpdated}
+                onPostDeleted={handlePostDeleted}
+                onRequireAuth={onRequireAuth}
+              />
+            ))}
+          </div>
 
           {totalPages > 1 && (
             <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 flex items-center justify-between gap-2">

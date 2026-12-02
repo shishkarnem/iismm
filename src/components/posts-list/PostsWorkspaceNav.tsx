@@ -30,18 +30,18 @@ export const PostsWorkspaceNav: React.FC<PostsWorkspaceNavProps> = ({
     icon: React.ReactNode;
   }> = [
     {
-      key: 'blog',
-      label: 'Блог',
-      path: blogUrl,
-      btnId: 'nav-posts-blog-btn',
-      icon: <Globe className="w-4 h-4 shrink-0" />
-    },
-    {
       key: 'drafts',
       label: 'Черновики',
       path: draftsUrl,
       btnId: 'nav-posts-drafts-btn',
       icon: <FileText className="w-4 h-4 shrink-0" />
+    },
+    {
+      key: 'blog',
+      label: 'Блог',
+      path: blogUrl,
+      btnId: 'nav-posts-blog-btn',
+      icon: <Globe className="w-4 h-4 shrink-0" />
     },
     {
       key: 'neuroplan',

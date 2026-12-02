@@ -26,12 +26,14 @@ import {
 } from '../post-editor/modals/EditorEmojiFormulaAnchorModals';
 import { GallerySelectModal } from '../GallerySelectModal';
 import { ImageBuilderModal } from '../image-builder/ImageBuilderModal';
+import { getActiveUserTelegramPremium } from '../../utils/telegram/telegramPremiumFlag';
 
 export interface OnboardingFormattedTextFieldProps {
   label: string;
   value: string;
   onChange: (nextValue: string) => void;
   format: 'v2' | 'rich';
+  isTelegramPremium?: boolean;
   userId?: string;
   minRows?: number;
   placeholder?: string;
@@ -51,6 +53,7 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
   value,
   onChange,
   format,
+  isTelegramPremium,
   userId,
   minRows = 4,
   placeholder,
@@ -65,6 +68,7 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
 
   const editorFormat: 'rich' | 'markdown_v2' = format === 'rich' ? 'rich' : 'markdown_v2';
   const isRich = format === 'rich';
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
 
   const setPostTextCompat = useCallback<React.Dispatch<React.SetStateAction<string>>>(
     (updater) => {
@@ -105,7 +109,7 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
   const [mediaModalTab, setMediaModalTab] = useState<RichMediaInsertTab>('photo');
   const [mediaSelectionSeed, setMediaSelectionSeed] = useState('');
   const [showEmojiTimeModal, setShowEmojiTimeModal] = useState(false);
-  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'time' | 'latex'>('emoji');
+  const [emojiTimeTab, setEmojiTimeTab] = useState<'emoji' | 'custom_emoji' | 'time' | 'latex'>('emoji');
   const [showAnchorsModal, setShowAnchorsModal] = useState(false);
   const [anchorsTab, setAnchorsTab] = useState<'create' | 'link' | 'tg_ref' | 'footnote'>('create');
 
@@ -193,6 +197,21 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
                 <Anchor className="w-4 h-4 text-orange-600 shrink-0" />
                 <span className="hidden sm:inline">Якорь</span>
               </button>
+              {resolvedIsPremium && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setEmojiTimeTab('custom_emoji');
+                    setShowEmojiTimeModal(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-800 text-[14px] font-bold flex items-center gap-1 cursor-pointer"
+                  title="Вставить кастомный Telegram-эмодзи (доступно с Telegram Premium)"
+                >
+                  <Sparkles className="w-4 h-4 text-pink-600 shrink-0" />
+                  <span className="hidden sm:inline">Премиум эмодзи</span>
+                </button>
+              )}
             </>
           )}
 
@@ -248,6 +267,7 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
           toolbarPos={toolbarPos}
           selectedText={selectedText}
           messageFormat={editorFormat}
+          isTelegramPremium={resolvedIsPremium}
           activeStyles={activeStyles}
           onApplyFormat={applySmartFormat}
           onOpenLinkModal={() => setShowLinkModal(true)}
@@ -358,6 +378,7 @@ export const OnboardingFormattedTextField: React.FC<OnboardingFormattedTextField
         open={showEmojiTimeModal}
         onClose={() => setShowEmojiTimeModal(false)}
         initialTab={emojiTimeTab}
+        isTelegramPremium={resolvedIsPremium}
         onInsertSnippet={(snip) => replaceSelectionWithSnippet(snip)}
       />
 

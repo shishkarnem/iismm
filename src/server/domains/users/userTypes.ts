@@ -17,6 +17,9 @@ export interface User {
   profileLink?: string;
   bio?: string;
   isPremium?: boolean;
+  is_premium?: number;
+  tgPhotoUniqueId?: string;
+  tg_photo_unique_id?: string;
   tariff?: 'free' | 'start' | 'pro' | 'vip' | string;
   premiumUntil?: string;
   languageCode?: string;
@@ -36,5 +39,8 @@ export interface User {
   earningsRub?: number;
   status?: 'Активный' | 'Блок' | 'Удален';
   timezone?: string;
+  emailMarketingConsent?: boolean;
+  email_marketing_consent?: number;
+  emailUnsubscribeToken?: string;
   lastLogin?: string;
 }

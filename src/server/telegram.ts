@@ -1190,6 +1190,7 @@ export async function sendPromptToTelegram(
     uppercaseHeader?: boolean;
     signature?: string;
     linkPreviewEnabled?: boolean;
+    includeTitleInPost?: boolean;
     attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note' | 'voice';
     audioFormat?: 'audio' | 'voice';
     audioTitle?: string;
@@ -1212,6 +1213,10 @@ export async function sendPromptToTelegram(
       options?.linkPreviewEnabled !== undefined
         ? options.linkPreviewEnabled
         : dayRequest?.linkPreviewEnabled,
+    includeTitleInPost:
+      options?.includeTitleInPost !== undefined
+        ? options.includeTitleInPost === true
+        : dayRequest?.includeTitleInPost === true,
     attachmentType: options?.attachmentType || dayRequest?.attachmentType || 'none',
     audioFormat:
       options?.audioFormat || (dayRequest as any)?.audioFormat || (dayRequest as any)?.audio_format,

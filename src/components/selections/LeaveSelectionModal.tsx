@@ -27,7 +27,7 @@ export const LeaveSelectionModal: React.FC<LeaveSelectionModalProps> = ({
   if (!isOpen || !selection) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-sky-950/20 backdrop-blur-md overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-sky-100/55 backdrop-blur-md overflow-y-auto">
       <div className="w-full max-w-lg p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-sky-50/95 via-pink-50/95 via-orange-50/95 via-pink-50/95 to-sky-50/95 backdrop-blur-md border border-pink-300 shadow-2xl space-y-4 text-slate-800">
         {/* Header with standard gradient */}
         <div className="flex items-center justify-between pb-3 border-b border-pink-200">

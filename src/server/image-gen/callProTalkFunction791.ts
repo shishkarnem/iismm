@@ -1,6 +1,16 @@
 import { DB } from '../db';
 import { getModerationLogUrlFromPg, insertModerationLog, normalizeUserId } from '../db/postgres';
 import { formatImageLogChatId } from './persistGeneratedImageToGallery';
+import {
+  composeAbortSignal,
+  extractProTalkFunctionError,
+  isAiErrorResponse,
+  isProTalkBotError,
+  isScenarioAbortedError,
+  ProTalkBotError,
+  sleepWithSignal,
+  throwIfAborted
+} from '../protalk/protalkBotTransport';
 
 export const ALLOWED_ASPECT_RATIOS_791 = [
   'auto',
@@ -31,6 +41,7 @@ export interface Function791Options {
   userId?: string | number;
   logUrl?: string;
   logChatId?: string;
+  signal?: AbortSignal;
 }
 
 export interface Function791Result {
@@ -107,39 +118,57 @@ export async function callProTalkFunction791(options: Function791Options): Promi
     }
   };
 
+  throwIfAborted(options.signal);
+
   let resData: any = null;
   let lastErr: any = null;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
+    throwIfAborted(options.signal);
+    const { signal: reqSignal, cleanup } = composeAbortSignal(180000, options.signal);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 180000);
       const response = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: controller.signal
+        signal: reqSignal
       });
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         const errText = await response.text().catch(() => '');
+        const aiErr = isAiErrorResponse(errText);
+        if (aiErr) {
+          throw new ProTalkBotError(`Функция 791 вернула ошибку: ${aiErr}`, aiErr);
+        }
         throw new Error(`Ошибка функции 791 (HTTP ${response.status}): ${errText.slice(0, 220)}`);
       }
 
       const rawJson = await response.json();
       resData = rawJson?.result && typeof rawJson.result === 'object' ? rawJson.result : rawJson;
+      const fnErr = extractProTalkFunctionError(rawJson) || extractProTalkFunctionError(resData);
+      if (fnErr) {
+        throw new ProTalkBotError(`Функция 791 вернула ошибку: ${fnErr}`, fnErr);
+      }
       break;
     } catch (err: any) {
+      if (isScenarioAbortedError(err) || options.signal?.aborted) {
+        throwIfAborted(options.signal);
+        throw err;
+      }
+      if (isProTalkBotError(err)) {
+        throw err;
+      }
       lastErr = err;
       if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await sleepWithSignal(2000, options.signal);
       }
+    } finally {
+      cleanup();
     }
   }
 
   if (!resData) {
-    throw new Error(lastErr?.message || 'Не удалось получить ответ от функции 791.');
+    throw new ProTalkBotError(lastErr?.message || 'Не удалось получить ответ от функции 791.');
   }
 
   const imageUrl = String(
@@ -151,9 +180,14 @@ export async function callProTalkFunction791(options: Function791Options): Promi
     ''
   ).trim();
 
+  const urlAiErr = isAiErrorResponse(imageUrl);
+  if (urlAiErr) {
+    throw new ProTalkBotError(`Функция 791 вернула ошибку: ${urlAiErr}`, imageUrl);
+  }
+
   if (!imageUrl) {
     const apiErr = resData?.error || resData?.message || JSON.stringify(resData).slice(0, 240);
-    throw new Error(`Функция 791 не вернула ссылку на изображение: ${apiErr}`);
+    throw new ProTalkBotError(`Функция 791 не вернула ссылку на изображение: ${apiErr}`, String(apiErr));
   }
 
   const totalTokens = Number(resData?.total_tokens || resData?.usage?.total_tokens || 0);

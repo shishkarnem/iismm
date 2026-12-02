@@ -2,6 +2,7 @@ import { Channel, Scenario, WorkflowEdge, WorkflowNode, WorkflowNodeType } from 
 import { computeSingleNodeExecutionCost } from '../../scenarioGraphHelpers';
 import { IirkaStepDiff } from './iirkaPromptBuilder';
 import { applyParallelAwareGraphLayout } from './iirkaGraphLayout';
+import { hasConfiguredV2BeautyStep } from '../../../../shared/beautyPostPresets';
 
 const RICH_ONLY_TYPES = new Set<string>([
   'rich_split_parts',
@@ -150,9 +151,10 @@ export function buildServerNodeSubtitle(node: WorkflowNode, fmt: 'v2' | 'rich'):
     case 'ai_generate_topic':
       return 'Анализ архива 30 дней • 10 Иирок';
     case 'ai_generate_text':
-      return fmt === 'rich'
-        ? `Rich • до ${cfg.maxChars || 7000} симв.`
-        : `Разметка v2 • до ${cfg.maxChars || 2500} симв.`;
+      if (fmt === 'rich') return `Rich • до ${cfg.maxChars || 7000} симв.`;
+      return hasConfiguredV2BeautyStep(cfg)
+        ? `Текст + оформление v2 (2 шага) • до ${cfg.maxChars || 2500} симв.`
+        : `Только текст v2 (1 шаг) • до ${cfg.maxChars || 2500} симв.`;
     case 'ai_generate_image_prompt':
       return cfg.promptSourceMode === 'each_rich_part'
         ? 'Для каждой части Rich'
@@ -394,6 +396,8 @@ export function buildFallbackScenarioFromIntent(params: {
   const needCollage = /коллаж/i.test(lower);
   const skipImages = /без\s+картин|без\s+фото|только\s+текст/i.test(lower);
 
+  const skipV2Beauty = /без\s+(?:доп\.?\s*)?(?:красивого\s+)?оформлен|без\s+верстк|простой\s+текст|один\s+шаг/i.test(lower);
+
   const createdNodes: Partial<WorkflowNode>[] = [
     isManual
       ? { type: 'trigger_manual', title: 'Ручной запуск', config: {} }
@@ -433,18 +437,25 @@ export function buildFallbackScenarioFromIntent(params: {
         richIncludeHeadings: true,
         richIncludeLists: true,
         ...(fmt === 'v2'
-          ? {
-              includeTopicHeading: true,
-              headingDecor: 'sparkle',
-              topicHeadingTemplate: '{{topic}}',
-              v2LayoutPreset: 'magazine_v2',
-              v2UseBoldAccents: true,
-              v2UseItalicLead: true,
-              v2UseMonospace: true,
-              v2UseBlockquote: true,
-              v2UseSpoiler: false,
-              v2UseEmojiBullets: true
-            }
+          ? skipV2Beauty
+            ? {
+                v2BeautyEnabled: false,
+                includeTopicHeading: true,
+                v2LayoutPreset: 'none'
+              }
+            : {
+                v2BeautyEnabled: true,
+                includeTopicHeading: true,
+                headingDecor: 'sparkle',
+                topicHeadingTemplate: '{{topic}}',
+                v2LayoutPreset: 'magazine_v2',
+                v2UseBoldAccents: true,
+                v2UseItalicLead: true,
+                v2UseMonospace: true,
+                v2UseBlockquote: true,
+                v2UseSpoiler: false,
+                v2UseEmojiBullets: true
+              }
           : {})
       }
     }
@@ -707,12 +718,16 @@ export function normalizeIirkaScenarioOutput(params: {
         }
         if (!cfg.headingDecor) cfg.headingDecor = 'sparkle';
         if (!cfg.topicHeadingTemplate) cfg.topicHeadingTemplate = '{{topic}}';
-        if (!cfg.v2LayoutPreset) cfg.v2LayoutPreset = 'magazine_v2';
-        if (cfg.v2UseBoldAccents === undefined) cfg.v2UseBoldAccents = true;
-        if (cfg.v2UseItalicLead === undefined) cfg.v2UseItalicLead = true;
-        if (cfg.v2UseMonospace === undefined) cfg.v2UseMonospace = true;
-        if (cfg.v2UseBlockquote === undefined) cfg.v2UseBlockquote = true;
-        if (cfg.v2UseEmojiBullets === undefined) cfg.v2UseEmojiBullets = true;
+        if (cfg.v2BeautyEnabled === false) {
+          cfg.v2LayoutPreset = 'none';
+        } else {
+          if (!cfg.v2LayoutPreset) cfg.v2LayoutPreset = 'none';
+          if (cfg.v2UseBoldAccents === undefined) cfg.v2UseBoldAccents = true;
+          if (cfg.v2UseItalicLead === undefined) cfg.v2UseItalicLead = true;
+          if (cfg.v2UseMonospace === undefined) cfg.v2UseMonospace = true;
+          if (cfg.v2UseBlockquote === undefined) cfg.v2UseBlockquote = true;
+          if (cfg.v2UseEmojiBullets === undefined) cfg.v2UseEmojiBullets = true;
+        }
       }
     }
     if (['ai_generate_image', 'rich_part_image', 'rich_part_slideshow', 'rich_part_collage'].includes(type)) {
@@ -838,7 +853,7 @@ export function normalizeIirkaScenarioOutput(params: {
       x: 320,
       y: 225,
       enabled: true,
-      cost: 1,
+      cost: activeFormat === 'rich' ? 1 : 2,
       config: {
         postStyle: 'Стандартный экспертный',
         messageFormat: activeFormat,
@@ -980,7 +995,7 @@ export function normalizeIirkaScenarioOutput(params: {
 
   let estimatedRunCost = 0;
   cleanedNodes.forEach((n) => {
-    n.cost = computeSingleNodeExecutionCost(n.type, n.config, settings, activePartsCount);
+    n.cost = computeSingleNodeExecutionCost(n.type, n.config, settings, activePartsCount, activeFormat);
     n.subtitle = buildServerNodeSubtitle(n, activeFormat);
     if (n.enabled !== false) {
       estimatedRunCost += n.cost;

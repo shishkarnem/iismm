@@ -24,6 +24,7 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       audio_performer TEXT,
       protect_content INT4 DEFAULT 0,
       link_preview_enabled INT4 DEFAULT 1,
+      include_title_in_post INT4 DEFAULT 0,
       status TEXT,
       trigger_schedule TEXT,
       published_at TEXT,
@@ -49,6 +50,13 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       album_json TEXT,
       is_promoted INT4 DEFAULT 0,
       promoted_at TEXT,
+      style_id TEXT,
+      style_title TEXT,
+      style_category TEXT,
+      structure_id TEXT,
+      scenario_id TEXT,
+      image_style_id TEXT,
+      style_meta_json TEXT,
       updated_at TEXT
     );`,
     indexes: [
@@ -367,6 +375,12 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       repeat_message_format TEXT DEFAULT 'rich',
       repeat_attachment_type TEXT,
       repeat_attachment_urls TEXT,
+      min_participants INT4 DEFAULT 10,
+      recruitment_deadline_at TEXT,
+      recruitment_closed_at TEXT,
+      recruitment_closed_notified INT4 DEFAULT 0,
+      last_reschedule_reason TEXT,
+      last_reschedule_at TEXT,
       created_at TEXT,
       updated_at TEXT
     );`
@@ -414,6 +428,7 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       inline_buttons TEXT,
       rules_instruction TEXT,
       min_subscribers INT4 DEFAULT 0,
+      min_participants INT4 DEFAULT 10,
       max_participants INT4 DEFAULT 20,
       timezone TEXT DEFAULT 'Europe/Moscow',
       created_at TEXT,
@@ -433,6 +448,7 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       title TEXT,
       categories TEXT,
       min_subscribers INT4 DEFAULT 0,
+      min_participants INT4 DEFAULT 5,
       max_participants INT4 DEFAULT 15,
       scheduled_at TEXT,
       header_title TEXT,
@@ -447,6 +463,8 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       inline_buttons TEXT,
       reminder_before_minutes INT4 DEFAULT 60,
       reminder_sent INT4 DEFAULT 0,
+      last_reschedule_reason TEXT,
+      last_reschedule_at TEXT,
       created_at TEXT,
       updated_at TEXT
     );`
@@ -652,6 +670,167 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
     indexes: [
       `CREATE INDEX IF NOT EXISTS idx_tg_dedup_chan_hash ON telegram_publish_dedup(channel_key, content_hash, created_at_ms);`,
       `CREATE INDEX IF NOT EXISTS idx_tg_dedup_entity ON telegram_publish_dedup(entity_id, status, created_at_ms);`
+    ]
+  },
+  {
+    name: 'admin_mailings',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_mailings (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      source_type TEXT DEFAULT 'internal',
+      external_bot_id TEXT DEFAULT '',
+      cold_list_id TEXT DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      subject TEXT DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      attachments_json TEXT DEFAULT '{}',
+      inline_buttons_json TEXT DEFAULT '[]',
+      batch_size INT4 DEFAULT 5,
+      delay_ms INT4 DEFAULT 1000,
+      status TEXT NOT NULL DEFAULT 'pending',
+      total_recipients INT4 DEFAULT 0,
+      sent_count INT4 DEFAULT 0,
+      failed_count INT4 DEFAULT 0,
+      blocked_count INT4 DEFAULT 0,
+      deleted_count INT4 DEFAULT 0,
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT DEFAULT ''
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_admin_mailings_created ON admin_mailings(created_at DESC);`,
+      `CREATE INDEX IF NOT EXISTS idx_admin_mailings_status ON admin_mailings(status);`
+    ]
+  },
+  {
+    name: 'admin_mailing_recipients',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_mailing_recipients (
+      id TEXT PRIMARY KEY,
+      mailing_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      telegram_id INT8 DEFAULT 0,
+      email TEXT DEFAULT '',
+      display_name TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      error_text TEXT DEFAULT '',
+      message_id TEXT DEFAULT '',
+      sent_at TEXT DEFAULT '',
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_amr_mailing_status ON admin_mailing_recipients(mailing_id, status);`,
+      `CREATE INDEX IF NOT EXISTS idx_amr_mailing_user ON admin_mailing_recipients(mailing_id, user_id);`
+    ]
+  },
+  {
+    name: 'admin_external_bots',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_external_bots (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      bot_username TEXT DEFAULT '',
+      bot_id TEXT DEFAULT '',
+      bot_token TEXT NOT NULL,
+      api_base_url TEXT DEFAULT 'https://eu1.account.dialog.ai.atiks.org',
+      proxy_type TEXT DEFAULT 'dialog_ai',
+      is_verified INT4 DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [`CREATE INDEX IF NOT EXISTS idx_ext_bots_created ON admin_external_bots(created_at DESC);`]
+  },
+  {
+    name: 'admin_external_tg_users',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_external_tg_users (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      batch_label TEXT DEFAULT '',
+      telegram_id INT8 NOT NULL,
+      first_name TEXT DEFAULT '',
+      last_name TEXT DEFAULT '',
+      username TEXT DEFAULT '',
+      subscription_status TEXT NOT NULL DEFAULT 'unchecked',
+      last_error TEXT DEFAULT '',
+      last_checked_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_tg_bot_uid ON admin_external_tg_users(bot_id, telegram_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_ext_tg_bot_status ON admin_external_tg_users(bot_id, subscription_status);`
+    ]
+  },
+  {
+    name: 'admin_cold_email_lists',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_cold_email_lists (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      total_count INT4 DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [`CREATE INDEX IF NOT EXISTS idx_cold_email_lists_created ON admin_cold_email_lists(created_at DESC);`]
+  },
+  {
+    name: 'admin_cold_email_contacts',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS admin_cold_email_contacts (
+      id TEXT PRIMARY KEY,
+      list_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      display_name TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      unsubscribe_token TEXT NOT NULL,
+      last_error TEXT DEFAULT '',
+      last_sent_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_cold_email_list_addr ON admin_cold_email_contacts(list_id, email);`,
+      `CREATE INDEX IF NOT EXISTS idx_cold_email_unsub ON admin_cold_email_contacts(unsubscribe_token);`,
+      `CREATE INDEX IF NOT EXISTS idx_cold_email_status ON admin_cold_email_contacts(list_id, status);`
+    ]
+  },
+  {
+    name: 'generation_templates',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS generation_templates (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      user_id TEXT DEFAULT 'system',
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      prompt TEXT NOT NULL,
+      config_json TEXT,
+      is_public INT4 DEFAULT 1,
+      is_system INT4 DEFAULT 0,
+      example_text TEXT,
+      example_media_urls TEXT,
+      example_needs_refresh INT4 DEFAULT 0,
+      prompt_updated_at TEXT,
+      example_updated_at TEXT,
+      channel_id TEXT,
+      sort_order INT4 DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_gen_tpl_category ON generation_templates(category, sort_order);`,
+      `CREATE INDEX IF NOT EXISTS idx_gen_tpl_user ON generation_templates(user_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_gen_tpl_public ON generation_templates(is_public);`
     ]
   }
 ];

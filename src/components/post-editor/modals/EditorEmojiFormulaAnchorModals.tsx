@@ -4,6 +4,7 @@ import { GradientSelect } from '../../ui-kit/GradientDropdown';
 import { GradientModalShell, ResponsiveActionBtn } from '../../ui-kit/ResponsiveActionBtn';
 import { RenderMathPreview } from '../preview/InlineFormattedRenderer';
 import { extractHeadingsFromPost } from '../core/editorTypesAndTemplates';
+import { getActiveUserTelegramPremium } from '../../../utils/telegram/telegramPremiumFlag';
 
 const EMOJI_PRESETS = [
   '🚀', '✨', '🔥', '💡', '📌', '⚡', '🎯', '📈',
@@ -21,7 +22,8 @@ const LATEX_PRESETS = [
 interface EditorEmojiTimeModalProps {
   open: boolean;
   onClose: () => void;
-  initialTab?: 'emoji' | 'time' | 'latex';
+  initialTab?: 'emoji' | 'custom_emoji' | 'time' | 'latex';
+  isTelegramPremium?: boolean;
   onInsertSnippet: (snippet: string) => void;
 }
 
@@ -29,20 +31,29 @@ export const EditorEmojiTimeModal: React.FC<EditorEmojiTimeModalProps> = ({
   open,
   onClose,
   initialTab = 'emoji',
+  isTelegramPremium,
   onInsertSnippet
 }) => {
-  const [section, setSection] = useState<'emoji' | 'time' | 'latex'>('emoji');
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
+  const [section, setSection] = useState<'emoji' | 'custom_emoji' | 'time' | 'latex'>('emoji');
+  const [customEmojiId, setCustomEmojiId] = useState('5368324170671202287');
+  const [customEmojiAlt, setCustomEmojiAlt] = useState('🔥');
   const [dateTimeVal, setDateTimeVal] = useState(() => new Date().toISOString().slice(0, 16));
   const [timeStyle, setTimeStyle] = useState<'full' | 'relative' | 'short'>('full');
   const [formulaMode, setFormulaMode] = useState<'inline' | 'block'>('block');
   const [formulaText, setFormulaText] = useState('ROI = \\frac{Profit}{Investment} \\times 100\\%');
 
   useEffect(() => {
-    if (open) setSection(initialTab);
-  }, [open, initialTab]);
+    if (open) {
+      setSection(!resolvedIsPremium && initialTab === 'custom_emoji' ? 'emoji' : initialTab);
+    }
+  }, [open, initialTab, resolvedIsPremium]);
 
   const sectionOptions = [
     { value: 'emoji', label: 'Набор эмодзи для постов', sublabel: 'Быстрая вставка популярных акцентов' },
+    ...(resolvedIsPremium
+      ? [{ value: 'custom_emoji', label: 'Премиум эмодзи Telegram', sublabel: 'Вставка кастомного эмодзи по Telegram Emoji ID' }]
+      : []),
     { value: 'time', label: 'Динамическая метка времени', sublabel: 'Форматированная дата и время события' },
     { value: 'latex', label: 'Математическая формула LaTeX', sublabel: 'Формулы аналитики, метрик и расчетов' }
   ];
@@ -76,6 +87,14 @@ export const EditorEmojiTimeModal: React.FC<EditorEmojiTimeModalProps> = ({
     onClose();
   };
 
+  const handleInsertCustomEmoji = () => {
+    if (!resolvedIsPremium) return;
+    const cleanId = customEmojiId.trim() || '5368324170671202287';
+    const cleanAlt = customEmojiAlt.trim() || '🔥';
+    onInsertSnippet(`![${cleanAlt}](tg://emoji?id=${cleanId})`);
+    onClose();
+  };
+
   return (
     <GradientModalShell
       open={open}
@@ -88,7 +107,7 @@ export const EditorEmojiTimeModal: React.FC<EditorEmojiTimeModalProps> = ({
         <GradientSelect
           label="Инструмент вставки"
           value={section}
-          onChange={(v) => setSection(v as 'emoji' | 'time' | 'latex')}
+          onChange={(v) => setSection(v as 'emoji' | 'custom_emoji' | 'time' | 'latex')}
           options={sectionOptions}
         />
 
@@ -107,6 +126,77 @@ export const EditorEmojiTimeModal: React.FC<EditorEmojiTimeModalProps> = ({
                 {em}
               </button>
             ))}
+          </div>
+        )}
+
+        {resolvedIsPremium && section === 'custom_emoji' && (
+          <div className="space-y-3 p-3.5 rounded-2xl bg-white/70 border border-pink-300/70 text-[14px]">
+            <div className="p-3 rounded-xl bg-white/85 border border-pink-200 text-slate-800 space-y-1.5">
+              <div className="font-bold text-pink-700">Как получить идентификатор кастомного эмодзи Telegram:</div>
+              <p className="text-[14px] leading-snug">
+                Отправьте кастомный эмодзи или стикер боту{' '}
+                <a
+                  href="https://t.me/IIrkiBot"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono font-bold text-pink-600 underline"
+                >
+                  @IIrkiBot
+                </a>
+                , и он пришлет числовой идентификатор для вставки.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-[14px] font-bold mb-1 text-slate-900">
+                Идентификатор Telegram эмодзи или ссылка tg://
+              </label>
+              <input
+                type="text"
+                value={customEmojiId}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (val.includes('id=')) {
+                    const extracted = val.split('id=')[1]?.split('&')[0];
+                    setCustomEmojiId(extracted || val);
+                  } else {
+                    setCustomEmojiId(val);
+                  }
+                }}
+                placeholder="5368324170671202287"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 font-mono text-[14px] text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[14px] font-bold mb-1 text-slate-900">
+                Запасной символ подмены
+              </label>
+              <input
+                type="text"
+                value={customEmojiAlt}
+                onChange={(e) => setCustomEmojiAlt(e.target.value)}
+                placeholder="🔥"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[16px] text-slate-900 font-bold"
+              />
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-white/80 border border-pink-200">
+              <div className="text-[14px] font-semibold text-slate-700 mb-1">Код тега:</div>
+              <code className="font-mono text-[14px] font-bold text-pink-700 break-all">
+                {`![${customEmojiAlt || '🔥'}](tg://emoji?id=${customEmojiId || '5368324170671202287'})`}
+              </code>
+            </div>
+
+            <div className="flex justify-end">
+              <ResponsiveActionBtn
+                icon={<Sparkles size={16} />}
+                label="Вставить премиум эмодзи"
+                alwaysShowLabel
+                variant="vivid"
+                onClick={handleInsertCustomEmoji}
+              />
+            </div>
           </div>
         )}
 

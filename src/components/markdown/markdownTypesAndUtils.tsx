@@ -160,7 +160,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
   cleaned = repairMalformedInlineHtmlTags(cleaned);
 
   const regex =
-    /(```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]+?\|\||<tg-spoiler>[\s\S]*?<\/tg-spoiler>|__[^_\n]+__|<u>[\s\S]+?<\/u>|<ins>[\s\S]+?<\/ins>|(?:\*\*[^*\n]+\*\*|\*[^*\n]+\*)|<b>[\s\S]+?<\/b>|<strong>[\s\S]+?<\/strong>|(?:~~[^~\n]+~~|~[^~\n]+~)|<s>[\s\S]+?<\/s>|<del>[\s\S]+?<\/del>|<strike>[\s\S]+?<\/strike>|(?<!\w)_[^_\n]+_(?!\w)|<i>[\s\S]+?<\/i>|<em>[\s\S]+?<\/em>|!?\[[^\]]*\]\(tg:\/\/emoji\?[^\)]+\)|<tg-emoji[\s\S]*?<\/tg-emoji>|<tg-time[\s\S]*?<\/tg-time>|<tg-button\b[^>]*>[\s\S]*?<\/tg-button>|!\[[^\]]*\]\([^\)]+\)|\[[\u200B\s]*\]\(https?:\/\/[^\s\)]+\)|\[[^\]]+\]\([^\)]+\)|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|\$\$[\s\S]+?\$\$|\$[^\$\n]+\$)/gi;
+    /(```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]+?\|\||<tg-spoiler>[\s\S]*?<\/tg-spoiler>|__[^_\n]+__|<u>[\s\S]+?<\/u>|<ins>[\s\S]+?<\/ins>|(?:\*\*[^*\n]+\*\*|\*[^*\n]+\*)|<b>[\s\S]+?<\/b>|<strong>[\s\S]+?<\/strong>|(?:~~[^~\n]+~~|~[^~\n]+~)|<s>[\s\S]+?<\/s>|<del>[\s\S]+?<\/del>|<strike>[\s\S]+?<\/strike>|<sup>[\s\S]+?<\/sup>|<sub>[\s\S]+?<\/sub>|<br\s*\/?>|(?<!\w)_[^_\n]+_(?!\w)|<i>[\s\S]+?<\/i>|<em>[\s\S]+?<\/em>|!?\[[^\]]*\]\(tg:\/\/emoji\?[^\)]+\)|<tg-emoji[\s\S]*?<\/tg-emoji>|<tg-time[\s\S]*?<\/tg-time>|<tg-button\b[^>]*>[\s\S]*?<\/tg-button>|!\[[^\]]*\]\([^\)]+\)|\[[\u200B\s]*\]\(https?:\/\/[^\s\)]+\)|\[[^\]]+\]\([^\)]+\)|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|\$\$[\s\S]+?\$\$|\$[^\$\n]+\$)/gi;
 
   const parts = cleaned.split(regex);
 
@@ -239,6 +239,28 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
             <del key={index} className="line-through text-slate-500 font-medium">
               {formatTelegramInline(content, format)}
             </del>
+          );
+        }
+
+        if (/^<br\s*\/?>$/i.test(part)) {
+          return <br key={index} />;
+        }
+
+        const supHtmlM = part.match(/^<sup>([\s\S]*)<\/sup>$/i);
+        if (supHtmlM) {
+          return (
+            <sup key={index} className="text-[12px] font-semibold">
+              {formatTelegramInline(supHtmlM[1], format)}
+            </sup>
+          );
+        }
+
+        const subHtmlM = part.match(/^<sub>([\s\S]*)<\/sub>$/i);
+        if (subHtmlM) {
+          return (
+            <sub key={index} className="text-[12px] font-semibold">
+              {formatTelegramInline(subHtmlM[1], format)}
+            </sub>
           );
         }
 

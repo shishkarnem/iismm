@@ -340,9 +340,10 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
 }
 
 export const TelegramLinkPreviewMockup: React.FC<{
-  info: ExtractedUrlInfo;
+  info?: ExtractedUrlInfo | null;
   onDisable?: () => void;
 }> = ({ info, onDisable }) => {
+  if (!info) return null;
   return (
     <div className="mt-2.5 p-3 rounded-2xl border-l-4 border-pink-500 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 shadow-2xs">
       <div className="flex items-center justify-between gap-2">

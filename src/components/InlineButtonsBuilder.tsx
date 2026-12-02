@@ -20,10 +20,10 @@ export interface InlineButtonsBuilderProps {
 
 // Official Telegram-supported inline button styles
 export const TELEGRAM_BUTTON_COLORS: { id: 'default' | 'primary' | 'danger' | 'success'; name: string; bgClass: string }[] = [
-  { id: 'default', name: 'Серый (по умолчанию)', bgClass: 'bg-slate-200/90 text-slate-900 border border-slate-300' },
-  { id: 'success', name: 'Зелёный (success — целевой)', bgClass: 'bg-[#22c55e] text-white border border-[#16a34a]' },
-  { id: 'primary', name: 'Синий (primary — навигация)', bgClass: 'bg-sky-500 text-white border border-sky-600' },
-  { id: 'danger', name: 'Красный (danger — важный)', bgClass: 'bg-rose-500 text-white border border-rose-600' }
+  { id: 'default', name: 'Базовый (светлый)', bgClass: 'bg-slate-200/90 text-slate-900 border border-slate-300' },
+  { id: 'success', name: 'Градиент (целевой)', bgClass: 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white border border-pink-400' },
+  { id: 'primary', name: 'Голубой (навигация)', bgClass: 'bg-sky-500 text-white border border-sky-600' },
+  { id: 'danger', name: 'Розово-красный (важный)', bgClass: 'bg-rose-500 text-white border border-rose-600' }
 ];
 
 export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
@@ -95,7 +95,7 @@ export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
       id: newId,
       text: 'Новая кнопка',
       type: 'url',
-      url: 'https://t.me',
+      url: folderLink.trim() || '{{folder_link}}',
       style: 'default'
     };
     onChange([...buttons, [newBtn]]);
@@ -108,7 +108,7 @@ export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
       id: newId,
       text: 'Кнопка',
       type: 'url',
-      url: 'https://t.me',
+      url: folderLink.trim() || '{{folder_link}}',
       style: 'default'
     };
     const updated = buttons.map((row, rIdx) => {
@@ -173,7 +173,7 @@ export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
             {label}
           </label>
           <span className="text-[14px] text-slate-600">
-            Поддерживаются стили Telegram: базовый, голубой, розово-красный и оранжевый
+            Поддерживаются стили Telegram: базовый, голубой, розово-красный и целевой градиент
           </span>
         </div>
 
@@ -202,22 +202,21 @@ export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
             </button>
           </div>
 
-          {folderLink && (
-            <button
-              type="button"
-              onClick={() => handleInsertTemplate({
-                id: `btn_fl_${Date.now()}`,
-                text: '📁 Открыть папку в Telegram',
-                type: 'url',
-                url: folderLink.trim() || 'https://t.me',
-                style: 'primary'
-              })}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-bold text-[14px] shadow-2xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
-            >
-              <Folder className="w-4 h-4" />
-              <span>Ссылка на папку</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => handleInsertTemplate({
+              id: `btn_fl_${Date.now()}`,
+              text: '📁 Открыть папку в Telegram',
+              type: 'url',
+              url: folderLink.trim() || '{{folder_link}}',
+              style: 'primary'
+            })}
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-bold text-[14px] shadow-2xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+            title="Вставляет кнопку с макросом {{folder_link}} — ссылка подставится автоматически после сохранения"
+          >
+            <Folder className="w-4 h-4" />
+            <span>+ Ссылка на папку ({'{{folder_link}}'})</span>
+          </button>
 
           <button
             type="button"
@@ -255,7 +254,7 @@ export const InlineButtonsBuilder: React.FC<InlineButtonsBuilderProps> = ({
                 id: `btn_fl_${Date.now()}`,
                 text: '📁 Ссылка на инвайт папки',
                 type: 'url',
-                url: folderLink.trim() || 'https://t.me/addlist/...',
+                url: folderLink.trim() || '{{folder_link}}',
                 style: 'primary'
               })}
               className="px-2.5 py-1 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[14px] inline-flex items-center gap-1.5 cursor-pointer transition-all"

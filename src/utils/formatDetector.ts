@@ -5,21 +5,20 @@
  */
 
 export function detectPostFormat(text?: string, explicitFormat?: string): 'rich' | 'v2' {
-  if (explicitFormat === 'rich' || explicitFormat === 'html') return 'rich';
+  if (explicitFormat === 'rich') return 'rich';
   if (explicitFormat === 'v2') {
-    // If explicitly marked v2 but contains Rich-only tags like <tg-collage> or <tg-slideshow>
-    if (text && /<(?:tg-collage|tg-slideshow|details|summary|table|blockquote|tg-spoiler|tg-emoji)/i.test(text)) {
+    if (text && /<(?:tg-collage|tg-slideshow|tg-button|tg-document|details|summary|table|video|audio)\b/i.test(text)) {
       return 'rich';
     }
     return 'v2';
   }
   if (!text) return 'v2';
 
-  // Check for rich components and explicit rich HTML tags
-  const hasRichTags = /<(?:tg-collage|tg-slideshow|details|summary|table|blockquote|tg-spoiler|tg-emoji|b|strong|i|em|u|ins|s|strike|del|pre|code|a\s+)/i.test(text);
-  
-  // Check for Rich markdown constructs (Headings, Checklists, Tables, Collages)
-  const hasRichMarkdown = /(?:^|\n)(?:#{1,6}\s+|-\s*\[[ xX]\]|\*\s*\[[ xX]\]|\s*>\s+)/m.test(text);
+  // Check for true Rich-only component tags
+  const hasRichTags = /<(?:tg-collage|tg-slideshow|tg-button|tg-document|details|summary|table|video|audio|aside|figure)\b/i.test(text);
+
+  // Check for Rich markdown constructs (Headings, Checklists, Tables, Collages/Images)
+  const hasRichMarkdown = /(?:^|\n)(?:#{1,6}\s+|-\s*\[[ xX]\]|\*\s*\[[ xX]\])|\|:?---|!\[[^\]]*\]\([^)]+\)/m.test(text);
 
   if (hasRichTags || hasRichMarkdown) {
     return 'rich';

@@ -32,6 +32,7 @@ const OfertaPage = lazy(() => import('./pages/OfertaPage'));
 const PaymentSuccessPage = lazy(() => import('./pages/PaymentSuccessPage'));
 const PaymentFailPage = lazy(() => import('./pages/PaymentFailPage'));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const UnsubscribePage = lazy(() => import('./pages/UnsubscribePage'));
 const PublicBlogPostsPage = lazy(() => import('./pages/PublicBlogPostsPage'));
 const SingleBlogPostPage = lazy(() => import('./pages/SingleBlogPostPage'));
 const Posts = lazy(() => import('./pages/Posts'));
@@ -452,6 +453,17 @@ export default function App() {
     );
   }
 
+  if (currentPath.startsWith('/unsubscribe')) {
+    return (
+      <>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <UnsubscribePage onNavigate={changeRoute} />
+        </Suspense>
+        {globalAuthModal}
+      </>
+    );
+  }
+
   if (isCabinetPreloading) {
     return (
       <CabinetLoginPreloader
@@ -498,8 +510,16 @@ export default function App() {
   if (!isLoggedIn && isPostOrBlogRoute && !isEditorInternalSubRoute) {
     return (
       <div className="min-h-screen bg-gradient-to-r from-sky-50 via-pink-50 via-orange-50 via-pink-50 to-sky-50 font-sans text-slate-800">
-        <header className="sticky top-0 z-30 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md border-b border-pink-300 px-4 py-3 shadow-2xs">
-          <div className="max-w-5xl mx-auto flex items-center justify-between gap-2">
+        <header
+          className={`sticky top-0 z-30 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md border-b border-pink-300 py-3 shadow-2xs ${
+            postSubSlug ? 'px-4' : 'px-4 md:px-0'
+          }`}
+        >
+          <div
+            className={`${
+              postSubSlug ? 'max-w-5xl mx-auto' : 'w-full md:px-[5%]'
+            } flex items-center justify-between gap-2`}
+          >
             <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => changeRoute('/')}>
               <img src={BRAND_ASSETS.logo} alt="ИИSMM" className="h-7 w-auto object-contain" />
               <span className="text-[15px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent hidden sm:inline">
@@ -540,7 +560,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="p-4 md:p-6 max-w-5xl mx-auto">
+        <main className={postSubSlug ? 'p-4 md:p-6 max-w-5xl mx-auto' : 'w-full px-4 py-4 md:px-0 md:py-6'}>
           <Suspense fallback={<RouteLoadingFallback />}>
             {postSubSlug ? (
               <SingleBlogPostPage
@@ -574,7 +594,11 @@ export default function App() {
           </Suspense>
         </main>
 
-        <footer className="max-w-5xl mx-auto px-4 py-6 text-center text-[14px] font-medium text-slate-700">
+        <footer
+          className={`${
+            postSubSlug ? 'max-w-5xl mx-auto px-4' : 'w-full px-4 md:px-[5%]'
+          } py-6 text-center text-[14px] font-medium text-slate-700`}
+        >
           © 2026 ИИSMM {appVersion} · ООО «РентРоп» (ИНН 7726477438)
         </footer>
 
@@ -650,7 +674,11 @@ export default function App() {
 
       <div
         ref={mainContentRef}
-        className="flex-1 min-w-0 flex flex-col h-screen overflow-y-auto no-scrollbar pt-4 px-1 md:p-6 lg:p-8 space-y-5 relative z-10"
+        className={`flex-1 min-w-0 flex flex-col h-screen overflow-y-auto no-scrollbar space-y-5 relative z-10 ${
+          postsRoute.mode === 'blog_feed'
+            ? 'pt-4 px-1 pb-6 md:pt-6 md:pb-8 md:px-0 lg:pt-8 lg:pb-8 lg:px-0'
+            : 'pt-4 px-1 md:p-6 lg:p-8'
+        }`}
       >
         {currentPath === '/social' || currentPath.startsWith('/social/') ? (
           <div className="relative z-10 flex items-center justify-between p-2.5 px-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300/70 shadow-xs md:hidden shrink-0">
@@ -734,15 +762,17 @@ export default function App() {
         )}
 
         {isLoggedIn && !isPublicGuestRoute(currentPath) && !isOnboardingCompleted && (
-          <Suspense fallback={null}>
-            <OnboardingTourBanner
-              userId={user.id || '16926299042'}
-              channelsCount={channels.length}
-              postsCount={dayRequests.length || publications.length || posts.length || 0}
-              onOpenTour={() => setIsOnboardingTourOpen(true)}
-              onCompletionChange={setIsOnboardingCompleted}
-            />
-          </Suspense>
+          <div className={postsRoute.mode === 'blog_feed' ? 'px-0 md:px-[5%]' : ''}>
+            <Suspense fallback={null}>
+              <OnboardingTourBanner
+                userId={user.id || '16926299042'}
+                channelsCount={channels.length}
+                postsCount={dayRequests.length || publications.length || posts.length || 0}
+                onOpenTour={() => setIsOnboardingTourOpen(true)}
+                onCompletionChange={setIsOnboardingCompleted}
+              />
+            </Suspense>
+          </div>
         )}
 
         <div className="flex-1 min-w-0">

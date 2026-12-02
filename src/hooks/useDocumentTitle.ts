@@ -100,6 +100,12 @@ export function resolveDocumentTitle(
   if (path.startsWith('/dashboard')) {
     return 'Панель управления — ИИSMM';
   }
+  if (path.startsWith('/admin/mailing')) {
+    return 'Рассылка пользователям — Админ-панель ИИSMM';
+  }
+  if (path.startsWith('/admin/ecosystem')) {
+    return 'Продукты экосистемы — Админ-панель ИИSMM';
+  }
   if (path.startsWith('/admin/prompts')) {
     return 'Промпты и шаблоны ИИ — Админ-панель ИИSMM';
   }
@@ -126,6 +132,9 @@ export function resolveDocumentTitle(
   }
   if (path.startsWith('/reset-password')) {
     return 'Сброс пароля — ИИSMM';
+  }
+  if (path.startsWith('/unsubscribe')) {
+    return 'Отписка от рассылки — ИИSMM';
   }
 
   return 'ИИSMM — Умный автопостинг и управление соцсетями';

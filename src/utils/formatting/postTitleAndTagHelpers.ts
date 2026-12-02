@@ -246,31 +246,51 @@ function findDuplicateTitleLineIndex(lines: string[], title?: string): number {
   const titleNorm = normalizeTitleForComparison(title || '');
   if (!titleNorm) return -1;
 
-  let nonEmptySeen = 0;
-  for (let i = 0; i < lines.length && nonEmptySeen < 4; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    if (trimmed.startsWith('```') || /^<(?:tg-)?(?:collage|slideshow|carousel|details|table)\b/i.test(trimmed)) {
-      break;
-    }
-    nonEmptySeen++;
-    const lineNorm = normalizeTitleForComparison(trimmed);
-    if (titlesLookEquivalent(lineNorm, titleNorm)) {
-      return i;
-    }
+  const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+  if (firstIdx === -1) return -1;
+
+  const trimmed = lines[firstIdx].trim();
+  if (trimmed.startsWith('```') || /^<(?:tg-)?(?:collage|slideshow|carousel|details|table)\b/i.test(trimmed)) {
+    return -1;
+  }
+
+  const lineNorm = normalizeTitleForComparison(trimmed);
+  if (titlesLookEquivalent(lineNorm, titleNorm)) {
+    return firstIdx;
   }
   return -1;
 }
 
 /**
- * Проверяет, содержит ли начало текста публикации (# заголовок или дублирующий title)
- * в первых нескольких строках (например после строки рубрики).
+ * Проверяет, содержит ли первая непустая строка текста публикации (# заголовок или дублирующий title).
  */
 export function hasTitleOrHeadingInBody(content: string, title?: string): boolean {
   if (!content) return false;
-  if (/^\s*#{1,4}\s+/.test(content)) return true;
   const lines = content.replace(/\r\n/g, '\n').split('\n');
-  return findDuplicateTitleLineIndex(lines, title) !== -1;
+  const titleNorm = normalizeTitleForComparison(title || '');
+  let checked = 0;
+
+  for (let i = 0; i < lines.length && checked < 5; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('```') || /^<(?:tg-)?(?:collage|slideshow|carousel|details|table)\b/i.test(trimmed)) {
+      break;
+    }
+    checked++;
+    if (checked === 1 && /^\s*#{1,4}\s+\S/.test(trimmed)) {
+      return true;
+    }
+    if (titleNorm) {
+      const lineNorm = normalizeTitleForComparison(trimmed);
+      if (
+        titlesLookEquivalent(lineNorm, titleNorm) ||
+        (titleNorm.length >= 12 && lineNorm.includes(titleNorm))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -289,3 +309,102 @@ export function stripDuplicateTitleFromPostContent(content: string, title?: stri
   const joined = remaining.join('\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n');
   return joined;
 }
+
+export function isGenericPostTitle(title?: string): boolean {
+  const clean = String(title || '')
+    .trim()
+    .replace(/^#+\s*/, '')
+    .replace(/<\/?(?:b|strong)>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return true;
+  return /^(?:новый\s+пост(?:\s+без\s+названия)?(?:\s*\(\d+\))?|черновик\s+поста|новая\s+публикация|автопубликация|публикация(?:\s+из\s+(?:бд|базы\s+данных))?|пост(?:\s+из\s+сценария)?|тестовое\s+сообщение|без\s+названия)$/i.test(
+    clean
+  );
+}
+
+/**
+ * Синхронизирует заголовок поста в начале текста публикации:
+ * - при includeTitle=false удаляет заголовок (# ... или совпадающий с title/previousTitle) из начала текста;
+ * - при includeTitle=true вставляет или обновляет заголовок (# ... для Rich, <b>...</b> для V2).
+ */
+export function syncTitleHeadingInPostText(
+  text: string,
+  title: string,
+  opts: {
+    includeTitle: boolean;
+    messageFormat: 'rich' | 'markdown_v2' | 'html' | 'v2';
+    previousTitle?: string;
+  }
+): string {
+  const normalized = String(text || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+  const isRich = opts.messageFormat === 'rich';
+
+  const cleanTitle = String(title || '')
+    .trim()
+    .replace(/^#+\s*/, '')
+    .replace(/<\/?(?:b|strong)>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanPrev = String(opts.previousTitle || '')
+    .trim()
+    .replace(/^#+\s*/, '')
+    .replace(/<\/?(?:b|strong)>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const findHeadingLineIdx = (): number => {
+    if (firstIdx === -1) return -1;
+    const firstTrimmed = lines[firstIdx].trim();
+    if (/^#\s+\S/.test(firstTrimmed)) {
+      return firstIdx;
+    }
+    const byCurr = cleanTitle ? findDuplicateTitleLineIndex(lines, cleanTitle) : -1;
+    if (byCurr !== -1) return byCurr;
+    const byPrev = cleanPrev ? findDuplicateTitleLineIndex(lines, cleanPrev) : -1;
+    if (byPrev !== -1) return byPrev;
+    return -1;
+  };
+
+  const headingIdx = findHeadingLineIdx();
+
+  const removeHeadingAt = (idx: number): string => {
+    if (idx === -1) return normalized;
+    const nextLines = [...lines];
+    nextLines.splice(idx, 1);
+    if (idx < nextLines.length && nextLines[idx].trim() === '') {
+      nextLines.splice(idx, 1);
+    }
+    return nextLines.join('\n').replace(/^\n+/, '');
+  };
+
+  if (!opts.includeTitle) {
+    return removeHeadingAt(headingIdx);
+  }
+
+  if (!cleanTitle || isGenericPostTitle(cleanTitle)) {
+    if (headingIdx !== -1 && cleanPrev && findDuplicateTitleLineIndex(lines, cleanPrev) === headingIdx) {
+      return removeHeadingAt(headingIdx);
+    }
+    return normalized;
+  }
+
+  const headingLine = isRich ? `# ${cleanTitle}` : `<b>${cleanTitle}</b>`;
+
+  if (headingIdx !== -1) {
+    const nextLines = [...lines];
+    nextLines[headingIdx] = headingLine;
+    return nextLines.join('\n');
+  }
+
+  if (firstIdx === -1) {
+    return isRich ? `${headingLine}\n\n` : normalized;
+  }
+
+  const trimmedBody = normalized.replace(/^\n+/, '');
+  const separator = isRich ? (/^!\[/.test(trimmedBody) ? '\n' : '\n\n') : '\n';
+  return `${headingLine}${separator}${trimmedBody}`;
+}
+

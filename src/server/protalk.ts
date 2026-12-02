@@ -10,6 +10,19 @@ import {
   renderPromptTemplate
 } from './scenarios/prompts/scenarioPromptsRepo';
 import { clampV2MediaCaptionText } from './scenarios/scenarioGraphHelpers';
+import { getVisibleCharCount, truncateToLastSentenceFit } from '../shared/humanPrompts/sentenceClamp';
+import { sanitizeSlopCliches } from '../shared/humanPrompts/antiSlopRules';
+import {
+  composeAbortSignal,
+  executeProTalkBotCall,
+  extractProTalkFunctionError,
+  isAiErrorResponse,
+  isProTalkBotError,
+  isScenarioAbortedError,
+  ProTalkBotError,
+  sleepWithSignal,
+  throwIfAborted
+} from './protalk/protalkBotTransport';
 
 export interface ProTalkResponse {
   title: string;
@@ -28,15 +41,22 @@ export async function generateTopicFromHistory(
     historyDaysLimit?: number;
     upstreamContext?: string;
     userId?: string;
+    signal?: AbortSignal;
   }
 ): Promise<string> {
+  throwIfAborted(options?.signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
 
   const excludeHistory = options?.excludeHistory !== false;
   const historyDaysLimit = Math.max(1, Number(options?.historyDaysLimit || 30));
-  const cleanPubs = excludeHistory && Array.isArray(recentPublications) ? recentPublications.slice(0, 50) : [];
+  const cleanPubs = excludeHistory && Array.isArray(recentPublications)
+    ? recentPublications
+        .slice(0, 10)
+        .map((t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 48))
+        .filter(Boolean)
+    : [];
   const hasHistory = cleanPubs.length > 0;
 
   const promptRecord = await getRequiredScenarioPrompt(
@@ -44,46 +64,48 @@ export async function generateTopicFromHistory(
     hasHistory ? 'with_history' : 'without_history'
   );
 
-  const historyTitles = cleanPubs.map((t, idx) => `${idx + 1}. "${t}"`).join('\n');
+  const historyTitles = cleanPubs.map((t, idx) => `${idx + 1}. ${t}`).join('\n');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic_category: topicCategory,
     history_days_limit: historyDaysLimit,
     history_count: cleanPubs.length,
     history_titles: historyTitles,
-    upstream_context: String(options?.upstreamContext || '').trim().slice(0, 1200)
+    upstream_context: String(options?.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160)
   });
   const promptForTopic = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
-  if (protalkBotId && protalkBotToken) {
-    try {
-      console.log(`[ProTalk Topic] Executing ProTalk API call with Bot ID: ${protalkBotId}...`);
-      const rawRes = await callProTalkBotApi(promptForTopic, protalkBotId, protalkBotToken, options?.userId);
-      const clean = rawRes.replace(/^\s*\d+[.)]\s+/, '').replace(/^[#"«»'\-\s]+|[#"«»'\s]+$/g, '').slice(0, 140);
-      if (clean && clean.length > 5) {
-        return clean;
-      }
-    } catch (err: any) {
-      console.warn('[ProTalk Topic Warning]: ProTalk API call failed for Bot ID ' + protalkBotId + ':', err?.message);
-    }
+  if (!protalkBotId || !protalkBotToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для генерации темы.');
   }
 
-  const fallbackTopics = [
-    `Инновации и свежие кейсы в сфере ${topicCategory}`,
-    `Разбор главных ошибок и решений в ${topicCategory}`,
-    `Практическое руководство по автоматизации для ${topicCategory}`,
-    `Ключевые тренды и перспективы в ${topicCategory}`
-  ];
-  return fallbackTopics[Math.floor(Math.random() * fallbackTopics.length)];
+  console.log(`[ProTalk Topic] Executing isolated ProTalk API call with Bot ID: ${protalkBotId}...`);
+  const rawRes = await callProTalkBotApi(promptForTopic, protalkBotId, protalkBotToken, options?.userId, {
+    signal: options?.signal
+  });
+  const clean = sanitizeSlopCliches(
+    rawRes.replace(/^\s*\d+[.)]\s+/, '').replace(/^[#"«»'\-\s]+|[#"«»'\s]+$/g, '')
+  ).slice(0, 140);
+  if (!clean || clean.length <= 5) {
+    throw new ProTalkBotError('Нейросеть вернула пустую или некорректную тему. Иирки не списаны.', rawRes);
+  }
+  return clean;
 }
 
 /**
  * Direct call to ProTalk Bot API using send_message_async & get_last_reply polling protocol
+ * with isolated one-shot sessions by default (prevents multi-thousand token history accumulation),
+ * automatic error detection ("[##ERROR## completion]", etc.), /restart + max 1 retry, and AbortSignal cancellation.
  */
 export async function callProTalkBotApi(
   promptText: string,
   botId?: string,
   botToken?: string,
-  userChatId?: string
+  userChatId?: string,
+  options?: {
+    signal?: AbortSignal;
+    disableRestartRetry?: boolean;
+    preserveChatSession?: boolean;
+  }
 ): Promise<string> {
   const settings = DB.getSettings();
   const rawId = botId || settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
@@ -93,95 +115,15 @@ export async function callProTalkBotApi(
     throw new Error('ProTalk API не настроен. Укажите ID бота (bot_id) и Токен API (bot_token) в Настройках системы.');
   }
 
-  const numericBotId = isNaN(Number(rawId)) ? rawId : Number(rawId);
-  // Ensure chat_id is strictly formatted as post{UID} (e.g. post16926299042) or custom moderator id
-  let chatId = 'post16926299042';
-  if (userChatId) {
-    const sId = String(userChatId).trim();
-    if (sId.startsWith('iismm_moderator_') || sId.startsWith('iismm_consultant_')) {
-      chatId = sId;
-    } else {
-      const cleanUid = sId.replace(/^post/, '').trim();
-      chatId = `post${cleanUid || '16926299042'}`;
-    }
-  }
-
-  console.log(`[ProTalk] Sending async message to bot_id=${numericBotId}, chat_id=${chatId}...`);
-
-  // Step 1: Send message asynchronously
-  const sendUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/send_message_async';
-  const sendRes = await fetch(sendUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      bot_id: numericBotId,
-      bot_token: token,
-      bot_chat_id: chatId,
-      message: promptText
-    }),
-    signal: AbortSignal.timeout(15000)
+  return executeProTalkBotCall({
+    promptText,
+    botId: rawId,
+    botToken: token,
+    userChatId,
+    signal: options?.signal,
+    disableRestartRetry: options?.disableRestartRetry,
+    preserveChatSession: options?.preserveChatSession
   });
-
-  if (!sendRes.ok) {
-    const errText = await sendRes.text().catch(() => '');
-    console.warn(`[ProTalk Send Error] HTTP ${sendRes.status}: ${errText}`);
-    // Try fallback endpoint if primary domain is blocked
-    const fallbackSend = await fetch(`https://pro-talk.ru/api/v1/bot/${numericBotId}/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        message: promptText
-      }),
-      signal: AbortSignal.timeout(25000)
-    }).catch(() => null);
-
-    if (fallbackSend && fallbackSend.ok) {
-      const fbData = await fallbackSend.json() as any;
-      const fbMsg = fbData.response || fbData.message || fbData.text;
-      if (fbMsg) return fbMsg.trim();
-    }
-  }
-
-  // Step 2: Poll for last reply using get_last_reply
-  const pollUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/get_last_reply';
-  const timeoutMs = 95000; // 95 seconds max for long posts
-  const pollIntervalMs = 3000; // poll every 3 seconds
-  const startTime = Date.now();
-
-  while (Date.now() - startTime < timeoutMs) {
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-
-    try {
-      const pollRes = await fetch(pollUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bot_id: numericBotId,
-          bot_token: token,
-          bot_chat_id: chatId
-        }),
-        signal: AbortSignal.timeout(12000)
-      });
-
-      if (pollRes.ok) {
-        const replyData = await pollRes.json() as any;
-        const msg = replyData.message || replyData.data?.message || replyData.text || replyData.reply;
-        if (msg && typeof msg === 'string' && msg.trim().length > 0) {
-          console.log(`[ProTalk Success] Received response for bot_id=${numericBotId} in ${Math.round((Date.now() - startTime)/1000)}s`);
-          return msg.trim();
-        }
-      }
-    } catch (pollErr: any) {
-      console.warn('[ProTalk Poll Retry Error]:', pollErr?.message);
-    }
-  }
-
-  throw new Error(`ProTalk API timeout: ответ не получен от бота ${numericBotId} за 95 секунд.`);
 }
 
 export function removeMarkdownEscaping(text: string): string {
@@ -213,6 +155,8 @@ export async function generateProkhorPrompt(
     handoffPayload?: string;
     needImagePrompt?: boolean;
     imagePromptMaxChars?: number;
+    deferBudgetGuard?: boolean;
+    signal?: AbortSignal;
     beautyVars?: {
       presetTitle?: string;
       presetRules?: string;
@@ -233,6 +177,7 @@ export async function generateProkhorPrompt(
     };
   }
 ): Promise<ProTalkResponse> {
+  throwIfAborted(extraParams?.signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
@@ -275,8 +220,13 @@ export async function generateProkhorPrompt(
   }
 
   const currentTextVal = extraParams?.currentText?.trim() || '';
-  const styleVal = extraParams?.postStyle || 'Стандартный SMM';
-  const styleDescVal = extraParams?.styleDesc || 'Экспертный и увлекательный стиль';
+  const isNoneStyle = extraParams?.postStyle === 'Не выбрано';
+  const styleVal = isNoneStyle
+    ? 'Не выбрано (свободный формат)'
+    : extraParams?.postStyle || 'Стандартный SMM';
+  const styleDescVal = isNoneStyle
+    ? String(extraParams?.styleDesc || '').trim()
+    : extraParams?.styleDesc || 'Экспертный и увлекательный стиль';
   const userChatId = extraParams?.userId ? String(extraParams.userId) : '16926299042';
   const isRichFormat = extraParams?.messageFormat === 'rich';
   const sFlags = extraParams?.structureFlags;
@@ -411,7 +361,9 @@ export async function generateProkhorPrompt(
         return { pTitle, pContent, pImagePrompt };
       };
 
-      const rawResponse = await callProTalkBotApi(promptTemplate, protalkBotId, protalkBotToken, userChatId);
+      const rawResponse = await callProTalkBotApi(promptTemplate, protalkBotId, protalkBotToken, userChatId, {
+        signal: extraParams?.signal
+      });
       const firstParsed = parseProTalkPostReply(rawResponse);
       let parsedTitle = firstParsed.pTitle;
       let parsedContent = firstParsed.pContent;
@@ -435,6 +387,7 @@ export async function generateProkhorPrompt(
         if (!(minCharsVal >= 1200 && !isCompactMediaCaption && parsedContent.length < minThreshold)) {
           break;
         }
+        throwIfAborted(extraParams?.signal);
         console.log(
           `[ProTalk Volume Guard] Draft too short (${parsedContent.length} < ${minThreshold}, target ${minCharsVal}..${maxCharsVal}). Running expansion pass #${expandPass}...`
         );
@@ -454,7 +407,9 @@ ${extraParams?.beautyVars?.exampleSection ? `\n${extraParams.beautyVars.exampleS
 ${parsedContent}
 """`;
         try {
-          const expRaw = await callProTalkBotApi(expandPrompt, protalkBotId, protalkBotToken, userChatId);
+          const expRaw = await callProTalkBotApi(expandPrompt, protalkBotId, protalkBotToken, userChatId, {
+            signal: extraParams?.signal
+          });
           const expParsed = parseProTalkPostReply(expRaw);
           if (expParsed.pContent && expParsed.pContent.trim().length > 100) {
             const expTitle = expParsed.pTitle || resolvedParsedTitle;
@@ -466,85 +421,60 @@ ${parsedContent}
             }
           }
         } catch (expErr: any) {
+          if (isScenarioAbortedError(expErr) || isProTalkBotError(expErr)) {
+            throw expErr;
+          }
           console.warn(`[ProTalk Volume Guard] Expansion pass #${expandPass} warning:`, expErr?.message);
           break;
         }
       }
 
-      // Upper-bound & fixed-footer integrity guard for V2 so long posts never overshoot Telegram limit and chop off footer blocks (e.g. 🔻🔻🔻 / ```RR / ```SAV)
-      if (!isRichFormat) {
-        const rawExampleTxt = String(extraParams?.beautyVars?.exampleSection || '');
-        const quotedExampleMatch = rawExampleTxt.match(/"""\r?\n([\s\S]+?)\r?\n"""\s*$/);
-        const actualExampleBody = quotedExampleMatch?.[1] || '';
-        const allFooterMatches = Array.from(actualExampleBody.matchAll(/(?:🔻){3,}/gu));
-        const lastFooterMatch = allFooterMatches[allFooterMatches.length - 1];
-        const expectedFooter =
-          lastFooterMatch && typeof lastFooterMatch.index === 'number'
-            ? actualExampleBody.slice(lastFooterMatch.index).trim()
+      // Sanitize any lingering AI slop phrases before budget guards
+      parsedContent = sanitizeSlopCliches(parsedContent);
+
+      // Upper-bound, maxChars sentence-boundary clamp & fixed-footer integrity guard
+      if (!extraParams?.deferBudgetGuard) {
+        const strictMaxTarget = isRichFormat
+          ? Math.min(32000, Math.max(120, maxCharsVal))
+          : Math.min(isCompactMediaCaption ? 1024 : 4096, Math.max(120, maxCharsVal));
+
+        if (!isRichFormat) {
+          const rawExampleTxt = String(extraParams?.beautyVars?.exampleSection || '');
+          const quotedExampleMatch = rawExampleTxt.match(/"""\r?\n([\s\S]+?)\r?\n"""\s*$/);
+          const actualExampleBody = quotedExampleMatch?.[1] || '';
+          const allFooterMatches = Array.from(actualExampleBody.matchAll(/(?:🔻){3,}/gu));
+          const lastFooterMatch = allFooterMatches[allFooterMatches.length - 1];
+          const expectedFooter =
+            lastFooterMatch && typeof lastFooterMatch.index === 'number'
+              ? actualExampleBody.slice(lastFooterMatch.index).trim()
+              : '';
+          const visibleV2Len = (txt: string) => getVisibleCharCount(txt, 'v2');
+          const telegramHardLimit = isCompactMediaCaption ? 1024 : 4096;
+          const effectiveV2Ceiling = Math.min(strictMaxTarget, telegramHardLimit);
+          const footerTailToken = expectedFooter
+            ? expectedFooter.replace(/[\s`]+/g, '').slice(-12)
             : '';
-        const hardV2Budget = Math.min(maxCharsVal >= 3500 ? 3960 : 4020, maxCharsVal);
-        const footerTailToken = expectedFooter
-          ? expectedFooter.replace(/[\s`]+/g, '').slice(-12)
-          : '';
-        const matchesFooter = (txt: string) =>
-          !expectedFooter ||
-          (txt.includes('🔻🔻🔻') &&
-            (!footerTailToken || txt.replace(/[\s`]+/g, '').includes(footerTailToken)));
-        const hasFullExpectedFooter = matchesFooter(parsedContent);
-        const overshotV2Budget = parsedContent.length > hardV2Budget;
+          const matchesFooter = (txt: string) =>
+            !expectedFooter ||
+            (txt.includes('🔻🔻🔻') &&
+              (!footerTailToken || txt.replace(/[\s`]+/g, '').includes(footerTailToken)));
+          const hasFullExpectedFooter = matchesFooter(parsedContent);
+          const curVisibleLen = visibleV2Len(parsedContent);
 
-        if (overshotV2Budget || !hasFullExpectedFooter) {
-          console.log(
-            `[ProTalk Budget Guard] Triggered (len=${parsedContent.length}, budget=${hardV2Budget}, hasFullFooter=${hasFullExpectedFooter}). Refining draft cleanly...`
-          );
-          const targetUpper = Math.max(minCharsVal + 120, hardV2Budget - 90);
-          const condensePrompt = `КРИТИЧЕСКИ ВАЖНО — КОРРЕКЦИЯ ДЛИНЫ И СОХРАНЕНИЕ ПОДВАЛА:
-Текущий черновик (${parsedContent.length} символов) ${overshotV2Budget ? `превысил допустимый лимит Telegram (${hardV2Budget} символов)` : 'потерял обязательный разделитель и финальный подвал из эталонного примера'}.
-
-Твоя задача: перепиши этот пост так, чтобы итоговый готовый текст целиком (от первой строки до самого конца подвала) уложился СТРОГО в диапазон от ${minCharsVal} до ${targetUpper} символов!
-1. Сохрани ВСЕ заголовки <b>...</b>, вступление, нумерованные списки (1., 2., ... и 1), 2), ...) и закрывающий тег \`\`\` у блока \`\`\`Prompt ...\`\`\`.
-2. Чуть лаконичнее сожми второстепенные описания внутри \`\`\`Prompt ...\`\`\`, чтобы весь пост вместе с подвалом строго уложился в ${targetUpper} символов (не больше ${hardV2Budget} символов!).
-${expectedFooter ? `3. Сразу после закрытия \`\`\` блока Prompt ОБЯЗАТЕЛЬНО дословно вставь весь разделитель и финальный подвал без сокращений:\n${expectedFooter}` : ''}
-
-Верни строго валидный JSON с ключами "title" и "content":
-{"title": ${JSON.stringify(resolvedParsedTitle)}, "content": "..."}
-
-Черновик для корректировки:
-"""
-${parsedContent.slice(0, 7500)}
-"""`;
-          try {
-            const cRaw = await callProTalkBotApi(condensePrompt, protalkBotId, protalkBotToken, userChatId);
-            const cParsed = parseProTalkPostReply(cRaw);
-            if (cParsed.pContent && cParsed.pContent.trim().length > 200) {
-              const cNorm = normalizeCandidateContent(cParsed.pContent, cParsed.pTitle || resolvedParsedTitle);
-              const cHasFooter = matchesFooter(cNorm);
-              if (
-                cNorm.length <= hardV2Budget + 60 ||
-                (cHasFooter && cNorm.length < parsedContent.length)
-              ) {
-                parsedContent = cNorm;
-                if (cParsed.pTitle) resolvedParsedTitle = cParsed.pTitle;
-              }
-            }
-          } catch (condErr: any) {
-            console.warn('[ProTalk Budget Guard] Warning:', condErr?.message);
-          }
-
-          // Deterministic safety net: guarantee expectedFooter is verbatim and total length <= hardV2Budget
-          if (expectedFooter) {
-            const stillHasFullFooter = matchesFooter(parsedContent);
-            if (!stillHasFullFooter) {
-              const withoutPartialFooter = parsedContent.replace(/\r?\n*🔻[\s\S]*$/u, '').trim();
-              const bodyAllowance = Math.max(400, hardV2Budget - expectedFooter.length - 6);
-              const trimmedHead = clampV2MediaCaptionText(withoutPartialFooter, bodyAllowance);
+          if (!hasFullExpectedFooter && expectedFooter) {
+            const withoutPartialFooter = parsedContent.replace(/\r?\n*🔻[\s\S]*$/u, '').trim();
+            if (visibleV2Len(withoutPartialFooter) + visibleV2Len(expectedFooter) + 2 <= effectiveV2Ceiling) {
+              parsedContent = `${withoutPartialFooter}\n${expectedFooter}`;
+            } else {
+              const bodyAllowance = Math.max(200, effectiveV2Ceiling - visibleV2Len(expectedFooter) - 4);
+              const trimmedHead = truncateToLastSentenceFit(withoutPartialFooter, bodyAllowance, 'v2');
               parsedContent = `${trimmedHead}\n${expectedFooter}`;
-            } else if (parsedContent.length > hardV2Budget) {
-              parsedContent = clampV2MediaCaptionText(parsedContent, hardV2Budget);
             }
-          } else if (parsedContent.length > hardV2Budget) {
-            parsedContent = clampV2MediaCaptionText(parsedContent, hardV2Budget);
+          } else if (curVisibleLen > effectiveV2Ceiling) {
+            parsedContent = truncateToLastSentenceFit(parsedContent, effectiveV2Ceiling, 'v2');
           }
+        } else if (getVisibleCharCount(parsedContent, 'rich') > strictMaxTarget) {
+          parsedContent = truncateToLastSentenceFit(parsedContent, strictMaxTarget, 'rich');
         }
       }
 
@@ -588,27 +518,17 @@ ${parsedContent.slice(0, 7500)}
         imagePrompt: parsedImagePrompt
       };
     } catch (protalkError: any) {
-      console.warn('[ProTalk API Fallback]:', protalkError?.message);
+      if (isScenarioAbortedError(protalkError) || isProTalkBotError(protalkError)) {
+        throw protalkError;
+      }
+      throw new ProTalkBotError(
+        protalkError?.message || 'Ошибка генерации текста через нейросеть ProTalk. Иирки не списаны.',
+        String(protalkError?.message || '')
+      );
     }
   }
 
-  // 2. ULTIMATE LOCAL NETWORK-FAILURE FALLBACK
-  const fallbackTitle = titleVal || `🔥 Экспертный пост: ${category || 'SMM & AI'}`;
-  const fallbackContentRaw = extraParams?.currentText 
-    ? `${extraParams.currentText}\n\n✨ Дополнение: Настройте автопостинг и интеграцию с ProTalk для непрерывного роста вашей аудитории!`
-    : `Искусственный интеллект и автоматизация SMM помогают привлекать новых подписчиков 24/7.\n\n✨ Ключевые преимущества:\n1. Глубокая уникализация контента.\n2. Публикации по расписанию.\n3. Умные автоответчики в чатах.\n\n👉 Запустите автопилот уже сегодня!`;
-
-  const fallbackImgPrompt = needImagePrompt
-    ? `Качественная иллюстрация к посту на тему "${fallbackTitle}", профессиональная фотография, яркие оттенки, детализация 8k`
-    : '';
-
-  return {
-    title: fallbackTitle,
-    content: includeHeading
-      ? ensureTitleHeadingInPostText(removeMarkdownEscaping(fallbackContentRaw), fallbackTitle, isRichFormat ? 'rich' : 'v2')
-      : removeMarkdownEscaping(fallbackContentRaw),
-    imagePrompt: fallbackImgPrompt
-  };
+  throw new ProTalkBotError('ProTalk API не настроен для генерации текста. Иирки не списаны.');
 }
 
 /**
@@ -626,6 +546,7 @@ export async function callProTalkFunction621(options: {
   skipGallerySave?: boolean;
   skipHiddenRule?: boolean;
   hostProtocol?: { host: string; protocol: string };
+  signal?: AbortSignal;
 }): Promise<{
   imageUrl: string;
   originalUrl: string;
@@ -644,8 +565,11 @@ export async function callProTalkFunction621(options: {
     model = 'flux',
     skipGallerySave = false,
     skipHiddenRule = false,
-    hostProtocol
+    hostProtocol,
+    signal
   } = options;
+
+  throwIfAborted(signal);
 
   const { formatImageLogChatId, persistGeneratedImageToGallery } = await import(
     './image-gen/persistGeneratedImageToGallery'
@@ -688,32 +612,57 @@ export async function callProTalkFunction621(options: {
 
     let resData: any = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      throwIfAborted(signal);
+      const { signal: reqSignal, cleanup } = composeAbortSignal(75000, signal);
       try {
         const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(75000)
+          signal: reqSignal
         });
         if (res.ok) {
           resData = await res.json();
+          const fnErr = extractProTalkFunctionError(resData);
+          if (fnErr) {
+            throw new ProTalkBotError(`Функция 621 вернула ошибку: ${fnErr}`, fnErr);
+          }
           break;
         }
+        const errText = await res.text().catch(() => '');
+        const aiErr = isAiErrorResponse(errText);
+        if (aiErr) {
+          throw new ProTalkBotError(`Функция 621 вернула ошибку: ${aiErr}`, aiErr);
+        }
         if (attempt < 2 && res.status >= 500) {
-          await new Promise((r) => setTimeout(r, 900 * attempt));
+          await sleepWithSignal(900 * attempt, signal);
           continue;
         }
+        throw new ProTalkBotError(`Функция 621 вернула статус ${res.status}`, errText.slice(0, 200));
       } catch (innerErr: any) {
+        if (isScenarioAbortedError(innerErr) || signal?.aborted) {
+          throwIfAborted(signal);
+          throw innerErr;
+        }
+        if (isProTalkBotError(innerErr)) {
+          throw innerErr;
+        }
         if (attempt < 2 && !String(innerErr?.name || '').includes('Timeout')) {
-          await new Promise((r) => setTimeout(r, 900 * attempt));
+          await sleepWithSignal(900 * attempt, signal);
           continue;
         }
         throw innerErr;
+      } finally {
+        cleanup();
       }
     }
 
     const imgObj = resData?.images?.[0] || resData?.result?.images?.[0] || resData?.data?.[0];
     const rawOriginalUrl = imgObj?.url || resData?.url || resData?.result?.url;
+    const rawAiErr = isAiErrorResponse(rawOriginalUrl);
+    if (rawAiErr) {
+      throw new ProTalkBotError(`Функция 621 вернула ошибку: ${rawAiErr}`, String(rawOriginalUrl || ''));
+    }
     const originalUrl = rawOriginalUrl
       ? String(rawOriginalUrl).trim().replace(/^https?:\/\/filestore\.pro-talk\.ru\//i, 'https://file.pro-talk.ru/tgf/')
       : '';
@@ -773,35 +722,17 @@ export async function callProTalkFunction621(options: {
         costRub
       };
     }
-  } catch (err: any) {
-    console.warn('[ProTalk Function 621 Fallback to Neural Engine]:', err.message);
-  }
 
-  // High-reliability Neural fallback with model parameter
-  const fallbackUrl = await generateFluxImage(outbound621Prompt, userId, model);
-  let persistedFallbackUrl = fallbackUrl;
-  if (!skipGallerySave) {
-    const saved = await persistGeneratedImageToGallery({
-      imageUrl: fallbackUrl,
-      originalUrl: fallbackUrl,
-      userId,
-      fnNumber: 621,
-      width: 1080,
-      height: 1080,
-      hostProtocol
-    });
-    if (saved.publicUrl) persistedFallbackUrl = saved.publicUrl;
+    throw new ProTalkBotError('Функция 621 не вернула изображение. Иирки не списаны.');
+  } catch (err: any) {
+    if (isScenarioAbortedError(err) || isProTalkBotError(err)) {
+      throw err;
+    }
+    throw new ProTalkBotError(
+      err?.message || 'Ошибка генерации изображения через функцию 621. Иирки не списаны.',
+      String(err?.message || '')
+    );
   }
-  return {
-    imageUrl: persistedFallbackUrl,
-    originalUrl: fallbackUrl,
-    downloadUrl: persistedFallbackUrl,
-    width: 1080,
-    height: 1080,
-    fileSize: 450000,
-    tokensUsed: 1000,
-    costRub: 2.0
-  };
 }
 
 /**
@@ -809,13 +740,14 @@ export async function callProTalkFunction621(options: {
  */
 export async function generateProTalkImage(
   promptText: string, 
-  options?: { userId?: string; logChatId?: string; aspectRatio?: string }
+  options?: { userId?: string; logChatId?: string; aspectRatio?: string; signal?: AbortSignal }
 ): Promise<string> {
   const uid = options?.userId || '16926299042';
   const result = await callProTalkFunction621({
     prompt: promptText,
     userId: uid,
-    aspectRatio: options?.aspectRatio || '16:9'
+    aspectRatio: options?.aspectRatio || '16:9',
+    signal: options?.signal
   });
   return result.imageUrl;
 }
@@ -826,8 +758,10 @@ export async function generateProTalkImage(
 export async function analyzeChannelStyleFromPosts(
   posts: string[], 
   styleName?: string, 
-  userId: string = '16926299042'
+  userId: string = '16926299042',
+  signal?: AbortSignal
 ): Promise<{ title: string; prompt: string; desc: string }> {
+  throwIfAborted(signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
@@ -846,26 +780,31 @@ export async function analyzeChannelStyleFromPosts(
 
   let title = styleName || 'Мой авторский стиль';
   let desc = 'Уникальный авторский стиль, созданный на основе постов канала';
-  let prompt = 'Пиши в характерном авторском тоне, используя живой язык, яркие примеры, четкое разделение на короткие абзацы через пустую строку и чистую разметку без экранирования бэкслешами.';
+  let prompt = '';
 
-  if (protalkBotId && protalkBotToken) {
-    try {
-      const response = await callProTalkBotApi(systemAnalysisPrompt, protalkBotId, protalkBotToken, `style_${userId}`);
-      const jsonMatch = response.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (parsed.prompt) prompt = parsed.prompt;
-        if (parsed.title) title = parsed.title;
-        if (parsed.desc) desc = parsed.desc;
-      } else if (response.length > 50) {
-        prompt = response.trim();
-      }
-    } catch (e) {
-      console.warn('[ProTalk Style Analysis Error]:', e);
-    }
+  if (!protalkBotId || !protalkBotToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для анализа стиля.');
   }
 
-  prompt = removeMarkdownEscaping(prompt);
+  const response = await callProTalkBotApi(systemAnalysisPrompt, protalkBotId, protalkBotToken, `style_${userId}`, {
+    signal
+  });
+  const jsonMatch = response.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (parsed.prompt) prompt = parsed.prompt;
+    if (parsed.title) title = parsed.title;
+    if (parsed.desc) desc = parsed.desc;
+  } else if (response.length > 50) {
+    prompt = response.trim();
+  }
+
+  if (!prompt || prompt.trim().length < 20) {
+    throw new ProTalkBotError('Нейросеть не смогла сформировать описание стиля. Иирки не списаны.', response);
+  }
+
+  prompt = sanitizeSlopCliches(removeMarkdownEscaping(prompt));
+  desc = sanitizeSlopCliches(desc);
 
   // Log to PostgreSQL 'logs' table
   try {
@@ -909,8 +848,11 @@ export interface NeuroplanTopicItem {
 export async function generateNeuroplanTopics(
   idea: string, 
   userId: string = '16926299042',
-  historyTitles: string[] = []
+  historyTitles: string[] = [],
+  signal?: AbortSignal,
+  styleContext?: { styleTitle?: string; stylePrompt?: string; templatePrompt?: string }
 ): Promise<NeuroplanTopicItem[]> {
+  throwIfAborted(signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
@@ -919,63 +861,53 @@ export async function generateNeuroplanTopics(
   if (historyTitles && historyTitles.length > 0) {
     const limitedHistory = historyTitles.slice(0, 40);
     historySection = `
-[ИСТОРИЯ ПОСТОВ И ЗАГОЛОВКОВ АВТОРА ЗА ПОСЛЕДНИЕ 30 ДНЕЙ]:
-Ранее автор уже писал и публиковал следующие посты и темы:
+История постов и заголовков автора за последние 30 дней:
 ${limitedHistory.map((t, idx) => `${idx + 1}. "${t}"`).join('\n')}
 
-[КАТЕГОРИЧЕСКИЙ ЗАПРЕТ НА ПОВТОРЫ И ДУБЛИ]:
-Категорически запрещено повторять, дублировать или перефразировать темы, заголовки и идеи из списка выше! 
-Все 15 предлагаемых тем для Нейроплана обязаны быть строго новыми, свежими, с другими хуками, ракурсами и идеями.
+Не повторяй и не перефразируй эти старые темы — все 15 постов должны быть со свежим углом и живыми историями.
 `;
   }
+
+  const styleLines: string[] = [];
+  if (styleContext?.styleTitle) styleLines.push(`Выбранный стиль подачи: «${styleContext.styleTitle}»`);
+  if (styleContext?.stylePrompt) styleLines.push(`Правила голоса: ${styleContext.stylePrompt}`);
+  if (styleContext?.templatePrompt) styleLines.push(`Направление контент-плана: ${styleContext.templatePrompt}`);
+  const styleSection = styleLines.join('\n');
 
   const neuroplanDbPrompt = await getRequiredScenarioPrompt('neuroplan', 'plan_15_days');
   const renderedNeuroplanUser = renderPromptTemplate(neuroplanDbPrompt.user_prompt_template, {
     idea: idea.trim(),
+    style_section: styleSection,
     history_section: historySection.trim()
   });
   const prompt = combineSystemAndUserPrompt(neuroplanDbPrompt.system_prompt, renderedNeuroplanUser);
 
-  const fallbackTopicsTemplates = [
-    { title: `5 критических ошибок в ${idea || 'вашей сфере'}, из-за которых сливают бюджет`, text: `В любой нише есть действия, которые кажутся логичными, но ведут к убыткам.\n\nГлавная ошибка — отсутствие четкой системы и хаотичный маркетинг. Когда процессы не оцифрованы, каждый шаг стоит втрое дороже.\n\nПроанализируйте ваши текущие показатели и автоматизируйте рутину уже сейчас.` },
-    { title: `Кейс: как новый подход в ${idea || 'проекте'} увеличил конверсию на 40%`, text: `Показываем внутреннюю кухню недавнего запуска.\n\nМы полностью перестроили воронку взаимодействия с подписчиками и внедрили ИИ-автоматизацию ответов. Результат превзошел ожидания — конверсия выросла без увеличения рекламного бюджета.\n\nКлюч к успеху — скорость реакции и персонализированный контент.` },
-    { title: `Пошаговый чек-лист: с чего начать в ${idea || 'этой теме'} с нуля`, text: `Сохраняйте проверенный план действий:\n\n1. Определите ядро целевой аудитории.\n2. Сформулируйте одно сильное торговое предложение.\n3. Настройте стабильный поток контента с помощью расписания.\n4. Подключите автоответчики и аналитику.\n\nДействуйте последовательно, чтобы избежать выгорания.` },
-    { title: `Разбор мифа: почему старые методы в ${idea || 'бизнесе'} больше не работают`, text: `Рынок меняется с невероятной скоростью. То, что работало год назад, сегодня лишь сжигает время команды.\n\nСегодня выигрывают те, кто внедряет нейросети и омниканальность. Алгоритмы помогают анализировать аудиторию быстрее любого отдела маркетинга.` },
-    { title: `3 инструмента с искусственным интеллектом, которые экономят часы в ${idea || 'работе'}`, text: `Подборка проверенных ИИ-сервисов для экономии ресурсов:\n\n1. Генераторы визуального контента высокого разрешения.\n2. Интеллектуальные автоворонки для мессенджеров.\n3. Системы глубокого анализа стилей и текстов.\n\nДелегируйте рутину технологиям, чтобы сосредоточиться на стратегии.` },
-    { title: `Честный отзыв и закулисье: с какими трудностями мы столкнулись в ${idea || 'текущем месяце'}`, text: `Любой рост сопровождается преодолением вызовов.\n\nВ этом месяце мы тестировали новые гипотезы и столкнулись с техническими ограничениями сторонних платформ. Но именно это помогло разработать собственные надежные решения.\n\nДелимся выводами и готовыми рекомендациями.` },
-    { title: `Сравнение: что выбрать в ${idea || 'этой нише'} — бюджетный или премиальный вариант?`, text: `Частый вопрос при выборе решения — стоит ли переплачивать за премиум?\n\nБюджетный вариант подходит для проверки начальных гипотез. Но если вы масштабируетесь, премиальные инструменты окупаются за счет стабильности и расширенного функционала.` },
-    { title: `Главный тренд в ${idea || 'этой теме'}: к чему готовиться в ближайшие полгода`, text: `Анализируем ключевые изменения рынка.\n\nОчевидно смещение фокуса на скорость внедрения и автономность систем. Те, кто научился совмещать качественный контент с автоматизацией, займут лидерские позиции в ближайшие сезоны.` },
-    { title: `Инструкция: как за 15 минут автоматизировать рутину в ${idea || 'деле'}`, text: `Простая пошаговая настройка базовых сценариев:\n\n1. Настройте контент-план на 2 недели вперед.\n2. Включите отложенные публикации по часовым поясам.\n3. Настройте правила автоответов для входящих заявок.\n\nВсего 15 минут внимания освободят вам десятки часов работы.` },
-    { title: `Секреты упаковки: как сделать подачу в ${idea || 'Telegram'} запоминающейся`, text: `Визуальная и смысловая упаковка решает первое впечатление.\n\nИспользуйте фирменное форматирование текста, четкую структуру абзацев и визуальные обложки в едином узнаваемом стиле.\n\nУзнаваемость формирует лояльность аудитории с первых секунд.` },
-    { title: `Ответы на популярные вопросы подписчиков о ${idea || 'нашей сфере'}`, text: `Собрали самые актуальные вопросы аудитории за последнее время.\n\nРазбираем нюансы ценообразования, сроки реализации и практические результаты внедрения.\n\nОткрытость и прозрачность — основа долгосрочного доверия.` },
-    { title: `Разбор частых возражений клиентов в ${idea || 'этой теме'}`, text: `«Это слишком сложно» и «У меня нет времени» — классические возражения.\n\nНа самом деле современные системы настраиваются в пару кликов и берут на себя до 80% рутины.\n\nРазвенчиваем страхи реальными фактами и цифрами.` },
-    { title: `Как не перегореть, управляя контентом и продвижением в ${idea || 'бизнесе'}`, text: `Постоянная необходимость генерировать идеи истощает.\n\nРешение — регулярная работа с Нейропланом и пакетирование задач. Сгенерируйте темы и тексты на 2 недели вперед за один присест, и занимайтесь стратегией.` },
-    { title: `Гайд по удержанию аудитории: почему от вас не должны отписываться`, text: `Привлечь подписчика — половина дела. Гораздо важнее удержать его интерес.\n\nЧередуйте экспертные посты с инсайтами, практическими инструкциями и визуальными материалами. Разнообразие формата удерживает внимание.` },
-    { title: `Итоги и дорожная карта развития в сфере ${idea || 'проекта'}`, text: `Подводим промежуточные итоги и намечаем ориентиры на будущее.\n\nМы продолжаем улучшать функционал, расширять возможности автоматизации и делиться проверенным опытом с нашим сообществом.\n\nДвигаемся вперед к новым вершинам!` }
-  ];
+  if (!protalkBotId || !protalkBotToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для Нейроплана.');
+  }
 
   let rawTopicsList: Array<{ title: string; postText: string; imagePrompt: string }> = [];
 
-  if (protalkBotId && protalkBotToken) {
-    try {
-      const response = await callProTalkBotApi(prompt, protalkBotId, protalkBotToken, `neuroplan_${userId}`);
-      const jsonMatch = response.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          rawTopicsList = parsed.map(item => ({
-            title: item.title ? String(item.title).trim() : 'Тема поста',
-            postText: item.postText ? removeMarkdownEscaping(String(item.postText).trim()) : '',
-            imagePrompt: item.imagePrompt ? String(item.imagePrompt).trim() : `Иллюстрация к теме ${item.title || idea}, современный стиль, высокое качество`
-          }));
-        }
-      }
-    } catch (e) {
-      console.warn('[ProTalk Neuroplan Error]:', e);
+  const response = await callProTalkBotApi(prompt, protalkBotId, protalkBotToken, `neuroplan_${userId}`, {
+    signal
+  });
+  const jsonMatch = response.match(/\[[\s\S]*\]/);
+  if (jsonMatch) {
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      rawTopicsList = parsed.map(item => ({
+        title: item.title ? String(item.title).trim() : 'Тема поста',
+        postText: item.postText ? removeMarkdownEscaping(String(item.postText).trim()) : '',
+        imagePrompt: item.imagePrompt ? String(item.imagePrompt).trim() : `Иллюстрация к теме ${item.title || idea}, современный стиль, высокое качество`
+      }));
     }
   }
 
-  // Ensure 15 topics
+  if (rawTopicsList.length === 0) {
+    throw new ProTalkBotError('Нейросеть не смогла сформировать список тем Нейроплана. Иирки не списаны.', response);
+  }
+
+  // Ensure 15 topics using only real generated items (cycling/adapting only if model returned <15 valid items)
   const finalTopics: NeuroplanTopicItem[] = [];
   const now = new Date();
 
@@ -984,17 +916,21 @@ ${limitedHistory.map((t, idx) => `${idx + 1}. "${t}"`).join('\n')}
     const dateStr = targetDate.toISOString().split('T')[0];
     const timeStr = '10:00';
 
-    const fallback = fallbackTopicsTemplates[i % fallbackTopicsTemplates.length];
-    const candidate = rawTopicsList[i];
+    const candidate = rawTopicsList[i % rawTopicsList.length];
+    const title = candidate.title;
+    const postText = candidate.postText;
+    const imagePrompt = candidate.imagePrompt || `Качественная иллюстрация к публикации на тему "${title}", профессиональная композиция, яркие цвета, 8k`;
 
-    const title = candidate?.title || fallback.title;
-    const postText = candidate?.postText || fallback.text;
-    const imagePrompt = candidate?.imagePrompt || `Качественная иллюстрация к публикации на тему "${title}", профессиональная композиция, яркие цвета, 8k`;
+    const cleanPost = truncateToLastSentenceFit(
+      sanitizeSlopCliches(enforceParagraphsAndRichBlocks(removeMarkdownEscaping(postText), 'v2')),
+      900,
+      'v2'
+    );
 
     finalTopics.push({
       id: `np_top_${Date.now()}_${i + 1}`,
-      title,
-      postText: enforceParagraphsAndRichBlocks(removeMarkdownEscaping(postText), 'v2'),
+      title: sanitizeSlopCliches(title),
+      postText: cleanPost,
       imagePrompt,
       scheduledDate: dateStr,
       scheduledTime: timeStr,
@@ -1033,8 +969,10 @@ ${limitedHistory.map((t, idx) => `${idx + 1}. "${t}"`).join('\n')}
 export async function generateImagePromptFromPost(
   postTitle: string,
   postText: string,
-  styleGuide?: string
+  styleGuide?: string,
+  signal?: AbortSignal
 ): Promise<string> {
+  throwIfAborted(signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
@@ -1052,24 +990,22 @@ export async function generateImagePromptFromPost(
   });
   const promptRequest = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
-  if (protalkBotId && protalkBotToken) {
-    try {
-      const res = await callProTalkBotApi(promptRequest, protalkBotId, protalkBotToken);
-      if (res && res.trim().length > 10) {
-        return res.replace(/^["']|["']$/g, '').trim();
-      }
-    } catch (e) {
-      console.warn('ProTalk image prompt generation fallback:', e);
-    }
+  if (!protalkBotId || !protalkBotToken) {
+    throw new ProTalkBotError('ProTalk API не настроен для генерации промпта изображения.');
   }
 
-  return `Качественная иллюстрация к публикации "${postTitle || 'Искусственный интеллект'}", кинематографичное освещение, высокая детализация 8k`;
+  const res = await callProTalkBotApi(promptRequest, protalkBotId, protalkBotToken, undefined, { signal });
+  if (!res || res.trim().length <= 10) {
+    throw new ProTalkBotError('Нейросеть вернула пустой промпт изображения. Иирки не списаны.', res);
+  }
+  return res.replace(/^["']|["']$/g, '').trim();
 }
 
 /**
  * Generate image URL via ProTalk / Flux image engine using system prompt from DB (legacy fallback)
  */
-export async function generatePollinationsImage(promptText: string, model: string = 'flux'): Promise<string> {
+export async function generatePollinationsImage(promptText: string, model: string = 'flux', signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal);
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
@@ -1084,14 +1020,10 @@ export async function generatePollinationsImage(promptText: string, model: strin
 
   // Try calling ProTalk to optimize the image prompt if bot is configured
   if (protalkBotId && protalkBotToken) {
-    try {
-      const fullReq = `${baseSysPrompt}\n\n[ИСХОДНЫЙ ПРОМПТ ПОЛЬЗОВАТЕЛЯ]: "${cleanPrompt}"\nВыдай ТОЛЬКО итоговый оптимизированный англоязычный промпт для картинки.`;
-      const res = await callProTalkBotApi(fullReq, protalkBotId, protalkBotToken);
-      if (res && res.trim().length > 10) {
-        enhancedPrompt = res.replace(/^["']|["']$/g, '').trim();
-      }
-    } catch (e) {
-      console.warn('[ProTalk Image Prompt Optimization Warning]:', e);
+    const fullReq = `${baseSysPrompt}\n\n[ИСХОДНЫЙ ПРОМПТ ПОЛЬЗОВАТЕЛЯ]: "${cleanPrompt}"\nВыдай ТОЛЬКО итоговый оптимизированный англоязычный промпт для картинки.`;
+    const res = await callProTalkBotApi(fullReq, protalkBotId, protalkBotToken, undefined, { signal });
+    if (res && res.trim().length > 10) {
+      enhancedPrompt = res.replace(/^["']|["']$/g, '').trim();
     }
   }
 
@@ -1108,8 +1040,8 @@ export async function generatePollinationsImage(promptText: string, model: strin
   return `https://image.pollinations.ai/prompt/${encoded}?width=1080&height=1080&nologo=true&seed=${seed}&model=${modelParam}`;
 }
 
-export async function generateFluxImage(promptText: string, userId: string = '16926299042', model: string = 'flux'): Promise<string> {
-  return generatePollinationsImage(promptText, model);
+export async function generateFluxImage(promptText: string, userId: string = '16926299042', model: string = 'flux', signal?: AbortSignal): Promise<string> {
+  return generatePollinationsImage(promptText, model, signal);
 }
 
 const DEFAULT_MODERATION_INSTRUCTION = `Ты — официальный ИИ-контролер и строгий модератор текстовых сообщений в защищенной сети ИИSMM.

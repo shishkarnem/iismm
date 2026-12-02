@@ -1,11 +1,13 @@
 import React from 'react';
 import { Eye, CheckCircle2, Sparkles, Send, Image as ImageIcon } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
 
 export interface OnboardingTelegramPreviewCardProps {
   mode: 'draft_preview' | 'sent_result';
   format: 'v2' | 'rich';
   title?: string;
+  includeTitleInPost?: boolean;
   content: string;
   attachmentType?: string;
   attachmentUrl?: string;
@@ -29,6 +31,7 @@ export const OnboardingTelegramPreviewCard: React.FC<OnboardingTelegramPreviewCa
   mode,
   format,
   title,
+  includeTitleInPost = false,
   content,
   attachmentType = 'none',
   attachmentUrl = '',
@@ -113,9 +116,10 @@ export const OnboardingTelegramPreviewCard: React.FC<OnboardingTelegramPreviewCa
         {/* Telegram Bubble Simulation (Light translucent gradient, readable 14px+ text) */}
         <div className="p-[1px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-400 via-orange-400 via-pink-400 to-sky-400 min-w-0">
           <div className="rounded-[15px] bg-gradient-to-br from-sky-50/92 via-pink-50/90 via-orange-50/90 via-pink-50/90 to-sky-50/92 p-3.5 sm:p-4 space-y-2.5 min-w-0 overflow-hidden">
-            {title &&
+            {includeTitleInPost === true &&
+              title &&
               format === 'v2' &&
-              !displayContent.toLowerCase().includes(title.trim().toLowerCase().slice(0, 18)) && (
+              !hasTitleOrHeadingInBody(displayContent, title) && (
                 <div className="text-[15px] font-extrabold text-slate-900 break-words">
                   {title}
                 </div>

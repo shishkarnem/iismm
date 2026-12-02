@@ -33,6 +33,7 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
     { id: 'csp_2', text: '' }
   ]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isPublic, setIsPublic] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
   const addPostField = () => {
@@ -71,7 +72,8 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
           posts: validPosts.slice(0, 10),
           styleName: styleName.trim() || 'Фирменный стиль канала',
           userId,
-          telegramId
+          telegramId,
+          isPublic
         })
       });
 
@@ -207,6 +209,18 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
             </div>
           ))}
         </div>
+
+        <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={isPublic}
+            onChange={(e) => setIsPublic(e.target.checked)}
+            className="w-4 h-4 mt-0.5 rounded border-pink-400 text-pink-600 cursor-pointer shrink-0"
+          />
+          <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+            Публичный стиль (доступен для всех пользователей)
+          </span>
+        </label>
 
         {errorMsg && (
           <p className="text-[14px] font-bold text-rose-700 break-words">{errorMsg}</p>

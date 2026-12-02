@@ -3,8 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import FormData from 'form-data';
-import nodemailer from 'nodemailer';
 import { DB, Prompt, DayRequest, Publication, Settings, User, Channel, getDefaultChannelIdentifier, detectMessageFormat } from './db';
+import { sendEmailWithDbSmtp } from './admin/mailing/smtpConfigService';
 
 const uploadMiddleware = multer({ storage: multer.memoryStorage() });
 import { 
@@ -30,6 +30,11 @@ import {
 import { fetchTelegramBotApi, fetchTelegramBotFileBuffer } from './telegram/apiEndpointFallback';
 import { getScenarioByIdFromDb } from './db/sceneriesTable';
 import { ensureUserJoinedIismmChat } from './social/autoJoinGroupService';
+import { syncPublishedPostToPlatformBlog } from './social/blogFeedSyncHelper';
+import { recordTemplateExampleFromGeneration } from './templates/templateExampleTracker';
+import { extractStyleMetaFromPayload } from './templates/postStyleMetaHelper';
+import { sanitizeSlopCliches } from '../shared/humanPrompts/antiSlopRules';
+import { truncateToLastSentenceFit } from '../shared/humanPrompts/sentenceClamp';
 import { 
   getAllTablesInfo, getTableRows, insertRow, updateRow, deleteRow, deleteRows, executeRawSQL, importCSVRows, syncAllTablesFromCloud,
   fetchAllBlogPostsFromPg, fetchBlogPostByIdFromPg, fetchBlogPostBySlugOrIdFromPg,
@@ -101,8 +106,11 @@ import { promoArchiveRouter } from './promoArchiveApi';
 import {
   ensureChannelAvatarInGallery,
   ensureUserTelegramAvatarInGallery,
+  syncTelegramUserProfileInBackground,
   expandShortGalleryUrlToFull,
   isFullGalleryDirectUrl,
+  isRealNonDefaultGalleryUrl,
+  isUserCustomManualAvatar,
   uploadImageBufferToGallery
 } from './channelAvatarService';
 import { handleUnifiedImageGeneration } from './imageBuilderService';
@@ -125,6 +133,12 @@ import { generateInlineButtonsFromPost1Iirka } from './scenarios/scenarioAiHelpe
 import { parseScheduleWithAi1Iirka } from './scenarios/schedule/aiScheduleParser';
 import { executeIirkaScenarioAssistant } from './scenarios/runners/assistant/iirkaScenarioHandler';
 import { createUnbufferedStreamWriter } from './scenarios/live/liveScenarioRoutes';
+import { registerScenarioRunController } from './scenarios/live/runCancellationRegistry';
+import {
+  isProTalkBotError,
+  isScenarioAbortedError,
+  ScenarioAbortedError
+} from './protalk/protalkBotTransport';
 import { upsertUserPostStyleInDb } from './scenarios/styling/postStylesDb';
 import {
   combineSystemAndUserPrompt,
@@ -150,7 +164,7 @@ import {
 import { buildCsvBackupBuffer, escapeCsvCell, parseRfc4180Csv } from './pg/backup/formatsNdjsonAndCsv';
 import { restorePostgresFromBackupPayload } from './pg/backup/restoreService';
 import { createProTalkSnapshot } from './pg/client/protalkPlatformApi';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../constants/proTalkStorage';
 import { pushRouter } from './push/pushRoutes';
 
 export const apiRouter = Router();
@@ -179,44 +193,21 @@ export function syncToSocialNetworkFeed(params: {
   category?: string;
   channel?: string;
   prompt?: string;
+  includeTitleInPost?: boolean;
+  linkPreviewEnabled?: boolean;
+  styleMeta?: any;
+  styleId?: string;
+  styleTitle?: string;
+  styleCategory?: string;
+  structureId?: string;
+  scenarioId?: string;
+  imageStyleId?: string;
 }) {
-  try {
-    const user = params.userId ? DB.getUsers().find(u => u.id === params.userId) : null;
-    const authorName = params.userName || user?.name || user?.username || 'Команда ИИSMM (@IIrkiBot)';
-    const authorAvatar =
-      normalizeProTalkMediaUrl(params.userAvatar || user?.avatarUrl) ||
-      BRAND_ASSETS.heartAvatar;
-    const authorRole = user?.role || 'Пользователь';
-    
-    const created = createBlogPostInPg({
-      sourcePostId: params.sourcePostId,
-      userId: params.userId,
-      title: params.title || 'Новая публикация',
-      desc: params.prompt || (params.content ? params.content.slice(0, 150) + '...' : ''),
-      content: params.content,
-      category: params.category || 'news',
-      format: params.attachmentType === 'video' ? 'video' : (params.attachmentType === 'album' ? 'gallery' : (params.attachmentType === 'photo' ? 'photo' : 'article')),
-      attachmentType: params.attachmentType || 'none',
-      attachmentUrl: params.attachmentUrl,
-      attachmentUrls: params.attachmentUrls,
-      inlineButtons: params.inlineButtons,
-      messageFormat: params.messageFormat || 'rich',
-      tag: params.channel ? `Канал ${params.channel}` : 'Telegram',
-      dateStr: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
-      author: {
-        name: authorName,
-        avatar: authorAvatar,
-        role: authorRole
-      },
-      image: params.attachmentUrl || (params.attachmentUrls && params.attachmentUrls[0]),
-      album: params.attachmentUrls && params.attachmentUrls.length > 1 ? params.attachmentUrls.map((url, i) => ({ id: `img_${i}`, url, caption: '' })) : undefined
-    });
-    console.log(`[Social Feed & Blog] Post "${params.title}" published! Slug: /posts/${created?.slug || created?.id}`);
-    return created;
-  } catch (err) {
-    console.error('[Social Feed Sync Error]:', err);
-    return null;
+  const created = syncPublishedPostToPlatformBlog(params);
+  if (created) {
+    console.log(`[Social Feed & Blog] Post "${params.title}" synced! Slug: /posts/${created?.slug || created?.id}`);
   }
+  return created;
 }
 
 // ==========================================
@@ -397,13 +388,58 @@ apiRouter.post('/blog/sync', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.put('/blog/posts/:id', (req: Request, res: Response) => {
+apiRouter.put('/blog/posts/:id', async (req: Request, res: Response) => {
   try {
+    const rawUserId =
+      (req.headers['x-user-id'] as string) ||
+      (req.body && req.body.userId) ||
+      '';
+    const cleanUid = normalizeUserId(rawUserId);
+    const existingBlog = fetchBlogPostByIdFromPg(req.params.id);
+    if (!existingBlog) {
+      res.status(404).json({ error: 'Пост не найден' });
+      return;
+    }
+
+    const postAuthorUid = normalizeUserId(
+      existingBlog.userId || existingBlog.authorUserId || (existingBlog.author && existingBlog.author.id) || ''
+    );
+    let isAdmin = cleanUid === '16926299042' || cleanUid === '169262990';
+    if (!isAdmin && cleanUid) {
+      try {
+        const db = await getPgDB();
+        const u = getUserByIdFromDb(db, cleanUid) as any;
+        if (u && (u.role === 'admin' || u.role === 'superadmin' || u.email === 'airoborent@gmail.com')) {
+          isAdmin = true;
+        }
+      } catch {}
+    }
+    if (cleanUid && postAuthorUid && cleanUid !== postAuthorUid && !isAdmin) {
+      res.status(403).json({ error: 'Редактировать публикацию может только её автор' });
+      return;
+    }
+
     const updated = updateBlogPostInPg(req.params.id, req.body);
     if (!updated) {
       res.status(404).json({ error: 'Пост не найден' });
       return;
     }
+
+    if (String(req.params.id).startsWith('blog_')) {
+      const linkedReqId = `req_${String(req.params.id).slice(5)}`;
+      const linkedReq = DB.getDayRequestById(linkedReqId);
+      if (linkedReq) {
+        await DB.updateDayRequestAsync(linkedReqId, {
+          title: req.body.title ?? linkedReq.title,
+          postText: (req.body.content ?? req.body.postText) ?? linkedReq.postText,
+          category: req.body.category ?? linkedReq.category,
+          attachmentType: req.body.attachmentType ?? linkedReq.attachmentType,
+          attachmentUrl: (req.body.attachmentUrl ?? req.body.image) ?? linkedReq.attachmentUrl,
+          messageFormat: req.body.messageFormat ?? linkedReq.messageFormat
+        }).catch(() => null);
+      }
+    }
+
     res.json({ success: true, post: updated });
   } catch (err: any) {
     res.status(500).json({ error: 'Ошибка обновления поста в PostgreSQL: ' + err.message });
@@ -640,53 +676,17 @@ apiRouter.post('/social/posts/:id/repost', (req: Request, res: Response) => {
   }
 });
 
-// SMTP Helper for sending emails (password reset, welcome email)
+// SMTP Helper for sending emails (password reset, welcome email) using PostgreSQL app_settings.smtp_config
 async function sendEmail({ to, subject, html, text }: { to: string; subject: string; html: string; text?: string }) {
-  const host = process.env.SMTP_HOST || 'mail.hosting.reg.ru';
-  const port = parseInt(process.env.SMTP_PORT || '465', 10);
-  const user = process.env.SMTP_USER || 'info@arenda-ropa.com';
-  const pass = process.env.SMTP_PASS || 'pass12345';
-  const from = process.env.SMTP_FROM || '"ИИSMM" <info@arenda-ropa.com>';
-
-  if (user && pass && pass !== 'pass12345') {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-      tls: { rejectUnauthorized: false }
-    });
-
-    return await transporter.sendMail({
-      from,
-      to,
-      subject,
-      text: text || subject,
-      html
-    });
-  } else {
-    // Try sending with default auth if user is provided
-    try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: { user, pass },
-        tls: { rejectUnauthorized: false }
-      });
-
-      return await transporter.sendMail({
-        from,
-        to,
-        subject,
-        text: text || subject,
-        html
-      });
-    } catch (err) {
-      console.log(`[SMTP Email Log] Fallback log for email to ${to}: ${subject}`);
+  const result = await sendEmailWithDbSmtp({ to, subject, html, text });
+  if (!result.ok) {
+    if (result.simulated) {
+      console.log(`[SMTP DB Email Log] Fallback log for email to ${to}: ${subject}`);
       return { messageId: 'simulated-' + Date.now() };
     }
+    throw new Error(result.error || 'Ошибка отправки письма через SMTP');
   }
+  return { messageId: result.messageId };
 }
 
 // ==========================================
@@ -965,8 +965,21 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
       firstName: user.firstName || '',
       lastName: user.lastName || '',
       username: user.username || '',
-      photoUrl: user.photoUrl || '',
+      photoUrl: !isDefaultBrandAvatarUrl(user.photoUrl) ? (user.photoUrl || '') : '',
+      userAvatar: !isDefaultBrandAvatarUrl(user.userAvatar) ? (user.userAvatar || '') : '',
+      isPremium: Boolean(user.isPremium || Number((user as any).is_premium || 0) === 1),
+      is_premium: user.isPremium || Number((user as any).is_premium || 0) === 1 ? 1 : 0,
       balance: user.balance || 0,
+      emailMarketingConsent:
+        user.email_marketing_consent !== undefined
+          ? Number(user.email_marketing_consent) !== 0
+          : user.emailMarketingConsent !== false,
+      email_marketing_consent:
+        user.email_marketing_consent !== undefined
+          ? Number(user.email_marketing_consent)
+          : user.emailMarketingConsent === false
+          ? 0
+          : 1,
       createdAt: user.createdAt
     }
   });
@@ -1167,11 +1180,11 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
   let user = DB.getUserByTelegramId(parsedTelegramId);
   const userRole = user ? user.role : (parsedTelegramId === 169262990 ? 'admin' : 'editor');
 
+  const tgCandidatePhoto = verifiedTgUser?.photo_url || (photoUrl !== undefined ? photoUrl : '');
   const updateFields: any = {
     firstName: verifiedTgUser?.first_name || (firstName !== undefined ? firstName : (user ? user.firstName : '')),
     lastName: verifiedTgUser?.last_name || (lastName !== undefined ? lastName : (user ? user.lastName : '')),
     username: verifiedTgUser?.username || (username !== undefined ? username : (user ? user.username : '')),
-    photoUrl: verifiedTgUser?.photo_url || (photoUrl !== undefined ? photoUrl : (user ? user.photoUrl : '')),
     role: userRole
   };
 
@@ -1184,40 +1197,55 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
   }
 
   if (user) {
-    const updated = DB.updateUser(user.id, updateFields);
-    // Sync to PostgreSQL
+    const db = await getPgDB().catch(() => null);
+    const pgRow = db ? getUserByIdFromDb(db, user.id) : null;
+    const rawUserAvatar = pgRow?.user_avatar || user.userAvatar || (user as any).user_avatar || '';
+    const rawPhotoUrl = pgRow?.photo_url || user.photoUrl || '';
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const cleanCustomAvatar = hasManualCustom ? normalizeProTalkMediaUrl(rawUserAvatar) : '';
+    const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? normalizeProTalkMediaUrl(rawPhotoUrl) : '';
+    const cleanCandidatePhoto = !isDefaultBrandAvatarUrl(tgCandidatePhoto) ? tgCandidatePhoto : '';
+    const resolvedTgPhoto = cleanExistingPhoto || cleanCandidatePhoto || '';
+
+    const isPremiumInt =
+      verifiedTgUser?.is_premium !== undefined
+        ? (verifiedTgUser.is_premium ? 1 : 0)
+        : (Number(pgRow?.is_premium ?? (user as any).is_premium ?? (user.isPremium ? 1 : 0)) ? 1 : 0);
+
+    const updated = DB.updateUser(user.id, {
+      ...updateFields,
+      isPremium: isPremiumInt === 1,
+      is_premium: isPremiumInt,
+      photoUrl: resolvedTgPhoto,
+      userAvatar: cleanCustomAvatar
+    });
     updateRow('users', user.id, {
       id: user.id,
       telegram_id: parsedTelegramId,
       first_name: updated.firstName,
       last_name: updated.lastName,
       username: updated.username,
-      photo_url: updated.photoUrl,
+      is_premium: isPremiumInt,
+      photo_url: resolvedTgPhoto,
+      user_avatar: cleanCustomAvatar,
       email: updated.email,
       password_hash: updated.passwordHash,
       role: updated.role
     }).catch(() => null);
 
-    let resolvedGalleryAvatar = updated.photoUrl || '';
-    try {
-      const uploadedAvatar = await ensureUserTelegramAvatarInGallery(
-        parsedTelegramId,
-        user.id,
-        updateFields.photoUrl || ''
-      );
-      if (uploadedAvatar) {
-        resolvedGalleryAvatar = uploadedAvatar;
-        updated.photoUrl = uploadedAvatar;
-      }
-    } catch {}
+    const displayAvatar = cleanCustomAvatar || resolvedTgPhoto || '';
 
-    // Trigger registration bonus check for Telegram login & ensure @iismm_chat membership
-    getPgDB().then(db => {
-      ensureUserJoinedIismmChat(user.id, { db }).catch(() => null);
-      const resCheck = checkAndApplyStartRegistrationBonus(db, user.id, 'telegram');
+    // Trigger registration bonus check, @iismm_chat membership, and non-blocking profile/avatar background sync
+    getPgDB().then(pgDb => {
+      ensureUserJoinedIismmChat(user.id, { db: pgDb }).catch(() => null);
+      const resCheck = checkAndApplyStartRegistrationBonus(pgDb, user.id, 'telegram');
       if (resCheck.applied) {
         savePgDB();
       }
+    }).catch(() => null);
+
+    void syncTelegramUserProfileInBackground(parsedTelegramId, user.id, {
+      initDataUser: verifiedTgUser || null
     }).catch(() => null);
 
     res.json({
@@ -1228,7 +1256,11 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
         firstName: updated.firstName,
         lastName: updated.lastName,
         username: updated.username,
-        photoUrl: resolvedGalleryAvatar,
+        isPremium: isPremiumInt === 1,
+        is_premium: isPremiumInt,
+        photoUrl: resolvedTgPhoto,
+        userAvatar: cleanCustomAvatar,
+        avatarUrl: displayAvatar,
         email: updated.email,
         role: updated.role,
         createdAt: updated.createdAt,
@@ -1239,13 +1271,18 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
     // New registration via Telegram Mini App (11-digit ID)
     const generatedId = parsedTelegramId === 169262990 ? '16926299042' : String(Math.floor(10000000000 + Math.random() * 89999999999));
     const { referrer, referredByNumeric } = resolveReferrerForCode(startParam, [generatedId, parsedTelegramId]);
+    const cleanInitPhoto = !isDefaultBrandAvatarUrl(tgCandidatePhoto) ? tgCandidatePhoto : '';
+    const isPremiumInt = verifiedTgUser?.is_premium ? 1 : 0;
     const newUser: any = {
       id: generatedId,
       telegramId: parsedTelegramId,
       firstName: updateFields.firstName || '',
       lastName: updateFields.lastName || '',
       username: updateFields.username || '',
-      photoUrl: updateFields.photoUrl || '',
+      isPremium: isPremiumInt === 1,
+      is_premium: isPremiumInt,
+      photoUrl: cleanInitPhoto,
+      userAvatar: '',
       email: updateFields.email || '',
       passwordHash: password && password.trim() !== '' ? hashPassword(password.trim()) : '',
       role: userRole,
@@ -1265,7 +1302,9 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
       first_name: newUser.firstName,
       last_name: newUser.lastName,
       username: newUser.username,
+      is_premium: isPremiumInt,
       photo_url: newUser.photoUrl,
+      user_avatar: '',
       email: newUser.email,
       password_hash: newUser.passwordHash,
       role: newUser.role,
@@ -1285,25 +1324,17 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
     }
 
     try {
-      const uploadedNewAvatar = await ensureUserTelegramAvatarInGallery(
-        parsedTelegramId,
-        newUser.id,
-        newUser.photoUrl || ''
-      );
-      if (uploadedNewAvatar) {
-        newUser.photoUrl = uploadedNewAvatar;
-        DB.updateUser(newUser.id, { photoUrl: uploadedNewAvatar, userAvatar: uploadedNewAvatar });
-        updateRow('users', newUser.id, { photo_url: uploadedNewAvatar, user_avatar: uploadedNewAvatar }).catch(() => null);
-      }
-    } catch {}
-
-    try {
       const db = await getPgDB();
       checkAndApplyStartRegistrationBonus(db, newUser.id, 'telegram');
       handleAutoJoinTeamInvite(db, newUser, startParam);
       await flushPendingPgWrites().catch(() => null);
       ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db }).catch(() => null);
     } catch (e) {}
+
+    void syncTelegramUserProfileInBackground(parsedTelegramId, newUser.id, {
+      initDataUser: verifiedTgUser || null,
+      forcePhotoCheck: true
+    }).catch(() => null);
 
     res.status(201).json({
       success: true,
@@ -1313,7 +1344,11 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
         firstName: newUser.firstName,
         lastName: newUser.lastName,
         username: newUser.username,
+        isPremium: isPremiumInt === 1,
+        is_premium: isPremiumInt,
         photoUrl: newUser.photoUrl,
+        userAvatar: '',
+        avatarUrl: newUser.photoUrl,
         email: newUser.email,
         role: newUser.role,
         tariff: newUser.tariff,
@@ -1410,16 +1445,30 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
   const existingUser = DB.getUserByTelegramId(telegramId) || DB.getUserById(String(telegramId));
   const nowStr = new Date().toISOString();
   const role = telegramId === 169262990 ? 'admin' : (existingUser?.role || 'editor');
+  const db = await getPgDB().catch(() => null);
 
   if (existingUser) {
+    const pgRow = db ? getUserByIdFromDb(db, existingUser.id) : null;
+    const rawUserAvatar = pgRow?.user_avatar || existingUser.userAvatar || (existingUser as any).user_avatar || '';
+    const rawPhotoUrl = pgRow?.photo_url || existingUser.photoUrl || '';
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const cleanCustomAvatar = hasManualCustom ? normalizeProTalkMediaUrl(rawUserAvatar) : '';
+    const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? normalizeProTalkMediaUrl(rawPhotoUrl) : '';
+    const cleanTwaPhoto = !isDefaultBrandAvatarUrl(photoUrl) ? photoUrl : '';
+    const resolvedTgPhoto = cleanExistingPhoto || cleanTwaPhoto || '';
+
+    const nextUsername = username ? (username.startsWith('@') ? username : `@${username}`) : (existingUser.telegramUsername || existingUser.username || '');
     const updatedUser = DB.updateUser(existingUser.id, {
       firstName: firstName || existingUser.firstName,
-      lastName: lastName || existingUser.lastName,
-      telegramUsername: username || existingUser.telegramUsername,
-      photoUrl: existingUser.userAvatar || (existingUser as any).user_avatar || photoUrl || existingUser.photoUrl,
+      lastName: lastName !== undefined ? lastName : existingUser.lastName,
+      username: nextUsername,
+      telegramUsername: nextUsername,
+      photoUrl: resolvedTgPhoto,
+      userAvatar: cleanCustomAvatar,
       profileLink,
       bio: bio || existingUser.bio,
       isPremium: !!isPremium,
+      is_premium: isPremium,
       languageCode: languageCode || existingUser.languageCode,
       phone: phone || existingUser.phone,
       email: email || existingUser.email,
@@ -1430,11 +1479,29 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       role
     });
 
+    if (db) {
+      try {
+        db.run(
+          'UPDATE users SET first_name = ?, last_name = ?, username = ?, is_premium = ?, photo_url = ?, user_avatar = ? WHERE id = ?',
+          [
+            updatedUser.firstName || '',
+            updatedUser.lastName || '',
+            updatedUser.telegramUsername || '',
+            isPremium,
+            resolvedTgPhoto,
+            cleanCustomAvatar,
+            existingUser.id
+          ]
+        );
+      } catch {}
+    }
+
     updateRow('users', existingUser.id, {
       first_name: updatedUser.firstName,
       last_name: updatedUser.lastName,
       username: updatedUser.telegramUsername,
-      photo_url: updatedUser.photoUrl,
+      photo_url: resolvedTgPhoto,
+      user_avatar: cleanCustomAvatar,
       profile_link: profileLink,
       bio: updatedUser.bio,
       is_premium: isPremium,
@@ -1449,32 +1516,49 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
     }).catch(() => null);
 
     // Trigger registration bonus check for TWA login & ensure @iismm_chat membership
-    getPgDB().then(db => {
+    if (db) {
       ensureUserJoinedIismmChat(existingUser.id, { db }).catch(() => null);
       const resCheck = checkAndApplyStartRegistrationBonus(db, existingUser.id, 'telegram');
       if (resCheck.applied) {
         savePgDB();
       }
+    }
+
+    // Async non-blocking Telegram photo diff & profile sync
+    void syncTelegramUserProfileInBackground(telegramId, existingUser.id, {
+      initDataUser: parsedUser
     }).catch(() => null);
 
     res.json({
       success: true,
       token: `twa_jwt_${telegramId}_${Date.now()}`,
-      user: updatedUser
+      user: {
+        ...updatedUser,
+        isPremium: !!isPremium,
+        is_premium: isPremium,
+        photoUrl: resolvedTgPhoto,
+        userAvatar: cleanCustomAvatar,
+        avatarUrl: cleanCustomAvatar || resolvedTgPhoto || ''
+      }
     });
   } else {
     const generatedId = (telegramId && telegramId === 169262990) ? '16926299042' : String(Math.floor(10000000000 + Math.random() * 89999999999));
+    const cleanTwaPhoto = !isDefaultBrandAvatarUrl(photoUrl) ? photoUrl : '';
+    const formattedHandle = username ? (username.startsWith('@') ? username : `@${username}`) : '';
     const newUser: any = {
       id: generatedId,
       telegramId,
-      name: `${firstName} ${lastName}`.trim() || username || `User_${telegramId}`,
+      name: `${firstName} ${lastName}`.trim() || formattedHandle || `User_${telegramId}`,
       firstName,
       lastName,
-      telegramUsername: username,
-      photoUrl,
+      username: formattedHandle,
+      telegramUsername: formattedHandle,
+      photoUrl: cleanTwaPhoto,
+      userAvatar: '',
       profileLink,
       bio: bio || '',
       isPremium: !!isPremium,
+      is_premium: isPremium,
       languageCode,
       phone: phone || null,
       email: email || '',
@@ -1508,6 +1592,7 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       last_name: newUser.lastName,
       username: newUser.telegramUsername,
       photo_url: newUser.photoUrl,
+      user_avatar: '',
       profile_link: newUser.profileLink,
       bio: newUser.bio,
       is_premium: isPremium,
@@ -1522,7 +1607,7 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       utm_source: newUser.utmSource,
       utm_medium: newUser.utmMedium,
       utm_campaign: newUser.utmCampaign,
-      referral_reward_balance: 0.0,
+      referral_reward_balance: 0,
       balance: twaInitAdminBonus,
       balance_start: 0,
       balance_admin: twaInitAdminBonus,
@@ -1539,18 +1624,89 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
     }
 
     try {
-      const db = await getPgDB();
-      checkAndApplyStartRegistrationBonus(db, newUser.id, 'telegram');
-      handleAutoJoinTeamInvite(db, newUser, startParam);
+      const pgDb = db || await getPgDB();
+      checkAndApplyStartRegistrationBonus(pgDb, newUser.id, 'telegram');
+      handleAutoJoinTeamInvite(pgDb, newUser, startParam);
       await flushPendingPgWrites().catch(() => null);
-      ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db }).catch(() => null);
+      ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db: pgDb }).catch(() => null);
     } catch (e) {}
+
+    void syncTelegramUserProfileInBackground(telegramId, newUser.id, {
+      initDataUser: parsedUser,
+      forcePhotoCheck: true
+    }).catch(() => null);
 
     res.status(201).json({
       success: true,
       token: `twa_jwt_${telegramId}_${Date.now()}`,
       user: newUser
     });
+  }
+});
+
+// Non-blocking background sync endpoint for real-time updates of Telegram photo (uniqueId diff), name, username, bio, and is_premium
+apiRouter.post('/auth/telegram-bg-sync', async (req: Request, res: Response) => {
+  try {
+    const rawInitData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    const botToken =
+      getBotTokenFromPg() ||
+      DB.getSettings().telegramBotToken ||
+      process.env.TELEGRAM_BOT_TOKEN ||
+      '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+
+    let verifiedInitUser: any = null;
+    if (rawInitData && rawInitData.includes('hash=')) {
+      try {
+        const urlParams = new URLSearchParams(rawInitData);
+        const hash = urlParams.get('hash');
+        if (hash) {
+          urlParams.delete('hash');
+          const sortedPairs: string[] = [];
+          urlParams.forEach((val, key) => {
+            sortedPairs.push(`${key}=${val}`);
+          });
+          sortedPairs.sort();
+          const dataCheckString = sortedPairs.join('\n');
+          const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+          const calculatedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+          if (calculatedHash === hash) {
+            const userJson = urlParams.get('user');
+            if (userJson) verifiedInitUser = JSON.parse(userJson);
+          }
+        }
+      } catch {}
+    }
+
+    const reqUserId = String(req.body?.userId || req.headers['x-user-id'] || '').trim();
+    const rawTgId = verifiedInitUser?.id
+      ? Number(verifiedInitUser.id)
+      : req.body?.telegramId
+      ? Number(req.body.telegramId)
+      : 0;
+
+    let resolvedTgId = !isNaN(rawTgId) && rawTgId > 0 ? rawTgId : 0;
+    let resolvedUserId = reqUserId;
+
+    if (!resolvedTgId && resolvedUserId) {
+      const db = await getPgDB();
+      const row = getUserByIdFromDb(db, resolvedUserId);
+      if (row?.telegram_id) {
+        resolvedTgId = Number(row.telegram_id);
+        resolvedUserId = String(row.id);
+      }
+    }
+
+    if (!resolvedTgId) {
+      res.json({ success: true, changed: false, changedFields: [] });
+      return;
+    }
+
+    const result = await syncTelegramUserProfileInBackground(resolvedTgId, resolvedUserId || undefined, {
+      initDataUser: verifiedInitUser
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, changed: false, error: err?.message || 'Ошибка фоновой синхронизации' });
   }
 });
 
@@ -1780,9 +1936,10 @@ apiRouter.post('/channel-avatar/upload-to-gallery', async (req: Request, res: Re
   }
 });
 
-// Sync Telegram user profile photos via Telegram Bot API (getUserProfilePhotos)
+// Sync Telegram user profile photos via Telegram Bot API (cascading across Активный users, preserving manual custom avatars)
 apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response) => {
   try {
+    const db = await getPgDB();
     const settings = DB.getSettings();
     const token = settings.telegramBotToken || getBotTokenFromPg() || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
 
@@ -1793,6 +1950,7 @@ apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response
 
     const allUsers = DB.getUsers();
     let syncedCount = 0;
+    let preservedCustomCount = 0;
     let noPhotoCount = 0;
     let notStartedCount = 0;
     let errorsCount = 0;
@@ -1801,8 +1959,9 @@ apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response
     const tgConfig = await getTelegramBotConfig().catch(() => null);
 
     for (const user of allUsers) {
-      if (!user.telegramId) continue;
-      
+      if (!user.telegramId || (user.status && user.status !== 'Активный')) continue;
+      const hasManualCustom = isUserCustomManualAvatar(db, user.userAvatar, user.photoUrl);
+
       try {
         const photoData: any = await fetchTelegramBotApi({
           primaryBase: tgConfig?.apiBaseUrl,
@@ -1819,15 +1978,15 @@ apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response
             '',
             true
           );
-          const realPhotoUrl = uploadedGalleryPhoto || user.photoUrl || '';
-          if (realPhotoUrl) {
-            DB.updateUser(user.id, { photoUrl: realPhotoUrl });
-            updateRow('users', user.id, { photo_url: realPhotoUrl }).catch(() => null);
+          if (hasManualCustom) {
+            preservedCustomCount++;
+            details.push({ telegramId: user.telegramId, username: user.username, status: 'preserved_custom', photoUrl: user.userAvatar });
+          } else if (uploadedGalleryPhoto && isRealNonDefaultGalleryUrl(uploadedGalleryPhoto)) {
+            syncedCount++;
+            details.push({ telegramId: user.telegramId, username: user.username, status: 'synced', photoUrl: uploadedGalleryPhoto });
           }
-
-          syncedCount++;
-          details.push({ telegramId: user.telegramId, username: user.username, status: 'synced', photoUrl: realPhotoUrl });
         } else if (photoData.ok && photoData.result && photoData.result.total_count === 0) {
+          await ensureUserTelegramAvatarInGallery(user.telegramId, user.id, '', true).catch(() => null);
           noPhotoCount++;
           details.push({ telegramId: user.telegramId, username: user.username, status: 'no_photo_or_private' });
         } else {
@@ -1844,10 +2003,11 @@ apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response
 
     res.json({
       success: true,
-      message: `Синхронизация завершена. Успешно обновлено: ${syncedCount}, Нет фото/приватный профиль: ${noPhotoCount}, Бот не активирован пользователем: ${notStartedCount}, Ошибок: ${errorsCount}`,
+      message: `Синхронизация завершена. Обновлено фото Telegram: ${syncedCount}, Сохранено своих аватарок: ${preservedCustomCount}, Нет фото/приватный профиль: ${noPhotoCount}, Бот не активирован: ${notStartedCount}, Ошибок: ${errorsCount}`,
       stats: {
         totalUsers: allUsers.length,
         syncedCount,
+        preservedCustomCount,
         noPhotoCount,
         notStartedCount,
         errorsCount
@@ -1864,6 +2024,7 @@ apiRouter.get('/referrals/stats', async (req: Request, res: Response) => {
   const telegramId = req.query.telegramId ? parseInt(String(req.query.telegramId), 10) : null;
   const userId = req.query.userId ? String(req.query.userId).trim() : null;
 
+  const db = await getPgDB();
   const users = DB.getUsers();
   let currentUser = null;
   if (telegramId && !isNaN(telegramId)) {
@@ -1881,35 +2042,84 @@ apiRouter.get('/referrals/stats', async (req: Request, res: Response) => {
     return;
   }
 
+  const resolvePartnerProfileMeta = async (u: any, fallbackId?: string) => {
+    const uid = String(u?.id || fallbackId || '');
+    const tgIdNum = u?.telegramId ? Number(u.telegramId) : !isNaN(Number(uid)) ? Number(uid) : undefined;
+    const pgRow =
+      (uid ? getUserByIdFromDb(db, uid) : null) ||
+      (tgIdNum ? getUserByTelegramIdFromDb(db, tgIdNum) : null);
+
+    const rawHandle = String(
+      pgRow?.telegram_username || u?.telegramUsername || pgRow?.username || u?.username || ''
+    )
+      .trim()
+      .replace(/^@+/, '');
+
+    const rawUserAvatar = pgRow?.user_avatar || u?.userAvatar || '';
+    const rawPhotoUrl = pgRow?.photo_url || u?.photoUrl || '';
+    const cleanRawUserAvatar = !isDefaultBrandAvatarUrl(rawUserAvatar) ? rawUserAvatar : '';
+    const cleanRawPhotoUrl = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? rawPhotoUrl : '';
+
+    let resolvedPhotoUrl =
+      expandShortGalleryUrlToFull(db, cleanRawUserAvatar) ||
+      expandShortGalleryUrlToFull(db, cleanRawPhotoUrl) ||
+      (isRealNonDefaultGalleryUrl(cleanRawUserAvatar) ? cleanRawUserAvatar : '') ||
+      (isRealNonDefaultGalleryUrl(cleanRawPhotoUrl) ? cleanRawPhotoUrl : '');
+
+    const effectiveTgId = Number(pgRow?.telegram_id || tgIdNum || 0);
+    if (!resolvedPhotoUrl && effectiveTgId > 0) {
+      void syncTelegramUserProfileInBackground(effectiveTgId, uid || String(effectiveTgId)).catch(() => null);
+    }
+
+    if (!resolvedPhotoUrl) {
+      const fallbackClean = normalizeProTalkMediaUrl(cleanRawUserAvatar || cleanRawPhotoUrl) || '';
+      resolvedPhotoUrl = !isDefaultBrandAvatarUrl(fallbackClean) ? fallbackClean : '';
+    }
+
+    const firstName =
+      pgRow?.first_name ||
+      u?.firstName ||
+      u?.name ||
+      (rawHandle ? rawHandle : `Пользователь ${uid}`);
+
+    return {
+      id: uid,
+      telegramId: effectiveTgId > 0 ? effectiveTgId : tgIdNum,
+      firstName,
+      username: rawHandle || undefined,
+      photoUrl: resolvedPhotoUrl || undefined
+    };
+  };
+
   const currentIdStr = String(currentUser.id);
   const currentTgStr = currentUser.telegramId ? String(currentUser.telegramId) : '';
 
-  let invitedUsers = users
-    .filter(u => {
-      const uIdStr = String(u.id);
-      const uTgStr = u.telegramId ? String(u.telegramId) : '';
-      if (uIdStr === currentIdStr || (currentTgStr && (uIdStr === currentTgStr || uTgStr === currentTgStr))) return false;
+  const matchingInvitees = users.filter(u => {
+    const uIdStr = String(u.id);
+    const uTgStr = u.telegramId ? String(u.telegramId) : '';
+    if (uIdStr === currentIdStr || (currentTgStr && (uIdStr === currentTgStr || uTgStr === currentTgStr))) return false;
 
-      if (!u.referredBy) return false;
-      const refStr = String(u.referredBy);
-      if (refStr === currentIdStr || (currentTgStr && refStr === currentTgStr)) return true;
-      if ((currentIdStr === '16926299042' || currentTgStr === '169262990') && (refStr === '16926299042' || refStr === '169262990')) return true;
-      if ((currentIdStr === '80926979801' || currentTgStr === '8092697980') && (refStr === '80926979801' || refStr === '8092697980')) return true;
-      return false;
+    if (!u.referredBy) return false;
+    const refStr = String(u.referredBy);
+    if (refStr === currentIdStr || (currentTgStr && refStr === currentTgStr)) return true;
+    if ((currentIdStr === '16926299042' || currentTgStr === '169262990') && (refStr === '16926299042' || refStr === '169262990')) return true;
+    if ((currentIdStr === '80926979801' || currentTgStr === '8092697980') && (refStr === '80926979801' || refStr === '8092697980')) return true;
+    return false;
+  });
+
+  const invitedUsers = await Promise.all(
+    matchingInvitees.map(async u => {
+      const meta = await resolvePartnerProfileMeta(u);
+      return {
+        ...meta,
+        createdAt: u.createdAt || new Date().toISOString()
+      };
     })
-    .map(u => ({
-      id: u.id,
-      telegramId: u.telegramId,
-      firstName: u.firstName || u.name || `Пользователь ${u.id}`,
-      username: u.telegramUsername || u.username,
-      photoUrl: u.photoUrl,
-      createdAt: u.createdAt || new Date().toISOString()
-    }));
+  );
 
   let dbBalanceRef = 0;
   let txRefSum = 0;
   try {
-    const db = await getPgDB();
     const rowStmt = db.prepare('SELECT balance_ref, referral_reward_balance FROM users WHERE id = ? LIMIT 1');
     rowStmt.bind([currentUser.id]);
     if (rowStmt.step()) {
@@ -1936,29 +2146,23 @@ apiRouter.get('/referrals/stats', async (req: Request, res: Response) => {
   );
 
   let referrerInfo = null;
-  let refCode = currentUser.referredBy;
+  const refCode = currentUser.referredBy;
 
   if (refCode) {
     const refCodeStr = String(refCode);
-    const ref = users.find(u => 
-      String(u.id) === refCodeStr || 
+    const ref = users.find(u =>
+      String(u.id) === refCodeStr ||
       String(u.telegramId) === refCodeStr ||
       (refCodeStr.startsWith('8092697980') && (String(u.id).startsWith('8092697980') || u.telegramId === 8092697980)) ||
       (refCodeStr.startsWith('169262990') && (String(u.id).startsWith('169262990') || u.telegramId === 169262990))
     );
     if (ref) {
-      referrerInfo = {
-        id: ref.id,
-        telegramId: ref.telegramId || (isNaN(Number(ref.id)) ? undefined : Number(ref.id)),
-        firstName: ref.firstName || ref.name || `Пользователь ${ref.id}`,
-        username: ref.telegramUsername || ref.username
-      };
+      referrerInfo = await resolvePartnerProfileMeta(ref, ref.id);
     } else {
+      const fallbackMeta = await resolvePartnerProfileMeta(null, refCodeStr);
       referrerInfo = {
-        id: refCodeStr,
-        telegramId: isNaN(Number(refCodeStr)) ? undefined : Number(refCodeStr),
-        firstName: `Пользователь ${refCodeStr}`,
-        username: undefined
+        ...fallbackMeta,
+        firstName: fallbackMeta.firstName || `Пользователь ${refCodeStr}`
       };
     }
   }
@@ -2554,11 +2758,28 @@ apiRouter.post('/teams/report', async (req: Request, res: Response) => {
 });
 
 apiRouter.post('/auth/register', async (req: Request, res: Response) => {
-  const { email, password, firstName, username, ref, referredBy, startParam } = req.body;
+  const {
+    email,
+    password,
+    firstName,
+    username,
+    ref,
+    referredBy,
+    startParam,
+    emailMarketingConsent,
+    legalAgreementAccepted
+  } = req.body;
   const referralCode = ref || referredBy || startParam;
 
   if (!email || !password) {
     res.status(400).json({ error: 'Пожалуйста, заполните E-mail и пароль' });
+    return;
+  }
+
+  if (legalAgreementAccepted !== true && legalAgreementAccepted !== 'true') {
+    res.status(400).json({
+      error: 'Необходимо подтвердить согласие с пользовательским соглашением, политикой конфиденциальности и обработкой персональных данных'
+    });
     return;
   }
 
@@ -2582,6 +2803,9 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
   const newId = String(Math.floor(10000000000 + Math.random() * 90000000000));
   const cleanUsername = username ? (String(username).startsWith('@') ? String(username) : `@${username}`) : `@${cleanEmail.split('@')[0]}`;
   const { referrer, referredByNumeric } = resolveReferrerForCode(referralCode, [newId]);
+  const emailConsentInt =
+    emailMarketingConsent === true || emailMarketingConsent === 1 || emailMarketingConsent === 'true' ? 1 : 0;
+  const emailUnsubscribeToken = crypto.randomBytes(18).toString('hex');
 
   const newUser: any = {
     id: newId,
@@ -2595,7 +2819,10 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     createdAt: new Date().toISOString(),
     balance: 300,
     referredBy: referredByNumeric,
-    referralRewardBalance: 0
+    referralRewardBalance: 0,
+    emailMarketingConsent: emailConsentInt === 1,
+    email_marketing_consent: emailConsentInt,
+    emailUnsubscribeToken
   };
 
   DB.addUser(newUser, { skipPgInsert: true });
@@ -2614,6 +2841,8 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     balance_free: 0,
     referred_by: newUser.referredBy,
     referral_reward_balance: 0,
+    email_marketing_consent: emailConsentInt,
+    email_unsubscribe_token: emailUnsubscribeToken,
     created_at: newUser.createdAt
   }).catch(() => null);
 
@@ -2659,7 +2888,9 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
       tariff: newUser.tariff,
       referredBy: newUser.referredBy,
       createdAt: newUser.createdAt,
-      balance: newUser.balance
+      balance: newUser.balance,
+      emailMarketingConsent: emailConsentInt === 1,
+      email_marketing_consent: emailConsentInt
     }
   });
 });
@@ -2823,34 +3054,6 @@ apiRouter.get('/users', (req: Request, res: Response) => {
   res.json(DB.getUsers());
 });
 
-apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response) => {
-  try {
-    const users = DB.getUsers();
-    let updatedCount = 0;
-    const results: any[] = [];
-
-    for (const u of users) {
-      if (u.telegramId) {
-        const photo = await fetchTelegramAvatarPhoto(u.telegramId);
-        if (photo) {
-          DB.updateUser(u.id, { photoUrl: photo });
-          updatedCount++;
-          results.push({ id: u.id, telegramId: u.telegramId, photoUrl: photo });
-        }
-      }
-    }
-
-    res.json({
-      success: true,
-      updatedCount,
-      results,
-      message: `Успешно спарсено и обновлено ${updatedCount} аватарок пользователей из Telegram`
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Ошибка спарсинга аватарок Telegram' });
-  }
-});
-
 apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
   const targetId = (req.params.id || '').trim();
   if (targetId === 'me' || targetId === 'search') {
@@ -2874,44 +3077,51 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
     );
 
     // 2. Search in PostgreSQL users table
-    if (!foundUser) {
-      try {
-        const db = await getPgDB();
-        const safeTargetId = targetId.replace(/'/g, "''");
-        const safeTgId = !isNaN(numId) ? numId : -1;
-        const cleanHandle = targetId.toLowerCase().replace(/^@/, '').replace(/'/g, "''");
+    let pgUserRow: any = null;
+    try {
+      const db = await getPgDB();
+      const safeTgId = !isNaN(numId) ? numId : -1;
+      const cleanHandle = targetId.toLowerCase().replace(/^@/, '');
 
-        const resQuery = db.exec(`
-          SELECT id, email, role, telegram_id, first_name, last_name, username, photo_url, profile_link, bio, balance, created_at 
-          FROM users 
-          WHERE id = '${safeTargetId}' 
-             OR telegram_id = ${safeTgId} 
-             OR LOWER(REPLACE(username, '@', '')) = '${cleanHandle}'
-          LIMIT 1
-        `);
+      const resQuery = db.exec(
+        `SELECT id, email, role, telegram_id, first_name, last_name, username, photo_url, user_avatar, profile_link, bio, balance, tariff, is_premium, status, created_at
+         FROM users
+         WHERE id = ?
+            OR telegram_id = ?
+            OR LOWER(REPLACE(username, '@', '')) = ?
+         LIMIT 1`,
+        [targetId, safeTgId, cleanHandle]
+      );
 
-        if (resQuery && resQuery[0] && resQuery[0].values && resQuery[0].values[0]) {
-          const cols = resQuery[0].columns;
-          const row = resQuery[0].values[0];
-          const rowObj: any = {};
-          cols.forEach((col, idx) => { rowObj[col] = row[idx]; });
+      if (resQuery && resQuery[0] && resQuery[0].values && resQuery[0].values[0]) {
+        const cols = resQuery[0].columns;
+        const row = resQuery[0].values[0];
+        pgUserRow = {};
+        cols.forEach((col, idx) => { pgUserRow[col] = row[idx]; });
+        if (!foundUser) {
+          const cleanUA = !isDefaultBrandAvatarUrl(pgUserRow.user_avatar) ? normalizeProTalkMediaUrl(pgUserRow.user_avatar) : '';
+          const cleanPhoto = !isDefaultBrandAvatarUrl(pgUserRow.photo_url) ? normalizeProTalkMediaUrl(pgUserRow.photo_url) : '';
           foundUser = {
-            id: String(rowObj.id),
-            telegramId: rowObj.telegram_id,
-            firstName: rowObj.first_name,
-            lastName: rowObj.last_name,
-            username: rowObj.username,
-            photoUrl: rowObj.photo_url,
-            avatarUrl: rowObj.photo_url,
-            bio: rowObj.bio,
-            role: rowObj.role,
-            balance: rowObj.balance,
-            createdAt: rowObj.created_at
+            id: String(pgUserRow.id),
+            telegramId: pgUserRow.telegram_id,
+            firstName: pgUserRow.first_name,
+            lastName: pgUserRow.last_name,
+            username: pgUserRow.username,
+            userAvatar: cleanUA,
+            photoUrl: cleanPhoto,
+            avatarUrl: cleanUA || cleanPhoto,
+            bio: pgUserRow.bio,
+            role: pgUserRow.role,
+            tariff: pgUserRow.tariff || 'Старт',
+            isPremium: Boolean(Number(pgUserRow.is_premium || 0)),
+            is_premium: Number(pgUserRow.is_premium || 0) ? 1 : 0,
+            balance: pgUserRow.balance,
+            createdAt: pgUserRow.created_at
           };
         }
-      } catch (e) {
-        console.error('[API] /users/:id PostgreSQL query error:', e);
       }
+    } catch (e) {
+      console.error('[API] /users/:id PostgreSQL query error:', e);
     }
 
     // 3. Search in team members if any
@@ -2927,16 +3137,17 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
           );
           if (mem) {
             const memPhoto = normalizeProTalkMediaUrl((mem as any).avatar || (mem as any).photoUrl);
+            const cleanMemPhoto = !isDefaultBrandAvatarUrl(memPhoto) ? memPhoto : '';
             foundUser = {
               id: String(mem.userId || targetId),
               telegramId: mem.telegramId,
               firstName: mem.name,
               lastName: '',
               username: mem.handle,
-              photoUrl: memPhoto || undefined,
-              avatarUrl: memPhoto || undefined,
+              photoUrl: cleanMemPhoto || undefined,
+              avatarUrl: cleanMemPhoto || undefined,
               role: mem.role || 'Участник',
-              balance: 1000
+              balance: 300
             };
             break;
           }
@@ -2944,22 +3155,20 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
       } catch (e) {}
     }
 
-    // 4. Fallback for numeric Telegram ID
+    // 4. Fallback for numeric Telegram ID without blocking or injecting heartAvatar
     if (!foundUser) {
       if (!isNaN(numId) && numId > 0) {
-        const syncedGalleryAvatar = await ensureUserTelegramAvatarInGallery(numId, undefined, String(numId));
-        const fallbackAvatar =
-          syncedGalleryAvatar ||
-          (String(numId).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.heartAvatar);
+        const ownerOnlyAvatar = String(numId).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : '';
         foundUser = {
           id: String(numId),
           telegramId: numId,
           firstName: `Пользователь`,
           lastName: `${numId}`,
           username: `id${numId}`,
-          photoUrl: fallbackAvatar,
-          avatarUrl: fallbackAvatar,
+          photoUrl: ownerOnlyAvatar,
+          avatarUrl: ownerOnlyAvatar,
           role: 'user',
+          tariff: 'Старт',
           balance: 300
         };
       } else {
@@ -3002,17 +3211,32 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
       displayName = cleanFirst || cleanLast || (foundUser.username ? `@${foundUser.username.replace(/^@/, '')}` : `Пользователь ${targetId}`);
     }
 
-    const rawAvatarCandidate = normalizeProTalkMediaUrl(foundUser.photoUrl || foundUser.avatarUrl);
-    const isLegacyAvatar =
-      !rawAvatarCandidate ||
-      rawAvatarCandidate.includes('/api/avatar/') ||
-      rawAvatarCandidate.includes('dicebear.com') ||
-      rawAvatarCandidate.includes('unsplash.com');
-    const resolvedFallbackAvatar =
+    let resolvedTariffName = foundUser.tariff || pgUserRow?.tariff || 'Старт';
+    let resolvedRainbowHeart = (foundUser.role || pgUserRow?.role) === 'admin';
+    try {
+      const db = await getPgDB();
+      if (db && foundUser.id) {
+        const tInfo = resolveUserTariffInDb(db, String(foundUser.id));
+        resolvedTariffName = tInfo.tariffName || resolvedTariffName;
+        resolvedRainbowHeart = tInfo.level >= ServerTariffLevel.Razgon;
+      }
+    } catch {}
+
+    const rawUA = normalizeProTalkMediaUrl(pgUserRow?.user_avatar || foundUser.userAvatar || (foundUser as any).user_avatar || '');
+    const rawPhoto = normalizeProTalkMediaUrl(pgUserRow?.photo_url || foundUser.photoUrl || foundUser.avatarUrl || '');
+    const cleanUA = !isDefaultBrandAvatarUrl(rawUA) ? rawUA : '';
+    const cleanPhoto = !isDefaultBrandAvatarUrl(rawPhoto) ? rawPhoto : '';
+    const ownerFallback =
       String(foundUser.id).startsWith('169262990') || String(foundUser.telegramId || '') === '169262990'
         ? BRAND_ASSETS.ownerAvatar
-        : BRAND_ASSETS.heartAvatar;
-    const effectiveAvatar = !isLegacyAvatar ? rawAvatarCandidate : resolvedFallbackAvatar;
+        : '';
+    const effectiveAvatar = cleanUA || cleanPhoto || ownerFallback;
+    const isPremiumVal = Boolean(Number(pgUserRow?.is_premium ?? (foundUser as any).is_premium ?? (foundUser.isPremium ? 1 : 0)));
+
+    // If Telegram user has no gallery photo yet, schedule silent background fetch (never blocks profile response)
+    if (!effectiveAvatar && Number(foundUser.telegramId) > 0) {
+      void syncTelegramUserProfileInBackground(Number(foundUser.telegramId), String(foundUser.id)).catch(() => null);
+    }
 
     const cleanUser = {
       id: String(foundUser.id),
@@ -3022,13 +3246,17 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
       lastName: cleanLast,
       username: foundUser.username ? foundUser.username.replace(/^@/, '') : undefined,
       telegramUsername: foundUser.username ? (foundUser.username.startsWith('@') ? foundUser.username : `@${foundUser.username}`) : undefined,
-      photoUrl: effectiveAvatar,
+      userAvatar: cleanUA,
+      photoUrl: cleanPhoto || ownerFallback,
       avatarUrl: effectiveAvatar,
       bio: foundUser.bio,
-      role: foundUser.role || 'user',
-      tariff: foundUser.tariff || 'Старт',
-      balance: foundUser.balance || 300,
-      iirky: foundUser.balance || foundUser.iirky || 300,
+      role: foundUser.role || pgUserRow?.role || 'user',
+      tariff: resolvedTariffName,
+      hasRainbowHeart: resolvedRainbowHeart,
+      isPremium: isPremiumVal,
+      is_premium: isPremiumVal ? 1 : 0,
+      balance: foundUser.balance ?? 300,
+      iirky: foundUser.balance ?? foundUser.iirky ?? 300,
       createdAt: foundUser.createdAt || foundUser.created_at || new Date().toISOString()
     };
 
@@ -3091,7 +3319,7 @@ apiRouter.post('/users', (req: Request, res: Response) => {
   });
 });
 
-apiRouter.put('/users/:id', (req: Request, res: Response) => {
+apiRouter.put('/users/:id', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { email, password, role, telegramId, firstName, lastName, username, photoUrl, balance } = req.body;
 
@@ -3133,15 +3361,37 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
     if (firstName !== undefined) updateData.firstName = firstName;
     if (lastName !== undefined) updateData.lastName = lastName;
     if (username !== undefined) updateData.username = username;
-    if (photoUrl !== undefined) updateData.photoUrl = normalizeProTalkMediaUrl(photoUrl);
-    if (req.body.userAvatar !== undefined) updateData.userAvatar = normalizeProTalkMediaUrl(req.body.userAvatar);
-    if (req.body.user_avatar !== undefined) updateData.userAvatar = normalizeProTalkMediaUrl(req.body.user_avatar);
+    if (photoUrl !== undefined) {
+      const normalizedPhoto = normalizeProTalkMediaUrl(photoUrl);
+      updateData.photoUrl = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
+    }
+    if (req.body.userAvatar !== undefined) {
+      const normalizedUA = normalizeProTalkMediaUrl(req.body.userAvatar);
+      updateData.userAvatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
+    }
+    if (req.body.user_avatar !== undefined) {
+      const normalizedUA = normalizeProTalkMediaUrl(req.body.user_avatar);
+      updateData.userAvatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
+    }
     if (req.body.avatarUrl !== undefined) {
       const normalizedBodyAvatar = normalizeProTalkMediaUrl(req.body.avatarUrl);
-      updateData.userAvatar = normalizedBodyAvatar;
-      updateData.photoUrl = normalizedBodyAvatar;
+      const cleanBodyAvatar = isDefaultBrandAvatarUrl(normalizedBodyAvatar) ? '' : normalizedBodyAvatar;
+      updateData.userAvatar = cleanBodyAvatar;
+      if (cleanBodyAvatar) {
+        updateData.photoUrl = cleanBodyAvatar;
+      }
     }
     if (req.body.timezone !== undefined) updateData.timezone = req.body.timezone;
+    const rawConsent =
+      req.body.emailMarketingConsent !== undefined
+        ? req.body.emailMarketingConsent
+        : req.body.email_marketing_consent;
+    if (rawConsent !== undefined) {
+      const consentInt =
+        rawConsent === true || rawConsent === 1 || rawConsent === '1' || rawConsent === 'true' ? 1 : 0;
+      updateData.emailMarketingConsent = consentInt === 1;
+      updateData.email_marketing_consent = consentInt;
+    }
     if (balance !== undefined) {
       const numBal = typeof balance === 'number' ? balance : parseInt(balance, 10);
       if (!isNaN(numBal)) {
@@ -3151,23 +3401,29 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
 
     let updatedUser = DB.updateUser(id, updateData);
 
-    getPgDB()
-      .then((db) => {
-        if (!db) return;
-        const resolvedPhoto = updateData.photoUrl !== undefined
+    try {
+      const db = await getPgDB();
+      if (db) {
+        const rawResolvedPhoto = updateData.photoUrl !== undefined
           ? expandShortGalleryUrlToFull(db, updateData.photoUrl) || updateData.photoUrl
           : undefined;
-        const resolvedAvatar = updateData.userAvatar !== undefined
+        const resolvedPhoto = rawResolvedPhoto !== undefined
+          ? (isDefaultBrandAvatarUrl(rawResolvedPhoto) ? '' : rawResolvedPhoto)
+          : undefined;
+        const rawResolvedAvatar = updateData.userAvatar !== undefined
           ? expandShortGalleryUrlToFull(db, updateData.userAvatar) || updateData.userAvatar
+          : undefined;
+        const resolvedAvatar = rawResolvedAvatar !== undefined
+          ? (isDefaultBrandAvatarUrl(rawResolvedAvatar) ? '' : rawResolvedAvatar)
           : undefined;
 
         if (resolvedPhoto !== undefined) {
           db.run('UPDATE users SET photo_url = ? WHERE id = ?', [resolvedPhoto || '', id]);
-          DB.updateUser(id, { photoUrl: resolvedPhoto });
+          updatedUser = DB.updateUser(id, { photoUrl: resolvedPhoto });
         }
         if (resolvedAvatar !== undefined) {
           db.run('UPDATE users SET user_avatar = ? WHERE id = ?', [resolvedAvatar || '', id]);
-          DB.updateUser(id, { userAvatar: resolvedAvatar });
+          updatedUser = DB.updateUser(id, { userAvatar: resolvedAvatar });
         }
         if (updateData.firstName !== undefined) {
           db.run('UPDATE users SET first_name = ? WHERE id = ?', [updateData.firstName || '', id]);
@@ -3180,6 +3436,12 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
         }
         if (updateData.email !== undefined) {
           db.run('UPDATE users SET email = ? WHERE id = ?', [updateData.email || '', id]);
+        }
+        if (updateData.timezone !== undefined) {
+          db.run('UPDATE users SET timezone = ? WHERE id = ?', [updateData.timezone || 'Europe/Moscow', id]);
+        }
+        if (updateData.email_marketing_consent !== undefined) {
+          db.run('UPDATE users SET email_marketing_consent = ? WHERE id = ?', [updateData.email_marketing_consent, id]);
         }
         if (updateData.passwordHash) {
           db.run('UPDATE users SET password_hash = ? WHERE id = ?', [updateData.passwordHash, id]);
@@ -3197,13 +3459,13 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
             const balRes = db.exec('SELECT balance FROM users WHERE id = ? LIMIT 1', [id]);
             const nextBal = balRes[0]?.values?.[0]?.[0];
             if (nextBal !== undefined && nextBal !== null) {
-              DB.updateUser(id, { balance: Number(nextBal) });
+              updatedUser = DB.updateUser(id, { balance: Number(nextBal) });
             }
           }
         }
         savePgDB();
-      })
-      .catch(() => null);
+      }
+    } catch {}
 
     res.json({
       success: true,
@@ -3328,7 +3590,7 @@ apiRouter.post('/history/posts', (req: Request, res: Response) => {
     if (!title) {
       title = 'Пост без названия';
     }
-    const uniqueTitle = DB.ensureUniquePostTitle(title, req.body.id);
+    const uniqueTitle = title;
 
     let channel = String(req.body.channel || '').trim();
     if (!channel) {
@@ -3408,7 +3670,7 @@ apiRouter.post('/history/import', (req: Request, res: Response) => {
         rawTitle = `Импортированный пост ${i + 1}`;
         autoCorrectedCount++;
       }
-      const uniqueTitle = DB.ensureUniquePostTitle(rawTitle);
+      const uniqueTitle = rawTitle;
 
       let channel = String(row.channel || row.Канал || '').trim();
       if (!channel) {
@@ -3537,6 +3799,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     channels,
     userId,
     linkPreviewEnabled,
+    includeTitleInPost,
     protectContent
   } = req.body;
   
@@ -3551,7 +3814,8 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     channel: '@SAV_AI',
     title: effectiveTitle,
     signature: signature || '',
-    linkPreviewEnabled: linkPreviewEnabled !== false
+    linkPreviewEnabled: linkPreviewEnabled !== false,
+    includeTitleInPost: includeTitleInPost === true
   };
 
   const requestedFormat = messageFormat || dayRequest.messageFormat;
@@ -3562,6 +3826,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
   const resolvedAudioPerformer = audioPerformer !== undefined ? audioPerformer : dayRequest.audioPerformer;
   const resolvedProtectContent = protectContent !== undefined ? Boolean(protectContent) : Boolean(dayRequest.protectContent);
   const resolvedLinkPreview = linkPreviewEnabled !== undefined ? Boolean(linkPreviewEnabled) : (dayRequest.linkPreviewEnabled !== false);
+  const resolvedIncludeTitle = includeTitleInPost !== undefined ? includeTitleInPost === true : dayRequest.includeTitleInPost === true;
 
   let user: any = null;
   if (userId) {
@@ -3576,6 +3841,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
       uppercaseHeader,
       signature,
       linkPreviewEnabled: resolvedLinkPreview,
+      includeTitleInPost: resolvedIncludeTitle,
       protectContent: resolvedProtectContent,
       attachmentType: resolvedAttachmentType,
       audioFormat: resolvedAudioFormat,
@@ -3592,12 +3858,123 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     const updatedBalance = user ? user.balance : undefined;
 
     const effectiveUserId = userId || user?.id || (req.headers['x-user-id'] as string) || '';
-
     const nowIso = new Date().toISOString();
-    // Save publication in history (never loop back into cron)
+
+    let effectivePersistedId =
+      dayRequestId && dayRequestId !== 'req_default' && dayRequestId !== 'req_1'
+        ? dayRequestId
+        : '';
+
+    const incomingStyleMeta = extractStyleMetaFromPayload({ ...dayRequest, ...req.body });
+
+    let blogPost: any = null;
+    if (result.ok) {
+      const shouldSyncBlog =
+        req.body.publishToSocialFeed !== undefined
+          ? Boolean(req.body.publishToSocialFeed)
+          : dayRequest.publishToSocialFeed !== false;
+
+      const existingPostRecord = effectivePersistedId
+        ? DB.getDayRequestById(effectivePersistedId, effectiveUserId)
+        : undefined;
+
+      if (existingPostRecord) {
+        const currentSched = parseTriggerScheduleSafe(existingPostRecord.triggerSchedule);
+        const isRecurring =
+          currentSched.enabled === true && !isOneOffScheduleFrequency(currentSched.frequency);
+        try {
+          await DB.updateDayRequestAsync(existingPostRecord.id, {
+            title: effectiveTitle,
+            postText: content,
+            category: req.body.category || existingPostRecord.category,
+            requestTemplate: req.body.requestTemplate !== undefined ? req.body.requestTemplate : existingPostRecord.requestTemplate,
+            imagePrompt: req.body.imagePrompt !== undefined ? req.body.imagePrompt : existingPostRecord.imagePrompt,
+            channel: result.channel || existingPostRecord.channel,
+            channels: Array.isArray(channels) && channels.length > 0 ? channels : existingPostRecord.channels,
+            status: isRecurring ? 'запланирован' : 'опубликован',
+            publishedAt: nowIso,
+            includeTitleInPost: resolvedIncludeTitle,
+            linkPreviewEnabled: resolvedLinkPreview,
+            publishToSocialFeed: shouldSyncBlog,
+            attachmentType: resolvedAttachmentType,
+            attachmentUrl: attachmentUrl || existingPostRecord.attachmentUrl,
+            attachmentUrls: attachmentUrls || existingPostRecord.attachmentUrls,
+            inlineButtons: inlineButtons || existingPostRecord.inlineButtons,
+            messageFormat: effectiveFormat,
+            ...(incomingStyleMeta ? { styleMeta: incomingStyleMeta } : {})
+          });
+          effectivePersistedId = existingPostRecord.id;
+          if (!isRecurring) {
+            const dbPg = await getPgDB();
+            dbPg.run("UPDATE cron SET status = 'paused' WHERE id = ?", [`cron_post_${existingPostRecord.id}`]);
+            savePgDB();
+          }
+        } catch (syncErr) {
+          console.warn('[POST /publications/publish] Failed updating dayRequest status:', syncErr);
+        }
+      } else {
+        try {
+          const createdPost = await DB.addDayRequestAsync({
+            userId: effectiveUserId,
+            title: effectiveTitle,
+            category: req.body.category || dayRequest.category || 'Блог',
+            requestTemplate: req.body.requestTemplate || dayRequest.requestTemplate || '',
+            imagePrompt: req.body.imagePrompt || dayRequest.imagePrompt || '',
+            postText: content,
+            channel: result.channel || dayRequest.channel || '',
+            channels: Array.isArray(channels) && channels.length > 0 ? channels : dayRequest.channels || [],
+            messageFormat: effectiveFormat,
+            includeTitleInPost: resolvedIncludeTitle,
+            linkPreviewEnabled: resolvedLinkPreview,
+            publishToSocialFeed: shouldSyncBlog,
+            attachmentType: resolvedAttachmentType,
+            attachmentUrl: attachmentUrl || dayRequest.attachmentUrl || '',
+            attachmentUrls: attachmentUrls || dayRequest.attachmentUrls || [],
+            inlineButtons: inlineButtons || dayRequest.inlineButtons || [],
+            status: 'опубликован',
+            publishedAt: nowIso,
+            triggerSchedule: { enabled: false, publishToSocialFeed: shouldSyncBlog },
+            ...(incomingStyleMeta ? { styleMeta: incomingStyleMeta } : {})
+          });
+          effectivePersistedId = createdPost.id;
+        } catch (createErr) {
+          console.warn('[POST /publications/publish] Failed persisting published post record:', createErr);
+        }
+      }
+
+      if (shouldSyncBlog) {
+        blogPost = syncToSocialNetworkFeed({
+          sourcePostId: effectivePersistedId || undefined,
+          userId: effectiveUserId,
+          userName: user?.name,
+          userAvatar: user?.avatarUrl,
+          title: effectiveTitle,
+          content,
+          attachmentType: attachmentType || dayRequest.attachmentType,
+          attachmentUrl: attachmentUrl || dayRequest.attachmentUrl,
+          attachmentUrls: attachmentUrls || dayRequest.attachmentUrls,
+          category: req.body.category || dayRequest.category,
+          channel: result.channel || dayRequest.channel || '@SAV_AI',
+          inlineButtons: inlineButtons || dayRequest.inlineButtons,
+          messageFormat: effectiveFormat,
+          prompt: req.body.requestTemplate || dayRequest.requestTemplate || '',
+          includeTitleInPost: resolvedIncludeTitle,
+          linkPreviewEnabled: resolvedLinkPreview,
+          ...(incomingStyleMeta ? { styleMeta: incomingStyleMeta } : {})
+        });
+      } else if (effectivePersistedId) {
+        const stripped = effectivePersistedId.replace(/^(req_|blog_)/, '');
+        if (!effectivePersistedId.startsWith('blog_')) {
+          deleteBlogPostFromPg(`blog_${stripped}`);
+        }
+      }
+    }
+
+    // Save execution record in publication history without clobbering req_/blog_ post row
     const publication = DB.addPublication({
+      id: `pub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       userId: effectiveUserId,
-      promptId: dayRequestId,
+      promptId: effectivePersistedId || dayRequestId,
       promptTitle: effectiveTitle,
       text: content,
       channel: result.channel || dayRequest.channel || '@SAV_AI',
@@ -3612,10 +3989,12 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
       audioPerformer: resolvedAudioPerformer,
       protectContent: resolvedProtectContent,
       linkPreviewEnabled: resolvedLinkPreview,
+      includeTitleInPost: resolvedIncludeTitle,
       attachmentUrl: attachmentUrl || dayRequest.attachmentUrl,
       attachmentUrls: attachmentUrls || dayRequest.attachmentUrls,
       inlineButtons: inlineButtons || dayRequest.inlineButtons,
       messageFormat: effectiveFormat,
+      ...(incomingStyleMeta ? { styleMeta: incomingStyleMeta } : {}),
       signature: signature !== undefined ? signature : dayRequest.signature,
       uppercaseHeader: uppercaseHeader !== false,
       triggerSchedule: { enabled: false }
@@ -3628,53 +4007,10 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     });
 
     if (result.ok) {
-      // Update source draft post status & publishedAt cleanly
-      if (dayRequestId && dayRequestId !== 'req_default' && dayRequests.some(r => r.id === dayRequestId)) {
-        const currentSched = parseTriggerScheduleSafe(dayRequest.triggerSchedule);
-        const isRecurring =
-          currentSched.enabled === true && !isOneOffScheduleFrequency(currentSched.frequency);
-        try {
-          await DB.updateDayRequestAsync(dayRequestId, {
-            status: isRecurring ? 'запланирован' : 'опубликован',
-            publishedAt: nowIso
-          });
-          if (!isRecurring) {
-            const dbPg = await getPgDB();
-            dbPg.run("UPDATE cron SET status = 'paused' WHERE id = ?", [`cron_post_${dayRequestId}`]);
-            savePgDB();
-          }
-        } catch (syncErr) {
-          console.warn('[POST /publications/publish] Failed updating dayRequest status:', syncErr);
-        }
-      }
-
-      let blogPost: any = null;
-      const shouldSyncBlog =
-        req.body.publishToSocialFeed !== undefined
-          ? Boolean(req.body.publishToSocialFeed)
-          : dayRequest.publishToSocialFeed !== false;
-      if (shouldSyncBlog) {
-        blogPost = syncToSocialNetworkFeed({
-          sourcePostId: dayRequestId && dayRequestId !== 'req_default' ? dayRequestId : undefined,
-          userId: effectiveUserId,
-          userName: user?.name,
-          userAvatar: user?.avatarUrl,
-          title: effectiveTitle,
-          content,
-          attachmentType: attachmentType || dayRequest.attachmentType,
-          attachmentUrl: attachmentUrl || dayRequest.attachmentUrl,
-          attachmentUrls: attachmentUrls || dayRequest.attachmentUrls,
-          category: dayRequest.category,
-          channel: result.channel || dayRequest.channel || '@SAV_AI',
-          inlineButtons: inlineButtons || dayRequest.inlineButtons,
-          messageFormat: effectiveFormat,
-          prompt: dayRequest.requestTemplate || ''
-        });
-      }
-
       res.json({
         success: true,
         publication,
+        persistedPostId: effectivePersistedId || undefined,
         simulated: result.simulated,
         fallbackNotice: result.fallbackNotice,
         updatedBalance,
@@ -3775,6 +4111,7 @@ apiRouter.post('/day-requests', async (req: Request, res: Response) => {
       messageFormat: body.messageFormat || 'v2',
       uppercaseHeader: body.uppercaseHeader !== false,
       linkPreviewEnabled: body.linkPreviewEnabled !== false,
+      includeTitleInPost: body.includeTitleInPost === true,
       publishToSocialFeed: body.publishToSocialFeed !== false,
       attachmentType: body.attachmentType || 'none',
       audioFormat: body.audioFormat || (body.attachmentType === 'voice' ? 'voice' : 'audio'),
@@ -3785,7 +4122,8 @@ apiRouter.post('/day-requests', async (req: Request, res: Response) => {
       attachmentUrls: body.attachmentUrls || [],
       inlineButtons: body.inlineButtons || [],
       uniquenessMemoryCount: body.uniquenessMemoryCount || 0,
-      triggerSchedule: body.triggerSchedule || { enabled: false }
+      triggerSchedule: body.triggerSchedule || { enabled: false },
+      ...(extractStyleMetaFromPayload(body) ? { styleMeta: extractStyleMetaFromPayload(body) } : {})
     },
     { skipPgInsert: true }
   );
@@ -3812,6 +4150,29 @@ apiRouter.put('/day-requests/:id', async (req: Request, res: Response) => {
   }
   try {
     const existing = DB.getDayRequestById(id);
+    const rawCallerUid =
+      (req.headers['x-user-id'] as string) ||
+      (req.body && req.body.userId) ||
+      '';
+    const cleanCallerUid = normalizeUserId(rawCallerUid);
+    const existingOwnerUid = existing?.userId ? normalizeUserId(existing.userId) : '';
+    if (cleanCallerUid && existingOwnerUid && cleanCallerUid !== existingOwnerUid) {
+      let isAdmin = cleanCallerUid === '16926299042' || cleanCallerUid === '169262990';
+      if (!isAdmin) {
+        try {
+          const db = await getPgDB();
+          const u = getUserByIdFromDb(db, cleanCallerUid) as any;
+          if (u && (u.role === 'admin' || u.role === 'superadmin' || u.email === 'airoborent@gmail.com')) {
+            isAdmin = true;
+          }
+        } catch {}
+      }
+      if (!isAdmin) {
+        res.status(403).json({ error: 'Редактировать публикацию может только её автор' });
+        return;
+      }
+    }
+
     const nextTrigger = req.body.triggerSchedule !== undefined ? req.body.triggerSchedule : existing?.triggerSchedule;
     const rawNextStatus = req.body.status !== undefined ? req.body.status : existing?.status;
     const nextStatus =
@@ -3827,7 +4188,96 @@ apiRouter.put('/day-requests/:id', async (req: Request, res: Response) => {
       status: nextStatus
     });
     syncScheduledPublicationsForPost(updated);
-    res.json(updated);
+
+    // Keep linked blog_ / req_ feed twin synchronized when author saves edits
+    let resolvedSlug = (updated as any).slug || (existing as any)?.slug || undefined;
+    try {
+      const cleanId = String(id || '').trim();
+      const strippedId = cleanId.replace(/^(req_|blog_)/, '');
+      const linkedBlogId = cleanId.startsWith('blog_') ? cleanId : `blog_${strippedId}`;
+      const linkedBlog = fetchBlogPostByIdFromPg(linkedBlogId);
+      const wantsSocialFeed = updated.publishToSocialFeed !== false;
+      const isPublished = isPublishedPostStatus(updated.status);
+
+      if (!wantsSocialFeed) {
+        if (linkedBlog && linkedBlogId !== cleanId) {
+          deleteBlogPostFromPg(linkedBlogId);
+        }
+      } else if (linkedBlog && linkedBlogId !== cleanId) {
+        const resolvedStyleMeta = extractStyleMetaFromPayload(updated);
+        const syncedBlog = updateBlogPostInPg(linkedBlogId, {
+          title: updated.title,
+          content: updated.postText,
+          postText: updated.postText,
+          category: updated.category,
+          attachmentType: updated.attachmentType,
+          attachmentUrl: updated.attachmentUrl,
+          attachmentUrls: updated.attachmentUrls,
+          inlineButtons: updated.inlineButtons,
+          messageFormat: updated.messageFormat === 'rich' ? 'rich' : 'v2',
+          includeTitleInPost: updated.includeTitleInPost,
+          linkPreviewEnabled: updated.linkPreviewEnabled,
+          ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {}),
+          album:
+            Array.isArray(updated.attachmentUrls) && updated.attachmentUrls.length > 1
+              ? updated.attachmentUrls.map((url, idx) => ({ id: `img_${idx}`, url, caption: '' }))
+              : undefined
+        });
+        if (syncedBlog?.slug) resolvedSlug = syncedBlog.slug;
+      } else if (isPublished && !linkedBlog && linkedBlogId !== cleanId) {
+        const ownerUser = updated.userId
+          ? DB.getUsers().find((u) => String(u.id) === String(updated.userId))
+          : null;
+        const resolvedStyleMeta = extractStyleMetaFromPayload(updated);
+        const createdBlog = syncToSocialNetworkFeed({
+          sourcePostId: cleanId,
+          userId: updated.userId,
+          userName: ownerUser?.name,
+          userAvatar: ownerUser?.avatarUrl,
+          title: updated.title,
+          content: updated.postText || '',
+          attachmentType: updated.attachmentType,
+          attachmentUrl: updated.attachmentUrl,
+          attachmentUrls: updated.attachmentUrls,
+          category: updated.category,
+          channel: updated.channel,
+          inlineButtons: updated.inlineButtons,
+          messageFormat: updated.messageFormat === 'rich' ? 'rich' : 'v2',
+          prompt: updated.requestTemplate || '',
+          includeTitleInPost: updated.includeTitleInPost,
+          linkPreviewEnabled: updated.linkPreviewEnabled,
+          ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
+        });
+        if (createdBlog?.slug) resolvedSlug = createdBlog.slug;
+      } else if (cleanId.startsWith('blog_')) {
+        const linkedReqId = `req_${strippedId}`;
+        const linkedReq = DB.getDayRequestById(linkedReqId);
+        if (linkedReq && linkedReqId !== cleanId) {
+          const resolvedStyleMeta = extractStyleMetaFromPayload(updated);
+          await DB.updateDayRequestAsync(linkedReqId, {
+            title: updated.title,
+            postText: updated.postText,
+            category: updated.category,
+            attachmentType: updated.attachmentType,
+            attachmentUrl: updated.attachmentUrl,
+            attachmentUrls: updated.attachmentUrls,
+            inlineButtons: updated.inlineButtons,
+            messageFormat: updated.messageFormat,
+            includeTitleInPost: updated.includeTitleInPost,
+            linkPreviewEnabled: updated.linkPreviewEnabled,
+            publishToSocialFeed: updated.publishToSocialFeed,
+            ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
+          }).catch(() => null);
+        }
+      }
+    } catch (syncErr) {
+      console.warn('[PUT /day-requests/:id] Feed twin sync warning:', syncErr);
+    }
+
+    res.json({
+      ...updated,
+      ...(resolvedSlug ? { slug: resolvedSlug } : {})
+    });
   } catch (e: any) {
     res.status(404).json({ error: e.message });
   }
@@ -4350,12 +4800,19 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
     messageFormat,
     escapeMode,
     postStyle,
+    styleId,
     styleDesc,
+    stylePrompt,
+    structureId,
+    templateId,
+    scenarioId,
     structureFlags,
     telegramId, 
     uniquenessMemoryCount,
     userId 
   } = req.body;
+
+  const effectivePostStyle = postStyle || styleId;
 
   const categoryName = category || 'SMM';
   const dayName = dayOfWeek || 'Сегодня';
@@ -4396,7 +4853,7 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
   const resolvedTariff = resolveUserTariffInDb(db, effectiveUid);
 
   // Enforce Разгон+ for custom brand styles
-  if (postStyle && String(postStyle).startsWith('custom_') && resolvedTariff.level < ServerTariffLevel.Razgon) {
+  if (effectivePostStyle && String(effectivePostStyle).startsWith('custom_') && resolvedTariff.level < ServerTariffLevel.Razgon) {
     const perm = checkTariffPermission(db, effectiveUid, ServerTariffLevel.Razgon, 'Настраиваемые стили');
     res.status(perm.statusCode).json(perm.payload);
     return;
@@ -4420,6 +4877,14 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
     recentPostsText = uniqueTitles.slice(0, memoryDepth);
   }
 
+  const controller = new AbortController();
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new ScenarioAbortedError('Генерация прервана. Иирки не списаны.'));
+    }
+  };
+  res.on('close', onResClose);
+
   try {
     // Generate prompt with ProTalk & DB System Prompt
     const result = await generateProkhorPrompt(
@@ -4434,14 +4899,27 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
         maxChars: maxChars ? Number(maxChars) : undefined,
         messageFormat,
         escapeMode: Boolean(escapeMode),
-        postStyle,
-        styleDesc,
+        postStyle: effectivePostStyle,
+        styleDesc: styleDesc || stylePrompt,
         structureFlags,
-        userId: userId || user?.id || (telegramId ? String(telegramId) : '16926299042')
+        userId: userId || user?.id || (telegramId ? String(telegramId) : '16926299042'),
+        signal: controller.signal
       }
     );
 
-    // Deduct dynamic postGenCost ИИрок if user identified
+    const fmt = messageFormat === 'rich' ? 'rich' : 'v2';
+    const numericMax = maxChars ? Number(maxChars) : 0;
+    let cleanContent = sanitizeSlopCliches(result.content || '');
+    if (numericMax > 0) {
+      cleanContent = truncateToLastSentenceFit(cleanContent, numericMax, fmt);
+    }
+
+    void recordTemplateExampleFromGeneration({
+      templateIds: [effectivePostStyle, structureId, templateId, scenarioId],
+      text: cleanContent
+    });
+
+    // Deduct dynamic postGenCost ИИрок only upon confirmed success
     let updatedBalance = user ? user.balance : undefined;
     if (user && postGenCost > 0) {
       const updatedUser = DB.updateUser(user.id, {
@@ -4460,14 +4938,22 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
 
     res.json({
       title: result.title,
-      content: result.content,
-      imagePrompt: result.imagePrompt,
+      content: cleanContent,
+      imagePrompt: sanitizeSlopCliches(result.imagePrompt || ''),
       updatedBalance
     });
 
   } catch (e: any) {
     console.error('Prompt generation error:', e);
-    res.status(500).json({ error: e.message || 'Ошибка генерации промпта через ИИ' });
+    const status = isScenarioAbortedError(e) ? 499 : isProTalkBotError(e) ? 502 : 500;
+    if (!res.headersSent) {
+      res.status(status).json({
+        error: e?.message || 'Ошибка генерации промпта через ИИ. Иирки не списаны.',
+        noCharge: true
+      });
+    }
+  } finally {
+    res.off('close', onResClose);
   }
 });
 
@@ -4492,7 +4978,9 @@ apiRouter.post('/ai/image-builder/generate', async (req: Request, res: Response)
       background,
       generation_mode,
       debug,
-      resolution
+      resolution,
+      imageStyleId,
+      templateId
     } = req.body;
     const cleanUserId = userId ? String(userId) : (telegramId ? String(telegramId) : (req.headers['x-user-id'] as string) || '16926299042');
     const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
@@ -4522,6 +5010,13 @@ apiRouter.post('/ai/image-builder/generate', async (req: Request, res: Response)
     if (!result.ok) {
       res.status(result.status || 500).json({ error: result.error });
       return;
+    }
+
+    if (result.imageUrl) {
+      void recordTemplateExampleFromGeneration({
+        templateIds: [imageStyleId, templateId],
+        mediaUrls: [result.imageUrl]
+      });
     }
 
     res.json({
@@ -4574,7 +5069,10 @@ apiRouter.post('/ai/image-builder/carousel-cascade', async (req: Request, res: R
     slidePrompts,
     userId,
     telegramId,
-    stream
+    stream,
+    carouselTemplateId,
+    templateId,
+    imageStyleId
   } = req.body || {};
 
   const effectiveMode = String(functionMode || mode || 'func_791').trim();
@@ -4617,6 +5115,16 @@ apiRouter.post('/ai/image-builder/carousel-cascade', async (req: Request, res: R
         onProgress: (ev) => writeEvent(ev)
       });
 
+      if (result.slides && result.slides.length > 0) {
+        const urls = result.slides.map((s: any) => s.imageUrl).filter(Boolean);
+        if (urls.length > 0) {
+          void recordTemplateExampleFromGeneration({
+            templateIds: [carouselTemplateId, templateId, imageStyleId],
+            mediaUrls: urls
+          });
+        }
+      }
+
       if (!result.ok && result.slides.length === 0) {
         writeEvent({
           type: 'error',
@@ -4656,6 +5164,14 @@ apiRouter.post('/ai/image-builder/carousel-cascade', async (req: Request, res: R
         plannedPrompts: result.plannedPrompts
       });
       return;
+    }
+
+    const urls = (result.slides || []).map((s: any) => s.imageUrl).filter(Boolean);
+    if (urls.length > 0) {
+      void recordTemplateExampleFromGeneration({
+        templateIds: [carouselTemplateId, templateId, imageStyleId],
+        mediaUrls: urls
+      });
     }
 
     res.json({
@@ -4752,7 +5268,8 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
   } catch (e: any) {
     console.error('ProTalk Image generation error:', e);
     // In case of error, NO AI coins are deducted!
-    res.status(500).json({ error: e.message || 'Ошибка генерации картинки' });
+    const status = isScenarioAbortedError(e) ? 499 : isProTalkBotError(e) ? 502 : 500;
+    res.status(status).json({ error: e.message || 'Ошибка генерации картинки', noCharge: true });
   }
 });
 
@@ -4810,7 +5327,8 @@ apiRouter.post('/protalk/analyze-style', async (req: Request, res: Response) => 
       userId: cleanUserId,
       title: analysis.title || styleName || 'Фирменный стиль канала',
       desc: analysis.desc || 'Фирменный стиль на основе примеров канала',
-      prompt: analysis.prompt
+      prompt: analysis.prompt,
+      isPublic: req.body.isPublic !== false
     });
 
     res.json({
@@ -4820,13 +5338,14 @@ apiRouter.post('/protalk/analyze-style', async (req: Request, res: Response) => 
     });
   } catch (e: any) {
     console.error('Style analysis error:', e);
-    res.status(500).json({ error: e.message || 'Ошибка анализа стиля постов' });
+    const status = isScenarioAbortedError(e) ? 499 : isProTalkBotError(e) ? 502 : 500;
+    res.status(status).json({ error: e.message || 'Ошибка анализа стиля постов', noCharge: true });
   }
 });
 
 // Neuroplan 15 posts generation (Costs 10 AI coins, requires Разгон+)
 apiRouter.post('/protalk/neuroplan', async (req: Request, res: Response) => {
-  const { topicIdea, userId, telegramId } = req.body;
+  const { topicIdea, userId, telegramId, styleId, styleTitle, stylePrompt, templateId, templatePrompt } = req.body;
 
   if (!topicIdea || !topicIdea.trim()) {
     res.status(400).json({ error: 'Пожалуйста, укажите идею или нишу для создания Нейроплана' });
@@ -4896,7 +5415,27 @@ apiRouter.post('/protalk/neuroplan', async (req: Request, res: Response) => {
 
     const uniqueHistory = Array.from(new Set(rawHistory)).filter(t => t.length > 2);
 
-    const topics = await generateNeuroplanTopics(topicIdea, cleanUserId, uniqueHistory);
+    const styleContextObj =
+      styleTitle || stylePrompt || templatePrompt
+        ? {
+            ...(styleTitle ? { styleTitle: String(styleTitle) } : {}),
+            ...(stylePrompt ? { stylePrompt: String(stylePrompt) } : {}),
+            ...(templatePrompt ? { templatePrompt: String(templatePrompt) } : {})
+          }
+        : undefined;
+
+    const topics = await generateNeuroplanTopics(topicIdea, cleanUserId, uniqueHistory, undefined, styleContextObj);
+
+    if (Array.isArray(topics) && topics.length > 0) {
+      const sampleText = topics
+        .slice(0, 3)
+        .map((t: any) => `${t.title}\n\n${t.postText}`)
+        .join('\n\n---\n\n');
+      void recordTemplateExampleFromGeneration({
+        templateIds: [templateId, styleId],
+        text: sampleText
+      });
+    }
 
     let updatedBalance = Math.max(0, currentBalance - neuroplanCost);
     if (dbUser && neuroplanCost > 0) {
@@ -4920,13 +5459,14 @@ apiRouter.post('/protalk/neuroplan', async (req: Request, res: Response) => {
     });
   } catch (e: any) {
     console.error('Neuroplan error:', e);
-    res.status(500).json({ error: e.message || 'Ошибка создания Нейроплана' });
+    const status = isScenarioAbortedError(e) ? 499 : isProTalkBotError(e) ? 502 : 500;
+    res.status(status).json({ error: e.message || 'Ошибка создания Нейроплана', noCharge: true });
   }
 });
 
 // Neuroplan: approve topics & create drafts in PostgreSQL (requires Разгон+)
 apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Response) => {
-  const { topics, userId, channel } = req.body;
+  const { topics, userId, channel, topicIdea, category } = req.body;
 
   if (!topics || !Array.isArray(topics) || topics.length === 0) {
     res.status(400).json({ error: 'Список тем пуст' });
@@ -4948,6 +5488,7 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
       channel ||
       userOwnedChannels[0]?.username ||
       (userOwnedChannels[0]?.telegramId ? String(userOwnedChannels[0].telegramId) : '');
+    const defaultCategory = String(category || topicIdea || 'Нейроплан').trim() || 'Нейроплан';
     const createdDrafts: any[] = [];
 
     for (let i = 0; i < topics.length; i++) {
@@ -4957,6 +5498,7 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
       let imagePrompt = '';
       let scheduledDate = '';
       let scheduledTime = '10:00';
+      let itemCategory = defaultCategory;
 
       if (typeof topicItem === 'object' && topicItem !== null) {
         cleanTitle = String(topicItem.title || '').trim();
@@ -4964,6 +5506,9 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
         imagePrompt = String(topicItem.imagePrompt || '').trim();
         scheduledDate = String(topicItem.scheduledDate || '').trim();
         scheduledTime = String(topicItem.scheduledTime || '10:00').trim();
+        if (topicItem.category && String(topicItem.category).trim()) {
+          itemCategory = String(topicItem.category).trim();
+        }
       } else {
         cleanTitle = String(topicItem).trim();
       }
@@ -4980,7 +5525,7 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
 
       const newDraft: DayRequest = {
         id: `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        category: 'Нейроплан',
+        category: itemCategory,
         channel: targetChannel,
         channels: [targetChannel],
         signature: '',
@@ -5003,7 +5548,8 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
         is_published_to_profile: 0,
         uniquenessMemoryCount: 5,
         userId: cleanUserId,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        ...(extractStyleMetaFromPayload(req.body) ? { styleMeta: extractStyleMetaFromPayload(req.body) } : {})
       };
 
       const added = DB.addDayRequest(newDraft);
@@ -5328,7 +5874,8 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
     attachmentUrl, 
     attachmentUrls, 
     inlineButtons,
-    linkPreviewEnabled
+    linkPreviewEnabled,
+    includeTitleInPost
   } = req.body;
 
   const textToSend = rawText || req.body.content || req.body.requestTemplate || '';
@@ -5347,7 +5894,8 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
     title: title || 'Публикация из БД',
     signature: signature || '',
     messageFormat: format || 'v2',
-    linkPreviewEnabled: linkPreviewEnabled !== false
+    linkPreviewEnabled: linkPreviewEnabled !== false,
+    includeTitleInPost: includeTitleInPost === true
   };
 
   try {
@@ -5359,6 +5907,7 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
         messageFormat: format || 'v2',
         signature,
         linkPreviewEnabled: linkPreviewEnabled !== false,
+        includeTitleInPost: includeTitleInPost === true,
         attachmentType,
         attachmentUrl,
         attachmentUrls,
@@ -5381,6 +5930,7 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
         attachmentUrls,
         inlineButtons,
         signature,
+        includeTitleInPost: includeTitleInPost === true,
         publishedAt: new Date().toISOString(),
         response: 'Успешно отправлено из базы данных'
       });
@@ -5404,6 +5954,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
     messageFormat,
     format,
     linkPreviewEnabled = true,
+    includeTitleInPost = false,
     protectContent = false,
     attachmentType = 'none',
     audioFormat,
@@ -5430,6 +5981,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
       signature: signature || '',
       messageFormat: effectiveFormat,
       linkPreviewEnabled: Boolean(linkPreviewEnabled),
+      includeTitleInPost: includeTitleInPost === true,
       protectContent: Boolean(protectContent),
       audioFormat: audioFormat || (attachmentType === 'voice' ? 'voice' : 'audio'),
       audioTitle,
@@ -5441,6 +5993,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
       uppercaseHeader: Boolean(uppercaseHeader),
       signature,
       linkPreviewEnabled: Boolean(linkPreviewEnabled),
+      includeTitleInPost: includeTitleInPost === true,
       protectContent: Boolean(protectContent),
       attachmentType,
       audioFormat: audioFormat || (attachmentType === 'voice' ? 'voice' : 'audio'),
@@ -5804,7 +6357,7 @@ apiRouter.post('/scenarios', async (req: Request, res: Response) => {
     userId,
     name: cleanName,
     description: description || '',
-    category: category || topicCategory || 'Автоматизация',
+    category: topicCategory || category || 'Технологии и нейросети',
     topicCategory: topicCategory || category || 'Технологии и нейросети',
     targetChannels: targetChannels || [],
     messageFormat: messageFormat || 'v2',
@@ -5837,8 +6390,23 @@ apiRouter.put('/scenarios/:id', async (req: Request, res: Response) => {
       req.body.name = cleanName;
     }
     try {
+      const prev = DB.getScenarios().find((s) => s.id === id);
       const updated = DB.updateScenario(id, req.body);
-      await syncScenarioCronEntry(updated).catch(() => null);
+      const getSchedTriggersSig = (scen: any) =>
+        JSON.stringify(
+          (Array.isArray(scen?.nodes) ? scen.nodes : [])
+            .filter((n: any) => n?.type === 'trigger_schedule')
+            .map((n: any) => ({ id: n.id, enabled: n.enabled, config: n.config }))
+        );
+      const scheduleChanged =
+        !prev ||
+        prev.name !== updated.name ||
+        prev.enabled !== updated.enabled ||
+        JSON.stringify(prev.schedule || null) !== JSON.stringify(updated.schedule || null) ||
+        getSchedTriggersSig(prev) !== getSchedTriggersSig(updated);
+      if (scheduleChanged) {
+        await syncScenarioCronEntry(updated).catch(() => null);
+      }
       const fresh = DB.getScenarios().find((s) => s.id === id) || updated;
       res.json(fresh);
     } catch {
@@ -5911,7 +6479,7 @@ apiRouter.post('/scenarios/:id/duplicate', async (req: Request, res: Response) =
       userId: requestUserId,
       name: candidateName,
       description: source.description || '',
-      category: source.category || source.topicCategory || 'Автоматизация',
+      category: source.topicCategory || source.category || 'Технологии и нейросети',
       topicCategory: source.topicCategory || source.category || 'Технологии и нейросети',
       targetChannels: Array.isArray(source.targetChannels) ? [...source.targetChannels] : [],
       messageFormat: source.messageFormat || 'v2',
@@ -6007,7 +6575,8 @@ apiRouter.post('/scenarios/ai-parse-schedule', async (req: Request, res: Respons
       balance: newBalance
     });
   } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Ошибка ИИ-заполнения расписания' });
+    const status = isScenarioAbortedError(err) ? 499 : isProTalkBotError(err) ? 502 : 400;
+    res.status(status).json({ error: err?.message || 'Ошибка ИИ-заполнения расписания', noCharge: true });
   }
 });
 
@@ -6095,7 +6664,8 @@ apiRouter.post('/scenarios/generate-inline-buttons', async (req: Request, res: R
       message: `Инлайн-кнопки сгенерированы по тексту поста (${formatIirkyCount(cost)})`
     });
   } catch (err: any) {
-    res.status(400).json({ error: err.message || 'Ошибка генерации инлайн-кнопок' });
+    const status = isScenarioAbortedError(err) ? 499 : isProTalkBotError(err) ? 502 : 400;
+    res.status(status).json({ error: err.message || 'Ошибка генерации инлайн-кнопок', noCharge: true });
   }
 });
 
@@ -6166,13 +6736,36 @@ apiRouter.put('/scenarios/instructions/:id', async (req: Request, res: Response)
 
 // Scenario Test Execution Endpoint (Single Node or Chain up to Target Node, persisted in DB row)
 apiRouter.post('/scenarios/test-node', async (req: Request, res: Response) => {
+  const scenId = String(req.body?.scenarioId || req.body?.scenarioSnapshot?.id || '').trim();
+  const controller = new AbortController();
+  const unregister = registerScenarioRunController(scenId, controller);
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new ScenarioAbortedError());
+    }
+  };
+  res.on('close', onResClose);
   try {
-    const result = await executeScenarioTestAndPersist(req.body || {});
+    const result = await executeScenarioTestAndPersist({
+      ...(req.body || {}),
+      signal: controller.signal
+    });
     res.json(result);
   } catch (err: any) {
     console.error('Test node/chain error:', err);
-    const status = err?.statusCode === 402 ? 402 : 400;
-    res.status(status).json({ error: err.message || 'Ошибка тестирования сценария' });
+    const status = isScenarioAbortedError(err)
+      ? 499
+      : isProTalkBotError(err)
+      ? 502
+      : err?.statusCode === 402
+      ? 402
+      : 400;
+    if (!res.headersSent) {
+      res.status(status).json({ error: err.message || 'Ошибка тестирования сценария', noCharge: true });
+    }
+  } finally {
+    res.off('close', onResClose);
+    unregister();
   }
 });
 
@@ -6180,21 +6773,45 @@ apiRouter.post('/scenarios/test-node', async (req: Request, res: Response) => {
 apiRouter.post('/scenarios/test-node-stream', async (req: Request, res: Response) => {
   const scenId = String(req.body?.scenarioId || req.body?.scenarioSnapshot?.id || '').trim();
   const writeEvent = createUnbufferedStreamWriter(res, scenId || undefined);
+  const controller = new AbortController();
+  const unregister = registerScenarioRunController(scenId, controller);
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new ScenarioAbortedError());
+    }
+  };
+  res.on('close', onResClose);
 
   try {
     await executeScenarioTestAndPersist({
       ...(req.body || {}),
-      onEvent: writeEvent
+      onEvent: writeEvent,
+      signal: controller.signal
     });
     res.end();
   } catch (err: any) {
     console.error('Test node/chain stream error:', err);
-    writeEvent({
-      type: 'error',
-      statusCode: err?.statusCode === 402 ? 402 : 400,
-      error: err.message || 'Ошибка тестирования сценария'
-    });
+    if (isScenarioAbortedError(err) || controller.signal.aborted) {
+      writeEvent({
+        type: 'stopped',
+        statusCode: 499,
+        cost: 0,
+        noCharge: true,
+        message: err?.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+      });
+    } else {
+      writeEvent({
+        type: 'error',
+        statusCode: isProTalkBotError(err) ? 502 : err?.statusCode === 402 ? 402 : 400,
+        cost: 0,
+        noCharge: true,
+        error: err.message || 'Ошибка тестирования сценария'
+      });
+    }
     res.end();
+  } finally {
+    res.off('close', onResClose);
+    unregister();
   }
 });
 
@@ -6352,12 +6969,31 @@ apiRouter.post('/scenarios/test-step', async (req: Request, res: Response) => {
 apiRouter.post('/scenarios/:id/run', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { userId, telegramId } = req.body;
+  const controller = new AbortController();
+  const unregister = registerScenarioRunController(id, controller);
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new ScenarioAbortedError());
+    }
+  };
+  res.on('close', onResClose);
   try {
-    const result = await runScenarioExecution(id, userId, telegramId);
+    const result = await runScenarioExecution(id, userId, telegramId, controller.signal);
     res.json(result);
   } catch (e: any) {
-    const status = e?.statusCode === 402 ? 402 : 400;
-    res.status(status).json({ error: e.message || 'Ошибка запуска сценария' });
+    const status = isScenarioAbortedError(e)
+      ? 499
+      : isProTalkBotError(e)
+      ? 502
+      : e?.statusCode === 402
+      ? 402
+      : 400;
+    if (!res.headersSent) {
+      res.status(status).json({ error: e.message || 'Ошибка запуска сценария', noCharge: true });
+    }
+  } finally {
+    res.off('close', onResClose);
+    unregister();
   }
 });
 
@@ -6366,24 +7002,52 @@ apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) 
   const { id } = req.params;
   const { userId, telegramId } = req.body || {};
   const writeEvent = createUnbufferedStreamWriter(res, id);
+  const controller = new AbortController();
+  const unregister = registerScenarioRunController(id, controller);
+  const onResClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new ScenarioAbortedError());
+    }
+  };
+  res.on('close', onResClose);
 
   try {
-    await runFullScenarioGraphExecution(id, userId, telegramId, writeEvent);
+    await runFullScenarioGraphExecution(id, userId, telegramId, writeEvent, undefined, controller.signal);
     res.end();
   } catch (err: any) {
     console.error('Run scenario stream error:', err);
-    writeEvent({
-      type: 'error',
-      statusCode: err?.statusCode === 402 ? 402 : 400,
-      error: err.message || 'Ошибка запуска сценария'
-    });
+    if (isScenarioAbortedError(err) || controller.signal.aborted) {
+      writeEvent({
+        type: 'stopped',
+        statusCode: 499,
+        cost: 0,
+        noCharge: true,
+        message: err?.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+      });
+    } else {
+      writeEvent({
+        type: 'error',
+        statusCode: isProTalkBotError(err) ? 502 : err?.statusCode === 402 ? 402 : 400,
+        cost: 0,
+        noCharge: true,
+        error: err.message || 'Ошибка запуска сценария'
+      });
+    }
     res.end();
+  } finally {
+    res.off('close', onResClose);
+    unregister();
   }
 });
 
 // Helper for running scenario step by step
-export async function runScenarioExecution(scenarioId: string, userId?: string, telegramId?: number) {
-  return runFullScenarioGraphExecution(scenarioId, userId, telegramId);
+export async function runScenarioExecution(
+  scenarioId: string,
+  userId?: string,
+  telegramId?: number,
+  signal?: AbortSignal
+) {
+  return runFullScenarioGraphExecution(scenarioId, userId, telegramId, undefined, undefined, signal);
 }
 
 // Setup Telegram Webhook endpoint
@@ -6492,12 +7156,14 @@ export function startPostScheduler() {
               channel: fresh.targetChannels[0] || getDefaultChannelIdentifier(),
               channels: fresh.targetChannels,
               signature: fresh.signature,
-              linkPreviewEnabled: true
+              linkPreviewEnabled: true,
+              includeTitleInPost: fresh.includeTitleInPost === true
             };
 
             const res = await sendPromptToTelegram(fresh.title, fresh.text, effectivePost as any, {
               messageFormat: fresh.messageFormat,
               uppercaseHeader: fresh.uppercaseHeader,
+              includeTitleInPost: fresh.includeTitleInPost === true,
               signature: fresh.signature,
               attachmentType: fresh.attachmentType as any,
               audioFormat: fresh.audioFormat,
@@ -7599,6 +8265,7 @@ apiRouter.post('/posts', (req: Request, res: Response) => {
     signature: body.signature !== undefined ? body.signature : '',
     messageFormat: body.messageFormat || 'markdown',
     uppercaseHeader: body.uppercaseHeader !== false,
+    includeTitleInPost: body.includeTitleInPost === true,
     attachmentType: body.attachmentType || 'none',
     attachmentUrl: body.attachmentUrl || '',
     attachmentUrls: body.attachmentUrls || [],
@@ -8907,7 +9574,17 @@ apiRouter.get('/user', (req: Request, res: Response, next) => {
 // Real-Time Direct Profile & Balances from PostgreSQL Endpoint
 apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Request, res: Response) => {
   try {
-    const rawUserId = (req.query.userId as string) || (req.query.id as string) || (req.query.telegramId as string) || (req.headers['x-user-id'] as string) || '16926299042';
+    const explicitUserParam =
+      (req.query.userId as string) ||
+      (req.query.id as string) ||
+      (req.query.telegramId as string) ||
+      (req.headers['x-user-id'] as string) ||
+      '';
+    const hasExplicitTarget = Boolean(
+      explicitUserParam.trim() ||
+      (typeof req.query.email === 'string' && req.query.email.trim())
+    );
+    const rawUserId = explicitUserParam.trim() || '16926299042';
     const cleanUserId = normalizeUserId(rawUserId);
     const db = await getPgDB();
 
@@ -8930,8 +9607,7 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
         emailStmt.free();
       } catch {}
     }
-    if (!userRecord) {
-      // Try fallback finding in users table
+    if (!userRecord && !hasExplicitTarget) {
       userRecord = getUserByIdFromDb(db, '16926299042');
     }
 
@@ -8970,28 +9646,65 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
     const balance_cost = Number(userRecord.balance_cost ?? 0);
     const balance_time = userRecord.balance_time || null;
 
-    // Resolve full direct gallery URL for user avatar (expand short /f/... or /file/..., or auto-upload Telegram photo)
-    let resolvedPhotoUrl =
-      expandShortGalleryUrlToFull(db, userRecord.user_avatar) ||
-      expandShortGalleryUrlToFull(db, userRecord.photo_url) ||
-      (isFullGalleryDirectUrl(userRecord.user_avatar) ? userRecord.user_avatar : '') ||
-      (isFullGalleryDirectUrl(userRecord.photo_url) ? userRecord.photo_url : '');
+    // Resolve full direct gallery URL for user avatar (never treating heartAvatar/logo as custom or cached TG avatar)
+    const hasManualCustom = isUserCustomManualAvatar(db, userRecord.user_avatar, userRecord.photo_url);
+    const resolvedCustomAvatar = hasManualCustom
+      ? (expandShortGalleryUrlToFull(db, userRecord.user_avatar) || normalizeProTalkMediaUrl(userRecord.user_avatar))
+      : '';
 
-    if (!resolvedPhotoUrl && Number(userRecord.telegram_id) > 0) {
-      try {
-        const syncedFull = await ensureUserTelegramAvatarInGallery(
-          Number(userRecord.telegram_id),
-          String(userRecord.id),
-          userRecord.photo_url || ''
-        );
-        if (syncedFull) {
-          resolvedPhotoUrl = syncedFull;
-        }
-      } catch {}
+    const rawDbPhoto = expandShortGalleryUrlToFull(db, userRecord.photo_url) || normalizeProTalkMediaUrl(userRecord.photo_url);
+    const resolvedTgPhotoUrl = isRealNonDefaultGalleryUrl(rawDbPhoto)
+      ? rawDbPhoto
+      : (!isDefaultBrandAvatarUrl(rawDbPhoto) ? rawDbPhoto : '');
+
+    if (!resolvedTgPhotoUrl && Number(userRecord.telegram_id) > 0) {
+      void syncTelegramUserProfileInBackground(Number(userRecord.telegram_id), String(userRecord.id)).catch(() => null);
     }
 
-    if (!resolvedPhotoUrl) {
-      resolvedPhotoUrl = userRecord.user_avatar || userRecord.photo_url || '';
+    const resolvedPhotoUrl = resolvedCustomAvatar || resolvedTgPhotoUrl || '';
+
+    const allTariffs = getAllTariffsFromDb(db);
+    const activeTariffName = resolvedTariff.tariffName || 'Старт';
+    const matchedTariffRow = allTariffs.find(
+      (t) => String(t.name || '').trim().toLowerCase() === activeTariffName.toLowerCase()
+    );
+    const fallbackMonthlyIirky =
+      activeTariffName === 'Старт'
+        ? 300
+        : activeTariffName === 'Разгон'
+        ? 990
+        : activeTariffName === 'Отрыв'
+        ? 4900
+        : 15000;
+    const tariffMonthlyIirky = Number(matchedTariffRow?.monthly_iirky) || fallbackMonthlyIirky;
+
+    let nextIirkyRenewalAt: string | null = null;
+    let nextIirkyRenewalAmount = tariffMonthlyIirky;
+
+    if (activeTariffName !== 'Старт' && resolvedTariff.expiresAt) {
+      nextIirkyRenewalAt = resolvedTariff.expiresAt;
+      nextIirkyRenewalAmount = resolvedTariff.autoRenew ? tariffMonthlyIirky : 300;
+    } else {
+      let baseAccrualMs = 0;
+      const directAccrual = userRecord.tariff_accrued_at || userRecord.balance_time || userRecord.created_at;
+      if (directAccrual) {
+        const parsedMs = new Date(directAccrual).getTime();
+        if (!Number.isNaN(parsedMs)) baseAccrualMs = parsedMs;
+      }
+      if (!userRecord.tariff_accrued_at) {
+        try {
+          const recentTxs = getUserTransactionsFromDb(db, String(userRecord.id), 30);
+          const latestTarifTx = recentTxs.find((tx) => tx.type === 'tarif' && Number(tx.amount) > 0);
+          if (latestTarifTx?.created_at) {
+            const txMs = new Date(latestTarifTx.created_at).getTime();
+            if (!Number.isNaN(txMs) && txMs > baseAccrualMs) {
+              baseAccrualMs = txMs;
+            }
+          }
+        } catch {}
+      }
+      nextIirkyRenewalAt = new Date((baseAccrualMs || Date.now()) + 30 * 24 * 60 * 60 * 1000).toISOString();
+      nextIirkyRenewalAmount = tariffMonthlyIirky;
     }
 
     res.json({
@@ -9005,13 +9718,16 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
         lastName: userRecord.last_name,
         username: userRecord.username,
         telegramUsername: userRecord.telegram_username || userRecord.username || '',
-        photoUrl: resolvedPhotoUrl,
-        userAvatar: resolvedPhotoUrl,
+        photoUrl: resolvedTgPhotoUrl || resolvedPhotoUrl,
+        userAvatar: resolvedCustomAvatar,
         avatarUrl: resolvedPhotoUrl,
         profileLink: userRecord.profile_link,
         bio: userRecord.bio,
+        isPremium: Boolean(Number(userRecord.is_premium || 0)),
+        is_premium: Number(userRecord.is_premium || 0) ? 1 : 0,
+        timezone: userRecord.timezone || 'Europe/Moscow',
         role: userRecord.role,
-        tariff: resolvedTariff.tariffName || 'Старт',
+        tariff: activeTariffName,
         tariffLevel: resolvedTariff.level,
         hasRainbowHeart: resolvedTariff.level >= ServerTariffLevel.Razgon,
         auto_renew_tariff: resolvedTariff.autoRenew,
@@ -9021,7 +9737,11 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
         tariff_expires_at: resolvedTariff.expiresAt,
         tariffExpiresAt: resolvedTariff.expiresAt,
         tariffAssignedAt: userRecord.tariff_assigned_at || userRecord.tarif_date,
+        tariff_accrued_at: userRecord.tariff_accrued_at || null,
         tariffDurationDays: resolvedTariff.tariffName === 'Старт' ? 0 : (userRecord.tariff_duration_days || 30),
+        tariffMonthlyIirky,
+        nextIirkyRenewalAt,
+        nextIirkyRenewalAmount,
         status: userRecord.status || 'Активный',
         balance,
         balance_free,
@@ -9032,6 +9752,14 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
         balance_admin,
         balance_cost,
         balance_time,
+        emailMarketingConsent:
+          userRecord.email_marketing_consent === null || userRecord.email_marketing_consent === undefined
+            ? true
+            : Number(userRecord.email_marketing_consent) !== 0,
+        email_marketing_consent:
+          userRecord.email_marketing_consent === null || userRecord.email_marketing_consent === undefined
+            ? 1
+            : Number(userRecord.email_marketing_consent),
         createdAt: userRecord.created_at,
         lastLogin: userRecord.last_login
       }

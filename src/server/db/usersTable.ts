@@ -13,6 +13,7 @@ export interface UserRecord {
   last_name?: string;
   username: string;
   photo_url?: string;
+  tg_photo_unique_id?: string;
   profile_link?: string;
   bio?: string;
   is_premium?: number;
@@ -43,6 +44,8 @@ export interface UserRecord {
   tariff_assigned_at?: string;
   tariff_duration_days?: number;
   timezone?: string;
+  email_marketing_consent?: number;
+  email_unsubscribe_token?: string;
   created_at?: string;
   last_login?: string;
 }
@@ -59,6 +62,7 @@ export function initUsersTable(db: Database) {
       last_name TEXT,
       username TEXT,
       photo_url TEXT,
+      tg_photo_unique_id TEXT DEFAULT '',
       profile_link TEXT,
       bio TEXT,
       is_premium INTEGER DEFAULT 0,
@@ -89,6 +93,8 @@ export function initUsersTable(db: Database) {
       user_avatar TEXT,
       timezone TEXT DEFAULT 'Europe/Moscow',
       city TEXT,
+      email_marketing_consent INTEGER DEFAULT 1,
+      email_unsubscribe_token TEXT DEFAULT '',
       created_at TEXT,
       last_login TEXT
     );
@@ -116,6 +122,9 @@ export function initUsersTable(db: Database) {
   try { db.run("ALTER TABLE users ADD COLUMN timezone TEXT DEFAULT 'Europe/Moscow';"); } catch (e) {}
   try { db.run("ALTER TABLE users ADD COLUMN city TEXT;"); } catch (e) {}
   try { db.run("ALTER TABLE users ADD COLUMN name TEXT;"); } catch (e) {}
+  try { db.run("ALTER TABLE users ADD COLUMN email_marketing_consent INTEGER DEFAULT 1;"); } catch (e) {}
+  try { db.run("ALTER TABLE users ADD COLUMN email_unsubscribe_token TEXT DEFAULT '';"); } catch (e) {}
+  try { db.run("ALTER TABLE users ADD COLUMN tg_photo_unique_id TEXT DEFAULT '';"); } catch (e) {}
   try { db.run("UPDATE users SET name = TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')) WHERE (name IS NULL OR name = '') AND (first_name IS NOT NULL OR last_name IS NOT NULL);"); } catch (e) {}
 
   // Schema and balance migrations are centrally managed in PostgreSQL (iismm2).
@@ -661,6 +670,8 @@ export function getUserByTelegramIdFromDb(db: Database, telegramId: number): Use
       return {
         ...row,
         telegram_id: Number(row.telegram_id || 0),
+        is_premium: Number(row.is_premium || 0),
+        tg_photo_unique_id: row.tg_photo_unique_id ? String(row.tg_photo_unique_id) : '',
         balance: bTotal,
         balance_free: bFree,
         balance_pay: bPay,
@@ -699,6 +710,8 @@ export function getUserByIdFromDb(db: Database, userId: string): UserRecord | nu
       return {
         ...row,
         telegram_id: Number(row.telegram_id || 0),
+        is_premium: Number(row.is_premium || 0),
+        tg_photo_unique_id: row.tg_photo_unique_id ? String(row.tg_photo_unique_id) : '',
         balance: bTotal,
         balance_free: bFree,
         balance_pay: bPay,

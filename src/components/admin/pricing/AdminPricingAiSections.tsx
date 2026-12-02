@@ -207,10 +207,16 @@ export const AdminPricingAiSections: React.FC<AdminPricingAiSectionsProps> = ({
               onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, topicFast: val } })}
             />
             <NumberField
-              label="Генерация текста в сценарии"
-              hint="Блок ai_generate_text (за 1 запуск)"
+              label="Генерация текста в сценарии (Rich)"
+              hint="Блок ai_generate_text в формате Rich"
               value={pricing.scenarioAi.textGeneration}
               onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, textGeneration: val } })}
+            />
+            <NumberField
+              label="Генерация + оформление текста (v2)"
+              hint="Блок ai_generate_text в формате v2 (текст + стиль)"
+              value={pricing.scenarioAi.textGenerationV2}
+              onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, textGenerationV2: val } })}
             />
             <NumberField
               label="Промпт для картинки (за 1 часть)"

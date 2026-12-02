@@ -8,6 +8,8 @@ import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStor
 
 interface ProfileAvatarBlockProps {
   user: UserAccount;
+  isLoading?: boolean;
+  isOwnProfile?: boolean;
   uploadingAvatar?: boolean;
   onAvatarFileUpload?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onAvatarGenerated?: (url: string) => void;
@@ -18,6 +20,8 @@ interface ProfileAvatarBlockProps {
 
 export default function ProfileAvatarBlock({
   user,
+  isLoading = false,
+  isOwnProfile = true,
   uploadingAvatar = false,
   onAvatarFileUpload,
   onAvatarGenerated,
@@ -26,6 +30,7 @@ export default function ProfileAvatarBlock({
   size = 'md'
 }: ProfileAvatarBlockProps) {
   const [imageLoading, setImageLoading] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
   const [isAvatarBuilderOpen, setIsAvatarBuilderOpen] = useState(false);
   const tariffName = getNormalizedTariffName(user.tariff);
   const showRainbowHeart = Boolean((user as any).hasRainbowHeart) || hasRainbowHeart(user.tariff, user.role);
@@ -58,14 +63,15 @@ export default function ProfileAvatarBlock({
     user.avatarUrl
   ]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => normalizeProTalkMediaUrl(v));
+    .map((v) => normalizeProTalkMediaUrl(v))
+    .filter((u) => u && u !== BRAND_ASSETS.heartAvatar);
+
   const fullGalleryCandidate = rawCandidates.find((u) => u.startsWith('https://file.pro-talk.ru/tgf/'));
   const nonLegacyCandidate = rawCandidates.find((u) => !u.includes('unsplash.com') && !u.includes('/api/avatar/'));
   const isOwnerUser = String(user.id || '').startsWith('169262990') || String(user.telegramId || '') === '169262990';
-  const imageSrc =
-    fullGalleryCandidate ||
-    nonLegacyCandidate ||
-    (isOwnerUser ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.heartAvatar);
+  const imageSrc = isLoading
+    ? ''
+    : fullGalleryCandidate || nonLegacyCandidate || (isOwnerUser ? BRAND_ASSETS.ownerAvatar : '');
 
   const sizeClasses = {
     sm: 'w-28 h-28',
@@ -74,22 +80,44 @@ export default function ProfileAvatarBlock({
   }[size];
 
   const sphereSize = size === 'sm' ? 70 : size === 'lg' ? 120 : 96;
+  const monogramChar = ((user.firstName || user.name || 'П').trim().charAt(0) || 'П').toUpperCase();
+  const canEditAvatar = isOwnProfile !== false && Boolean(onAvatarFileUpload || onAvatarGenerated);
 
   return (
     <div className={`relative shrink-0 ${className}`}>
-      <img 
-        referrerPolicy="no-referrer"
-        src={imageSrc} 
-        alt={user.name || user.firstName || 'Аватар'} 
-        onClick={handleSocialClick}
-        onLoadStart={() => setImageLoading(true)}
-        onLoad={() => setImageLoading(false)}
-        onError={() => setImageLoading(false)}
-        className={`${sizeClasses} rounded-3xl object-cover border-4 border-orange-400 shadow-md cursor-pointer hover:opacity-95 transition-opacity`}
-      />
+      {imageSrc && !imageFailed ? (
+        <img 
+          key={imageSrc}
+          referrerPolicy="no-referrer"
+          src={imageSrc} 
+          alt={user.name || user.firstName || 'Аватар'} 
+          onClick={handleSocialClick}
+          onLoadStart={() => {
+            setImageFailed(false);
+            setImageLoading(true);
+          }}
+          onLoad={() => setImageLoading(false)}
+          onError={() => {
+            setImageLoading(false);
+            setImageFailed(true);
+          }}
+          className={`${sizeClasses} rounded-3xl object-cover border-4 border-orange-400 shadow-md cursor-pointer hover:opacity-95 transition-opacity`}
+        />
+      ) : (
+        <div
+          onClick={handleSocialClick}
+          className={`${sizeClasses} rounded-3xl border-4 border-orange-400 shadow-md cursor-pointer bg-gradient-to-br from-sky-200/90 via-pink-200/90 to-orange-200/90 flex items-center justify-center select-none`}
+        >
+          {!isLoading && (
+            <span className="text-4xl sm:text-5xl font-black bg-gradient-to-r from-sky-600 via-pink-600 to-orange-500 bg-clip-text text-transparent">
+              {monogramChar}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Neural Sphere Avatar Loading / Uploading Overlay */}
-      {(uploadingAvatar || imageLoading) && (
+      {(isLoading || uploadingAvatar || imageLoading) && (
         <div className={`absolute inset-0 ${sizeClasses} rounded-3xl bg-white/75 backdrop-blur-xs flex flex-col items-center justify-center z-20 transition-all border border-pink-300 shadow-inner`}>
           <NeuralSphere size={sphereSize} />
           <span className="text-[14px] font-bold text-slate-800 mt-1 bg-white/85 px-2.5 py-0.5 rounded-full border border-pink-200 shadow-2xs">
@@ -99,7 +127,7 @@ export default function ProfileAvatarBlock({
       )}
 
       {/* Top-Left Edit & AI Generate Avatar Controls */}
-      {(onAvatarFileUpload || onAvatarGenerated) && (
+      {canEditAvatar && (
         <div className="absolute top-2 left-2 z-30 flex items-center gap-1.5">
           {onAvatarFileUpload && (
             <label
@@ -162,7 +190,7 @@ export default function ProfileAvatarBlock({
         </div>
       )}
 
-      {onAvatarGenerated && (
+      {canEditAvatar && onAvatarGenerated && (
         <ImageBuilderModal
           isOpen={isAvatarBuilderOpen}
           onClose={() => setIsAvatarBuilderOpen(false)}

@@ -2,6 +2,11 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ArrowLeft, FileText, Plus, Sparkles } from 'lucide-react';
 import { Channel, DayRequest, PostTemplate, User } from '../types';
 import { canUseRazgon } from '../utils/tariff/tariffUtils';
+import {
+  consumeTakeStylePayload,
+  GenerationTemplateItem,
+  TakeStylePayload
+} from '../components/templates/useTemplatesCatalog';
 
 const PostTelegramEditor = lazy(() => import('../components/PostTelegramEditor'));
 const ScenariosPage = lazy(() =>
@@ -110,12 +115,22 @@ export default function Posts({
     void import('../components/PostTelegramEditor');
   }, []);
 
+  const [takeStyleDraft, setTakeStyleDraft] = useState<TakeStylePayload | null>(null);
+
   useEffect(() => {
     if (currentPath && (currentPath.includes('/redactor') || isNeuroplanPath(currentPath))) {
       setInternalSelectedPostId(null);
       if (externalOnSelectPostId) {
         externalOnSelectPostId(null);
       }
+      if (currentPath.includes('/redactor')) {
+        const pending = consumeTakeStylePayload();
+        if (pending) {
+          setTakeStyleDraft(pending);
+        }
+      }
+    } else if (takeStyleDraft) {
+      setTakeStyleDraft(null);
     }
   }, [currentPath, externalOnSelectPostId]);
 
@@ -142,6 +157,8 @@ export default function Posts({
     }
   };
   const [neuroplanIdea, setNeuroplanIdea] = useState<string>('');
+  const [neuroplanTemplate, setNeuroplanTemplate] = useState<GenerationTemplateItem | null>(null);
+  const [neuroplanStyle, setNeuroplanStyle] = useState<GenerationTemplateItem | null>(null);
   const [isGeneratingNeuroplan, setIsGeneratingNeuroplan] = useState<boolean>(false);
   const [generatedTopics, setGeneratedTopics] = useState<NeuroplanTopicItem[]>([]);
   const [isApprovingNeuroplan, setIsApprovingNeuroplan] = useState<boolean>(false);
@@ -208,7 +225,7 @@ export default function Posts({
       const textContent = post.postText || post.requestTemplate || '';
       const isRich =
         post.messageFormat === 'rich' ||
-        (/(?:^|\n)\s*#{1,6}\s+[^\s#]|<details|<tg-collage|<tg-slideshow|\|:?---|`{3}|-\s*\[[ xX]\]|<table>|<blockquote>|<spoiler>|<\/tg-/i.test(
+        (/(?:^|\n)\s*#{1,6}\s+[^\s#]|<details|<tg-collage|<tg-slideshow|\|:?---|`{3}|-\s*\[[ xX]\]|<table>|<spoiler>|<\/tg-(?:collage|slideshow|button|document)/i.test(
           textContent
         ) &&
           post.messageFormat !== 'v2');
@@ -283,6 +300,7 @@ export default function Posts({
         messageFormat: postToCopy.messageFormat || 'v2',
         uppercaseHeader: false,
         linkPreviewEnabled: postToCopy.linkPreviewEnabled !== false,
+        includeTitleInPost: postToCopy.includeTitleInPost === true,
         attachmentType: postToCopy.attachmentType || 'none',
         attachmentUrl: postToCopy.attachmentUrl || '',
         attachmentUrls: postToCopy.attachmentUrls ? [...postToCopy.attachmentUrls] : [],
@@ -341,11 +359,10 @@ export default function Posts({
         signature: '',
         messageFormat: 'v2',
         uppercaseHeader: false,
+        includeTitleInPost: false,
         inlineButtons: [],
         triggerSchedule: {
-          enabled: false,
-          frequency: 'daily',
-          time: '09:00'
+          enabled: false
         }
       });
 
@@ -384,7 +401,12 @@ export default function Posts({
           topicIdea: neuroplanIdea.trim(),
           userId: cleanUserId,
           telegramId: telegramId || currentUser?.telegramId,
-          historyTitles: recentTitles
+          historyTitles: recentTitles,
+          templateId: neuroplanTemplate?.id,
+          templatePrompt: neuroplanTemplate?.prompt,
+          styleId: neuroplanStyle?.id,
+          styleTitle: neuroplanStyle?.title,
+          stylePrompt: neuroplanStyle?.prompt
         })
       });
       const data = await res.json();
@@ -440,7 +462,12 @@ export default function Posts({
         body: JSON.stringify({
           topics: selected,
           userId: cleanUserId,
-          channel: targetChannel
+          channel: targetChannel,
+          topicIdea: neuroplanIdea.trim(),
+          category: neuroplanIdea.trim(),
+          styleId: neuroplanStyle?.id || neuroplanTemplate?.id,
+          styleTitle: neuroplanStyle?.title || neuroplanTemplate?.title,
+          stylePrompt: neuroplanStyle?.prompt || neuroplanTemplate?.prompt
         })
       });
       const data = await res.json();
@@ -541,8 +568,8 @@ export default function Posts({
     );
   }
 
-  // Режим редактирования выбранного поста — единый компактный редактор без дублирующей шапки
-  if (activePostId && activePost) {
+  // Режим редактирования выбранного поста или создания нового по кнопке «Взять стиль»
+  if ((activePostId && activePost) || (takeStyleDraft && !activePostId)) {
     return (
       <Suspense fallback={<PostsSubViewFallback />}>
         <PostTelegramEditor
@@ -550,7 +577,19 @@ export default function Posts({
           templates={templates}
           channels={channels}
           currentUser={currentUser}
-          onSaveDayRequest={onSaveDayRequest}
+          isTelegramPremium={Boolean((currentUser as any)?.isPremium || Number((currentUser as any)?.is_premium || 0) === 1)}
+          onSaveDayRequest={async (req) => {
+            const saved = await onSaveDayRequest(req);
+            if (
+              saved &&
+              saved.id &&
+              fallbackPost &&
+              (fallbackPost.id === saved.id || fallbackPost.id === req.id)
+            ) {
+              setFallbackPost(saved);
+            }
+            return saved;
+          }}
           onDeleteDayRequest={async (id) => {
             await onDeleteDayRequest(id);
             setFallbackPost(null);
@@ -558,9 +597,13 @@ export default function Posts({
           }}
           onPublishToTelegram={onPublishToTelegram}
           onSaveTemplate={onSaveTemplate}
-          initialDayRequestId={activePostId}
+          initialDayRequestId={activePost ? activePostId : null}
+          initialTakeStyleData={activePost ? null : takeStyleDraft}
           telegramId={telegramId}
-          onBackToPosts={() => setActivePostId(null)}
+          onBackToPosts={() => {
+            setTakeStyleDraft(null);
+            setActivePostId(null);
+          }}
           onNavigate={onNavigate}
         />
       </Suspense>
@@ -687,6 +730,11 @@ export default function Posts({
       {currentSubTab === 'neuroplan' && (
         <div className="space-y-4 min-w-0">
           <NeuroplanGeneratorSection
+            userId={String(userProfilePostsId)}
+            selectedTemplate={neuroplanTemplate}
+            onSelectTemplate={setNeuroplanTemplate}
+            selectedStyle={neuroplanStyle}
+            onSelectStyle={setNeuroplanStyle}
             hasRazgonAccess={hasRazgonAccess}
             neuroplanIdea={neuroplanIdea}
             onChangeNeuroplanIdea={setNeuroplanIdea}

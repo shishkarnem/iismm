@@ -12,6 +12,11 @@ import {
   executeSingleScenarioNode
 } from '../scenarioGraphRunner';
 import { startSmoothStepTicker } from '../live/liveScenarioRoutes';
+import {
+  isScenarioAbortedError,
+  ScenarioAbortedError,
+  throwIfAborted
+} from '../../protalk/protalkBotTransport';
 
 export { resolveImageNodeFnMode, computeSingleNodeExecutionCost };
 
@@ -110,8 +115,11 @@ export async function executeScenarioTestAndPersist(params: {
   userId?: string;
   telegramId?: number;
   onEvent?: (evt: Record<string, any>) => void;
+  signal?: AbortSignal;
 }) {
   const onEvent = params.onEvent;
+  const signal = params.signal;
+  throwIfAborted(signal);
   const cleanUserId = params.userId ? String(params.userId) : '16926299042';
   const testMode: 'single' | 'chain' = params.testMode === 'chain' ? 'chain' : 'single';
   const sqlDb = await getPgDB();
@@ -165,8 +173,13 @@ export async function executeScenarioTestAndPersist(params: {
       )
     : 1;
 
+  const scenarioFmt: 'v2' | 'rich' =
+    (activeScenario?.messageFormat || params.context?.messageFormat || 'v2') === 'rich'
+      ? 'rich'
+      : 'v2';
   const estimatedTotalCost = nodesToExecute.reduce(
-    (sum, n) => sum + computeSingleNodeExecutionCost(n.type, n.config, settings, savedSplitCount),
+    (sum, n) =>
+      sum + computeSingleNodeExecutionCost(n.type, n.config, settings, savedSplitCount, scenarioFmt),
     0
   );
 
@@ -204,10 +217,18 @@ export async function executeScenarioTestAndPersist(params: {
       'Europe/Moscow'
   ).trim() || 'Europe/Moscow';
 
+  const topicNodeForCtx = nodes.find(
+    (n) =>
+      n.enabled !== false &&
+      (n.type === 'ai_generate_topic' || n.type === 'ai_generate_topic_fast') &&
+      String(n.config?.topicCategory || '').trim()
+  );
+
   const runningContext: Record<string, any> = {
     category:
-      activeScenario?.category ||
+      String(topicNodeForCtx?.config?.topicCategory || '').trim() ||
       activeScenario?.topicCategory ||
+      activeScenario?.category ||
       params.context?.category ||
       'Технологии и нейросети',
     messageFormat: activeScenario?.messageFormat || 'v2',
@@ -231,10 +252,16 @@ export async function executeScenarioTestAndPersist(params: {
       (n) => n.id !== params.targetNodeId
     );
     upstreamChain.forEach((upNode) => {
+      const configuredUpCat =
+        upNode.type === 'ai_generate_topic' || upNode.type === 'ai_generate_topic_fast'
+          ? String(upNode.config?.topicCategory || '').trim()
+          : '';
       const saved = existingDbResults[upNode.id]?.output;
+      if (configuredUpCat) runningContext.category = configuredUpCat;
       if (!saved) return;
       if (saved.topic) runningContext.topic = saved.topic;
       if (saved.title) runningContext.title = saved.title;
+      if (saved.category && !configuredUpCat) runningContext.category = saved.category;
       if (saved.text) runningContext.text = saved.text;
       if (saved.imagePrompt || saved.prompt) {
         runningContext.imagePrompt = saved.imagePrompt || saved.prompt;
@@ -261,6 +288,9 @@ export async function executeScenarioTestAndPersist(params: {
       }
       if (saved.linkPreviewEnabled !== undefined) {
         runningContext.linkPreviewEnabled = saved.linkPreviewEnabled;
+      }
+      if (saved.includeTitleInPost !== undefined) {
+        runningContext.includeTitleInPost = false;
       }
       if (saved.signature) runningContext.signature = saved.signature;
       if (saved.inlineButtons) runningContext.inlineButtons = saved.inlineButtons;
@@ -311,58 +341,63 @@ export async function executeScenarioTestAndPersist(params: {
     }))
   });
 
-  for (let i = 0; i < nodesToExecute.length; i++) {
-    const stepNode = nodesToExecute[i];
-    const stepTitle = stepNode.title || 'Шаг сценария';
-    let highestStepPct = 8;
+  try {
+    for (let i = 0; i < nodesToExecute.length; i++) {
+      throwIfAborted(signal);
+      const stepNode = nodesToExecute[i];
+      const stepTitle = stepNode.title || 'Шаг сценария';
+      let highestStepPct = 8;
 
-    onEvent?.({
-      type: 'step_start',
-      stepIndex: i,
-      totalSteps,
-      nodeId: stepNode.id,
-      nodeTitle: stepTitle,
-      nodeType: stepNode.type,
-      stepPercent: highestStepPct,
-      percent: monotonicPct(((i + 0.08) / totalSteps) * 100),
-      detail: `Выполняется шаг ${i + 1} из ${totalSteps}: «${stepTitle}»...`
-    });
-
-    const emitSubProgress = (frac: number, detail: string) => {
-      const clampedFrac = Math.min(0.96, Math.max(0.1, frac));
-      highestStepPct = Math.max(highestStepPct, Math.round(clampedFrac * 100));
       onEvent?.({
-        type: 'step_progress',
+        type: 'step_start',
         stepIndex: i,
         totalSteps,
         nodeId: stepNode.id,
         nodeTitle: stepTitle,
+        nodeType: stepNode.type,
         stepPercent: highestStepPct,
-        percent: monotonicPct(((i + clampedFrac) / totalSteps) * 100),
-        detail
+        percent: monotonicPct(((i + 0.08) / totalSteps) * 100),
+        detail: `Выполняется шаг ${i + 1} из ${totalSteps}: «${stepTitle}»...`
       });
-    };
 
-    const stopTicker = startSmoothStepTicker(emitSubProgress, stepTitle, stepNode.type);
-    let stepRes;
-    try {
-      stepRes = await executeSingleScenarioNode({
-        node: stepNode,
-        runningContext,
-        nodeOutputsMap,
-        edges,
-        allNodes: nodes,
-        cleanUserId,
-        settings,
-        isTestRun: true,
-        allowLivePublishInTest: Boolean(params.allowLivePublish),
-        runStartedAt,
-        scenarioMeta: activeScenario,
-        onSubProgress: emitSubProgress
-      });
-    } finally {
-      stopTicker();
-    }
+      const emitSubProgress = (frac: number, detail: string) => {
+        if (signal?.aborted) return;
+        const clampedFrac = Math.min(0.96, Math.max(0.1, frac));
+        highestStepPct = Math.max(highestStepPct, Math.round(clampedFrac * 100));
+        onEvent?.({
+          type: 'step_progress',
+          stepIndex: i,
+          totalSteps,
+          nodeId: stepNode.id,
+          nodeTitle: stepTitle,
+          stepPercent: highestStepPct,
+          percent: monotonicPct(((i + clampedFrac) / totalSteps) * 100),
+          detail
+        });
+      };
+
+      const stopTicker = startSmoothStepTicker(emitSubProgress, stepTitle, stepNode.type);
+      let stepRes;
+      try {
+        stepRes = await executeSingleScenarioNode({
+          node: stepNode,
+          runningContext,
+          nodeOutputsMap,
+          edges,
+          allNodes: nodes,
+          cleanUserId,
+          settings,
+          isTestRun: true,
+          allowLivePublishInTest: Boolean(params.allowLivePublish),
+          runStartedAt,
+          scenarioMeta: activeScenario,
+          onSubProgress: emitSubProgress,
+          signal
+        });
+      } finally {
+        stopTicker();
+      }
+      throwIfAborted(signal);
 
     nodeOutputsMap[stepNode.id] = stepRes.output;
     actualChargedTotal += stepRes.actualCost;
@@ -415,30 +450,46 @@ export async function executeScenarioTestAndPersist(params: {
       record: patchResults[stepNode.id]
     });
 
-    // If testing a chain through a logic_filter node and the edge to the next node is on the opposite branch, note it clearly
-    if (testMode === 'chain' && stepNode.type === 'logic_filter' && i < nodesToExecute.length - 1) {
-      const nextInChain = nodesToExecute[i + 1];
-      const connectingEdge = edges.find(
-        (e) => e.sourceNodeId === stepNode.id && e.targetNodeId === nextInChain.id
-      );
-      if (connectingEdge) {
-        const edgeBranch =
-          connectingEdge.branch === 'no' || connectingEdge.sourceHandle === 'no' ? 'no' : 'yes';
-        if (stepRes.branchTaken && edgeBranch !== stepRes.branchTaken) {
-          const skipMsg = `Блок условия направил выполнение по ветке «${
-            stepRes.branchTaken === 'yes' ? 'Да' : 'Нет'
-          }» — целевой блок находится на противоположной ветке.`;
-          stepMessages.push(skipMsg);
-          const skippedIds = nodesToExecute.slice(i + 1).map((sn) => sn.id);
-          onEvent?.({
-            type: 'step_skipped',
-            skippedIds,
-            detail: skipMsg
-          });
-          break;
+      // If testing a chain through a logic_filter node and the edge to the next node is on the opposite branch, note it clearly
+      if (testMode === 'chain' && stepNode.type === 'logic_filter' && i < nodesToExecute.length - 1) {
+        const nextInChain = nodesToExecute[i + 1];
+        const connectingEdge = edges.find(
+          (e) => e.sourceNodeId === stepNode.id && e.targetNodeId === nextInChain.id
+        );
+        if (connectingEdge) {
+          const edgeBranch =
+            connectingEdge.branch === 'no' || connectingEdge.sourceHandle === 'no' ? 'no' : 'yes';
+          if (stepRes.branchTaken && edgeBranch !== stepRes.branchTaken) {
+            const skipMsg = `Блок условия направил выполнение по ветке «${
+              stepRes.branchTaken === 'yes' ? 'Да' : 'Нет'
+            }» — целевой блок находится на противоположной ветке.`;
+            stepMessages.push(skipMsg);
+            const skippedIds = nodesToExecute.slice(i + 1).map((sn) => sn.id);
+            onEvent?.({
+              type: 'step_skipped',
+              skippedIds,
+              detail: skipMsg
+            });
+            break;
+          }
         }
       }
     }
+  } catch (err: any) {
+    const aborted = isScenarioAbortedError(err) || Boolean(signal?.aborted);
+    if (aborted) {
+      const stopErr = isScenarioAbortedError(err)
+        ? err
+        : new ScenarioAbortedError();
+      onEvent?.({
+        type: 'stopped',
+        message: stopErr.message,
+        cost: 0,
+        noCharge: true
+      });
+      throw stopErr;
+    }
+    throw err;
   }
 
   let updatedBalance = user?.balance;

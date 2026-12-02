@@ -9,6 +9,8 @@ import {
 } from '../client/protalkPlatformApi';
 import { PG_TABLES } from './tableDefinitions';
 import { SCENARIO_PROMPTS_SEED } from '../../scenarios/prompts/scenarioPromptsSeed';
+import { DEFAULT_ECOSYSTEM_CONFIG } from '../../../shared/ecosystemProductsConfig';
+import { syncSystemTemplatesToCloudPg } from '../../templates/systemTemplatesSync';
 
 /**
  * Ensures all 50 application tables, extended columns on file_folders / file_storage,
@@ -109,6 +111,7 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
       await Promise.all(
         slice.map(async (tbl) => {
           await pgQuery(tbl.ddl).catch(() => null);
+          existingTables.add(tbl.name.toLowerCase());
           if (tbl.indexes && tbl.indexes.length > 0) {
             for (const idxSql of tbl.indexes) {
               await pgQuery(idxSql).catch(() => null);
@@ -136,14 +139,54 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
         { safeMode: true }
       );
       const existingPostsCols = new Set((postsColsRes.rows || []).map((r) => String(r.column_name).toLowerCase()));
-      if (!existingPostsCols.has('audio_format') || !existingPostsCols.has('protect_content') || !existingPostsCols.has('link_preview_enabled')) {
+      if (
+        !existingPostsCols.has('audio_format') ||
+        !existingPostsCols.has('protect_content') ||
+        !existingPostsCols.has('link_preview_enabled') ||
+        !existingPostsCols.has('include_title_in_post') ||
+        !existingPostsCols.has('style_id') ||
+        !existingPostsCols.has('style_meta_json')
+      ) {
         await pgQuery(`
           ALTER TABLE posts
             ADD COLUMN IF NOT EXISTS audio_format TEXT DEFAULT 'audio',
             ADD COLUMN IF NOT EXISTS audio_title TEXT,
             ADD COLUMN IF NOT EXISTS audio_performer TEXT,
             ADD COLUMN IF NOT EXISTS protect_content INT4 DEFAULT 0,
-            ADD COLUMN IF NOT EXISTS link_preview_enabled INT4 DEFAULT 1;
+            ADD COLUMN IF NOT EXISTS link_preview_enabled INT4 DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS include_title_in_post INT4 DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS style_id TEXT,
+            ADD COLUMN IF NOT EXISTS style_title TEXT,
+            ADD COLUMN IF NOT EXISTS style_category TEXT,
+            ADD COLUMN IF NOT EXISTS structure_id TEXT,
+            ADD COLUMN IF NOT EXISTS scenario_id TEXT,
+            ADD COLUMN IF NOT EXISTS image_style_id TEXT,
+            ADD COLUMN IF NOT EXISTS style_meta_json TEXT;
+        `).catch(() => null);
+      }
+    } catch {}
+  }
+
+  // Ensure extended user_post_styles columns exist in Cloud PG
+  if (existingTables.has('user_post_styles')) {
+    try {
+      const upsColsRes = await pgQuery<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'user_post_styles'`,
+        [],
+        { safeMode: true }
+      );
+      const existingUpsCols = new Set((upsColsRes.rows || []).map((r) => String(r.column_name).toLowerCase()));
+      if (!existingUpsCols.has('is_public') || !existingUpsCols.has('example_text') || !existingUpsCols.has('updated_at')) {
+        await pgQuery(`
+          ALTER TABLE user_post_styles
+            ADD COLUMN IF NOT EXISTS is_public INT4 DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS example_text TEXT,
+            ADD COLUMN IF NOT EXISTS example_media_urls TEXT,
+            ADD COLUMN IF NOT EXISTS example_needs_refresh INT4 DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS prompt_updated_at TEXT,
+            ADD COLUMN IF NOT EXISTS example_updated_at TEXT,
+            ADD COLUMN IF NOT EXISTS channel_id TEXT,
+            ADD COLUMN IF NOT EXISTS updated_at TEXT;
         `).catch(() => null);
       }
     } catch {}
@@ -164,7 +207,13 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
         !existingPfCols.has('repeat_message_format') ||
         !existingPfCols.has('audio_format') ||
         !existingPfCols.has('reminder_sent') ||
-        !existingPfCols.has('reminder_before_minutes')
+        !existingPfCols.has('reminder_before_minutes') ||
+        !existingPfCols.has('min_participants') ||
+        !existingPfCols.has('recruitment_deadline_at') ||
+        !existingPfCols.has('recruitment_closed_at') ||
+        !existingPfCols.has('recruitment_closed_notified') ||
+        !existingPfCols.has('last_reschedule_reason') ||
+        !existingPfCols.has('last_reschedule_at')
       ) {
         await pgQuery(`
           ALTER TABLE promo_folders
@@ -175,13 +224,37 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
             ADD COLUMN IF NOT EXISTS repeat_attachment_type TEXT,
             ADD COLUMN IF NOT EXISTS repeat_attachment_urls TEXT,
             ADD COLUMN IF NOT EXISTS reminder_before_minutes INT4 DEFAULT 60,
-            ADD COLUMN IF NOT EXISTS reminder_sent INT4 DEFAULT 0;
+            ADD COLUMN IF NOT EXISTS reminder_sent INT4 DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS min_participants INT4 DEFAULT 10,
+            ADD COLUMN IF NOT EXISTS recruitment_deadline_at TEXT,
+            ADD COLUMN IF NOT EXISTS recruitment_closed_at TEXT,
+            ADD COLUMN IF NOT EXISTS recruitment_closed_notified INT4 DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS last_reschedule_reason TEXT,
+            ADD COLUMN IF NOT EXISTS last_reschedule_at TEXT;
         `).catch(() => null);
       }
     } catch {}
   }
 
-  // Ensure reminder columns exist on promo_selections in Cloud PG
+  // Ensure extended promo_folder_templates columns exist in Cloud PG
+  if (existingTables.has('promo_folder_templates')) {
+    try {
+      const pftColsRes = await pgQuery<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'promo_folder_templates'`,
+        [],
+        { safeMode: true }
+      );
+      const existingPftCols = new Set((pftColsRes.rows || []).map((r) => String(r.column_name).toLowerCase()));
+      if (!existingPftCols.has('min_participants')) {
+        await pgQuery(`
+          ALTER TABLE promo_folder_templates
+            ADD COLUMN IF NOT EXISTS min_participants INT4 DEFAULT 10;
+        `).catch(() => null);
+      }
+    } catch {}
+  }
+
+  // Ensure reminder and lifecycle columns exist on promo_selections in Cloud PG
   if (existingTables.has('promo_selections')) {
     try {
       const psColsRes = await pgQuery<{ column_name: string }>(
@@ -190,11 +263,20 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
         { safeMode: true }
       );
       const existingPsCols = new Set((psColsRes.rows || []).map((r) => String(r.column_name).toLowerCase()));
-      if (!existingPsCols.has('reminder_sent') || !existingPsCols.has('reminder_before_minutes')) {
+      if (
+        !existingPsCols.has('reminder_sent') ||
+        !existingPsCols.has('reminder_before_minutes') ||
+        !existingPsCols.has('min_participants') ||
+        !existingPsCols.has('last_reschedule_reason') ||
+        !existingPsCols.has('last_reschedule_at')
+      ) {
         await pgQuery(`
           ALTER TABLE promo_selections
             ADD COLUMN IF NOT EXISTS reminder_before_minutes INT4 DEFAULT 60,
-            ADD COLUMN IF NOT EXISTS reminder_sent INT4 DEFAULT 0;
+            ADD COLUMN IF NOT EXISTS reminder_sent INT4 DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS min_participants INT4 DEFAULT 5,
+            ADD COLUMN IF NOT EXISTS last_reschedule_reason TEXT,
+            ADD COLUMN IF NOT EXISTS last_reschedule_at TEXT;
         `).catch(() => null);
       }
     } catch {}
@@ -231,6 +313,31 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
     } catch {}
   }
 
+  // Ensure email_marketing_consent & email_unsubscribe_token exist on users table in Cloud PG
+  if (existingTables.has('users')) {
+    try {
+      const usersColsRes = await pgQuery<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'`,
+        [],
+        { safeMode: true }
+      );
+      const existingUsersCols = new Set((usersColsRes.rows || []).map((r) => String(r.column_name).toLowerCase()));
+      if (
+        !existingUsersCols.has('email_marketing_consent') ||
+        !existingUsersCols.has('email_unsubscribe_token') ||
+        !existingUsersCols.has('tg_photo_unique_id')
+      ) {
+        await pgQuery(`
+          ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS email_marketing_consent INT4 DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS email_unsubscribe_token TEXT DEFAULT '',
+            ADD COLUMN IF NOT EXISTS tg_photo_unique_id TEXT DEFAULT '';
+        `).catch(() => null);
+        await pgQuery(`CREATE INDEX IF NOT EXISTS idx_users_email_unsub_token ON users(email_unsubscribe_token);`).catch(() => null);
+      }
+    } catch {}
+  }
+
   // Ensure app_version = v.1.56 in app_settings if missing
   const nowIso = new Date().toISOString();
   await pgQuery(
@@ -238,6 +345,14 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
      VALUES ('app_version', 'v.1.56', $1)
      ON CONFLICT (setting_key) DO NOTHING`,
     [nowIso]
+  ).catch(() => null);
+
+  // Seed default ecosystem_products_config once if missing (never overwrites admin edits)
+  await pgQuery(
+    `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+     VALUES ('ecosystem_products_config', $1, $2)
+     ON CONFLICT (setting_key) DO NOTHING`,
+    [JSON.stringify(DEFAULT_ECOSYSTEM_CONFIG), nowIso]
   ).catch(() => null);
 
   // One-time additive seed migration (v3) of scenario_block_prompts (never overwrites existing rows or manual edits)
@@ -357,8 +472,266 @@ export async function ensurePostgresSchemaInCloud(): Promise<void> {
         ).catch(() => null);
       }
     }
+
+    const v5MarkerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_prompts_v5_v2_single_paragraphs' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySyncedV5 = Boolean(v5MarkerRes?.rows && v5MarkerRes.rows.length > 0);
+    if (!alreadySyncedV5) {
+      const v5PromptIds = new Set([
+        'sbp_ai_generate_text_v2',
+        'sbp_beauty_post_v2',
+        'sbp_scenario_architect_create',
+        'sbp_author_style_analyze',
+        'sbp_post_editor_generate',
+        'sbp_post_editor_rewrite',
+        'sbp_post_editor_improve'
+      ]);
+      let failedV5 = 0;
+      for (const item of SCENARIO_PROMPTS_SEED) {
+        if (!v5PromptIds.has(item.id)) continue;
+        const sql = `INSERT INTO scenario_block_prompts (
+             id, node_type, prompt_type, title, description,
+             system_prompt, user_prompt_template, variables_hint, output_contract,
+             is_active, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           ON CONFLICT (node_type, prompt_type) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             system_prompt = EXCLUDED.system_prompt,
+             user_prompt_template = EXCLUDED.user_prompt_template,
+             variables_hint = EXCLUDED.variables_hint,
+             output_contract = EXCLUDED.output_contract,
+             updated_at = EXCLUDED.updated_at`;
+        const args = [
+          item.id,
+          item.node_type,
+          item.prompt_type,
+          item.title,
+          item.description,
+          item.system_prompt,
+          item.user_prompt_template,
+          item.variables_hint,
+          item.output_contract,
+          item.is_active,
+          nowIso,
+          nowIso
+        ];
+        try {
+          await pgQuery(sql, args);
+        } catch (syncErr) {
+          failedV5++;
+          console.warn(`[PostgreSQL ProTalk] v5 prompt sync failed for ${item.node_type}::${item.prompt_type}:`, syncErr);
+        }
+      }
+      if (failedV5 === 0) {
+        await pgQuery(
+          `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+           VALUES ('scenario_prompts_v5_v2_single_paragraphs', '1', $1)
+           ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
+          [nowIso]
+        ).catch(() => null);
+      }
+    }
+
+    const v6MarkerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_prompts_v6_two_step_v2_optional_beauty' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySyncedV6 = Boolean(v6MarkerRes?.rows && v6MarkerRes.rows.length > 0);
+    if (!alreadySyncedV6) {
+      const v6PromptIds = new Set([
+        'sbp_beauty_post_v2',
+        'sbp_scenario_architect_create',
+        'sbp_scenario_architect_edit'
+      ]);
+      let failedV6 = 0;
+      for (const item of SCENARIO_PROMPTS_SEED) {
+        if (!v6PromptIds.has(item.id)) continue;
+        const sql = `INSERT INTO scenario_block_prompts (
+             id, node_type, prompt_type, title, description,
+             system_prompt, user_prompt_template, variables_hint, output_contract,
+             is_active, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           ON CONFLICT (node_type, prompt_type) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             system_prompt = EXCLUDED.system_prompt,
+             user_prompt_template = EXCLUDED.user_prompt_template,
+             variables_hint = EXCLUDED.variables_hint,
+             output_contract = EXCLUDED.output_contract,
+             updated_at = EXCLUDED.updated_at`;
+        const args = [
+          item.id,
+          item.node_type,
+          item.prompt_type,
+          item.title,
+          item.description,
+          item.system_prompt,
+          item.user_prompt_template,
+          item.variables_hint,
+          item.output_contract,
+          item.is_active,
+          nowIso,
+          nowIso
+        ];
+        try {
+          await pgQuery(sql, args);
+        } catch (syncErr) {
+          failedV6++;
+          console.warn(`[PostgreSQL ProTalk] v6 prompt sync failed for ${item.node_type}::${item.prompt_type}:`, syncErr);
+        }
+      }
+      if (failedV6 === 0) {
+        await pgQuery(
+          `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+           VALUES ('scenario_prompts_v6_two_step_v2_optional_beauty', '1', $1)
+           ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
+          [nowIso]
+        ).catch(() => null);
+      }
+    }
+
+    const v7MarkerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_prompts_v7_human_antislop_v1' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySyncedV7 = Boolean(v7MarkerRes?.rows && v7MarkerRes.rows.length > 0);
+    if (!alreadySyncedV7) {
+      let failedV7 = 0;
+      for (const item of SCENARIO_PROMPTS_SEED) {
+        const sql = `INSERT INTO scenario_block_prompts (
+             id, node_type, prompt_type, title, description,
+             system_prompt, user_prompt_template, variables_hint, output_contract,
+             is_active, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           ON CONFLICT (node_type, prompt_type) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             system_prompt = EXCLUDED.system_prompt,
+             user_prompt_template = EXCLUDED.user_prompt_template,
+             variables_hint = EXCLUDED.variables_hint,
+             output_contract = EXCLUDED.output_contract,
+             updated_at = EXCLUDED.updated_at`;
+        const args = [
+          item.id,
+          item.node_type,
+          item.prompt_type,
+          item.title,
+          item.description,
+          item.system_prompt,
+          item.user_prompt_template,
+          item.variables_hint,
+          item.output_contract,
+          item.is_active,
+          nowIso,
+          nowIso
+        ];
+        try {
+          await pgQuery(sql, args);
+        } catch (syncErr) {
+          failedV7++;
+          console.warn(`[PostgreSQL ProTalk] v7 prompt sync failed for ${item.node_type}::${item.prompt_type}:`, syncErr);
+        }
+      }
+      if (failedV7 === 0) {
+        await pgQuery(
+          `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+           VALUES ('scenario_prompts_v7_human_antislop_v1', '1', $1)
+           ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
+          [nowIso]
+        ).catch(() => null);
+      }
+    }
+
+    const v8MarkerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_prompts_v8_compact_topics' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySyncedV8 = Boolean(v8MarkerRes?.rows && v8MarkerRes.rows.length > 0);
+    if (!alreadySyncedV8) {
+      const v8Ids = new Set([
+        'sbp_ai_generate_topic_with_history',
+        'sbp_ai_generate_topic_without_history',
+        'sbp_ai_generate_topic_fast_default'
+      ]);
+      let failedV8 = 0;
+      for (const item of SCENARIO_PROMPTS_SEED) {
+        if (!v8Ids.has(item.id)) continue;
+        const sql = `INSERT INTO scenario_block_prompts (
+             id, node_type, prompt_type, title, description,
+             system_prompt, user_prompt_template, variables_hint, output_contract,
+             is_active, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           ON CONFLICT (node_type, prompt_type) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             system_prompt = EXCLUDED.system_prompt,
+             user_prompt_template = EXCLUDED.user_prompt_template,
+             variables_hint = EXCLUDED.variables_hint,
+             output_contract = EXCLUDED.output_contract,
+             updated_at = EXCLUDED.updated_at`;
+        const args = [
+          item.id,
+          item.node_type,
+          item.prompt_type,
+          item.title,
+          item.description,
+          item.system_prompt,
+          item.user_prompt_template,
+          item.variables_hint,
+          item.output_contract,
+          item.is_active,
+          nowIso,
+          nowIso
+        ];
+        try {
+          await pgQuery(sql, args);
+        } catch (syncErr) {
+          failedV8++;
+          console.warn(`[PostgreSQL ProTalk] v8 compact topic sync failed for ${item.node_type}::${item.prompt_type}:`, syncErr);
+        }
+      }
+      if (failedV8 === 0) {
+        await pgQuery(
+          `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+           VALUES ('scenario_prompts_v8_compact_topics', '1', $1)
+           ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
+          [nowIso]
+        ).catch(() => null);
+      }
+    }
   } catch (seedErr) {
     console.warn('[PostgreSQL ProTalk] Non-fatal scenario_block_prompts seed warning:', seedErr);
+  }
+
+  // Seed & upgrade lively human templates catalog into Cloud PG generation_templates
+  if (existingTables.has('generation_templates')) {
+    try {
+      const tplV2Marker = await pgQuery<{ setting_value: string }>(
+        `SELECT setting_value FROM app_settings WHERE setting_key = 'human_templates_v2_deep_202612' LIMIT 1`,
+        [],
+        { safeMode: true }
+      );
+      if (!tplV2Marker?.rows?.length) {
+        const failedTpl = await syncSystemTemplatesToCloudPg({ overwriteSystem: true });
+        if (failedTpl === 0) {
+          await pgQuery(
+            `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+             VALUES ('human_templates_v1_seeded', '1', $1), ('human_templates_v2_deep_202612', '1', $1)
+             ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
+            [nowIso]
+          ).catch(() => null);
+        }
+      }
+    } catch (tplErr) {
+      console.warn('[PostgreSQL ProTalk] generation_templates seed warning:', tplErr);
+    }
   }
 }
 
@@ -393,7 +766,15 @@ export async function setupProTalkTriggersCronAndEdge(): Promise<{
       'app_settings',
       'system_configs',
       'push_subscriptions',
-      'push_notification_settings'
+      'push_notification_settings',
+      'admin_mailings',
+      'admin_mailing_recipients',
+      'admin_external_bots',
+      'admin_external_tg_users',
+      'admin_cold_email_lists',
+      'admin_cold_email_contacts',
+      'generation_templates',
+      'user_post_styles'
     ];
 
     for (const table of triggerTables) {

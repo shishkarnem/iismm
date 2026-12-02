@@ -17,12 +17,14 @@ import AdminPage from '../pages/AdminPage';
 import Channels from '../pages/Channels';
 import ProfileHeader from './ProfileHeader';
 import { TelegramIdLinkCard } from './profile/TelegramIdLinkCard';
+import BillingTransactionsSection, { formatBillingDateTime } from './profile/BillingTransactionsSection';
+import { ReferralPartnerSection, ReferralStatsData } from './profile/ReferralPartnerSection';
 import { getGroupedTimezones } from '../utils/timezones';
 import { ImageBuilderModal } from './image-builder';
 import { getNormalizedTariffName, canUseOtryv } from '../utils/tariff/tariffUtils';
 import { TariffGateBanner, TariffGateModal } from './tariffs/TariffGateBanner';
 import { redirectToRobokassaPayment, RECURRING_CONSENT_LABEL } from '../utils/payment/robokassaRedirect';
-import { BRAND_ASSETS, GALLERY_AVATAR_POOL, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_AVATAR_POOL, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../constants/proTalkStorage';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { computeTopupIirkyAmount, formatIirkyWord } from '../shared/pricingConfig';
 import { PWAInstallCard } from './pwa/PWAInstallCard';
@@ -224,7 +226,18 @@ export default function ProfileAndOnboarding({
     tariff_expires_at: (user.tariff_expires_at ?? null),
     tariff_assigned_at: (user.tariff_assigned_at ?? null),
     tariff_duration_days: (user.tariff_duration_days ?? 30),
-    auto_renew_tariff: (user.auto_renew_tariff ?? 1)
+    auto_renew_tariff: (user.auto_renew_tariff ?? 1),
+    tariffMonthlyIirky: (user.tariffMonthlyIirky ?? null),
+    nextIirkyRenewalAt: (user.nextIirkyRenewalAt ?? null),
+    nextIirkyRenewalAmount: (user.nextIirkyRenewalAmount ?? null),
+    timezone: (user.timezone || 'Europe/Moscow'),
+    email_marketing_consent: (
+      user.email_marketing_consent !== undefined
+        ? user.email_marketing_consent
+        : user.emailMarketingConsent === false
+        ? 0
+        : 1
+    )
   });
 
   const [syncingBalances, setSyncingBalances] = useState(false);
@@ -559,8 +572,15 @@ export default function ProfileAndOnboarding({
   const [editEmail, setEditEmail] = useState(user.email || 'shishkarnem@gmail.com');
   const [editTelegramUsername, setEditTelegramUsername] = useState(user.telegramUsername || '@shishkarnem');
   const [editTimezone, setEditTimezone] = useState(user.timezone || 'Europe/Moscow');
-  const [editAvatarChoice, setEditAvatarChoice] = useState<'telegram' | 'custom'>(user.userAvatar ? 'custom' : 'telegram');
-  const [customAvatarUrl, setCustomAvatarUrl] = useState(user.userAvatar || (user as any).user_avatar || '');
+  const rawUserAvatarInit = normalizeProTalkMediaUrl(user.userAvatar || (user as any).user_avatar || '');
+  const initialCustomAvatar = !isDefaultBrandAvatarUrl(rawUserAvatarInit) ? rawUserAvatarInit : '';
+  const [editAvatarChoice, setEditAvatarChoice] = useState<'telegram' | 'custom'>(initialCustomAvatar ? 'custom' : 'telegram');
+  const [customAvatarUrl, setCustomAvatarUrl] = useState(initialCustomAvatar);
+  const [editEmailMarketingConsent, setEditEmailMarketingConsent] = useState<boolean>(
+    user.email_marketing_consent !== undefined
+      ? Number(user.email_marketing_consent) !== 0
+      : user.emailMarketingConsent !== false
+  );
   const [isAvatarBuilderOpen, setIsAvatarBuilderOpen] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editMsg, setEditMsg] = useState('');
@@ -570,6 +590,18 @@ export default function ProfileAndOnboarding({
       setEditTimezone(user.timezone);
     }
   }, [user.timezone]);
+
+  React.useEffect(() => {
+    const rawConsent =
+      liveProfile?.email_marketing_consent !== undefined
+        ? liveProfile.email_marketing_consent
+        : user.email_marketing_consent !== undefined
+        ? user.email_marketing_consent
+        : user.emailMarketingConsent;
+    if (rawConsent !== undefined && rawConsent !== null) {
+      setEditEmailMarketingConsent(rawConsent === true || Number(rawConsent) !== 0);
+    }
+  }, [liveProfile?.email_marketing_consent, user.email_marketing_consent, user.emailMarketingConsent]);
 
   const handleModalCustomAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -706,8 +738,6 @@ export default function ProfileAndOnboarding({
   };
 
   // Referral Promo Post states
-  const [promoChannel, setPromoChannel] = useState<'tg' | 'vk' | 'wa' | 'setka' | 'ok'>('tg');
-  const [promoCopied, setPromoCopied] = useState(false);
   const [selectedPromoChannelId, setSelectedPromoChannelId] = useState<string>('');
   const [isPublishingPromo, setIsPublishingPromo] = useState(false);
   const [promoPublishStatus, setPromoPublishStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -887,8 +917,10 @@ export default function ProfileAndOnboarding({
         ? editTelegramUsername.trim() 
         : `@${editTelegramUsername.trim()}`;
 
-      const finalAvatar = editAvatarChoice === 'custom' ? customAvatarUrl : '';
-      const finalPhoto = editAvatarChoice === 'custom' ? customAvatarUrl : (user.photoUrl || '');
+      const cleanCustomAvatar = !isDefaultBrandAvatarUrl(customAvatarUrl) ? customAvatarUrl : '';
+      const cleanTgPhoto = !isDefaultBrandAvatarUrl(user.photoUrl) ? (user.photoUrl || '') : '';
+      const finalAvatar = editAvatarChoice === 'custom' ? cleanCustomAvatar : '';
+      const finalPhoto = editAvatarChoice === 'custom' ? (cleanCustomAvatar || cleanTgPhoto) : cleanTgPhoto;
 
       const res = await fetch(`/api/users/${user.id}`, {
         method: 'PUT',
@@ -900,7 +932,8 @@ export default function ProfileAndOnboarding({
           userAvatar: finalAvatar,
           user_avatar: finalAvatar,
           photoUrl: finalPhoto,
-          timezone: editTimezone
+          timezone: editTimezone,
+          emailMarketingConsent: editEmailMarketingConsent
         })
       });
       const data = await res.json();
@@ -909,6 +942,13 @@ export default function ProfileAndOnboarding({
         setEditSaving(false);
         return;
       }
+      const consentInt = editEmailMarketingConsent ? 1 : 0;
+      setLiveProfile((prev: any) => ({
+        ...prev,
+        timezone: editTimezone,
+        email_marketing_consent: consentInt,
+        emailMarketingConsent: editEmailMarketingConsent
+      }));
       const updatedUser: UserAccount = {
         ...user,
         name: editName.trim(),
@@ -918,7 +958,9 @@ export default function ProfileAndOnboarding({
         userAvatar: finalAvatar,
         timezone: editTimezone,
         photoUrl: finalPhoto,
-        avatarUrl: finalPhoto || user.avatarUrl
+        avatarUrl: finalPhoto || user.avatarUrl,
+        emailMarketingConsent: editEmailMarketingConsent,
+        email_marketing_consent: consentInt
       };
       if (onUpdateUser) onUpdateUser(updatedUser);
       setEditMsg('🎉 Данные профиля успешно сохранены в базе данных!');
@@ -1221,13 +1263,7 @@ export default function ProfileAndOnboarding({
   const [voiceInputSimulated, setVoiceInputSimulated] = useState(false);
 
   // 6. REFERRAL PROGRAM ENGINE
-  const [referralStats, setReferralStats] = useState<{
-    referralLink: string;
-    referralRewardBalance: number;
-    invitedCount: number;
-    invitedUsers: Array<{ id: string; telegramId?: number; firstName: string; username?: string; photoUrl?: string; createdAt: string }>;
-    referredBy?: { telegramId: number; firstName: string; username?: string } | null;
-  } | null>(null);
+  const [referralStats, setReferralStats] = useState<ReferralStatsData | null>(null);
 
   React.useEffect(() => {
     if (activeTab === 'referrals' && user) {
@@ -1774,6 +1810,18 @@ export default function ProfileAndOnboarding({
           setEditEmail(user.email || '');
           setEditTelegramUsername(user.telegramUsername || '@shishkarnem');
           setCustomAvatarUrl(user.avatarUrl || user.userAvatar || '');
+          setEditTimezone(liveProfile.timezone || user.timezone || 'Europe/Moscow');
+          const rawConsent =
+            liveProfile?.email_marketing_consent !== undefined
+              ? liveProfile.email_marketing_consent
+              : user.email_marketing_consent !== undefined
+              ? user.email_marketing_consent
+              : user.emailMarketingConsent;
+          setEditEmailMarketingConsent(
+            rawConsent === undefined || rawConsent === null
+              ? true
+              : rawConsent === true || Number(rawConsent) !== 0
+          );
           setEditMsg('');
           setIsEditProfileOpen(true);
         }}
@@ -2403,53 +2451,11 @@ export default function ProfileAndOnboarding({
           </div>
 
           {/* 2. BILLING TRANSACTIONS SECTION */}
-          <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 rounded-3xl p-5 sm:p-6 border border-pink-200/80 shadow-xs space-y-4 text-left">
-            <div className="flex items-center justify-between border-b border-pink-200/80 pb-2">
-              <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-pink-500" />
-                <span className="text-multicolor-gradient">Билинг платежей и транзакции</span>
-              </h3>
-              <button
-                type="button"
-                onClick={fetchTransactions}
-                className="text-sm text-pink-600 hover:text-pink-800 font-bold flex items-center gap-1 cursor-pointer"
-                title="Обновить историю транзакций из базы данных PostgreSQL"
-              >
-                <RefreshCw size={13} />
-                <span>Обновить</span>
-              </button>
-            </div>
-            
-            {/* Billing items feed */}
-            <div className="space-y-2 max-h-[260px] overflow-y-auto no-scrollbar pt-1 font-medium">
-              {transactionsList.length === 0 ? (
-                <div className="p-4 bg-white/80 rounded-xl border border-pink-200/60 text-center text-slate-600 text-sm">
-                  История операций пуста
-                </div>
-              ) : (
-                transactionsList.map((bill: any) => (
-                  <div key={bill.id} className="p-2.5 bg-white/90 rounded-xl border border-pink-200/80 flex items-center justify-between gap-3 text-sm shadow-xs">
-                    <div className="space-y-0.5 min-w-0 flex-1">
-                      <span className="block truncate text-sm text-slate-900 leading-tight font-bold">{bill.description || bill.desc}</span>
-                      <div className="flex items-center gap-2 text-sm text-slate-500 font-mono">
-                        <span>{bill.date || (bill.createdAt ? new Date(bill.createdAt).toLocaleDateString('ru-RU') : 'Сегодня')}</span>
-                        <span>•</span>
-                        <span className="text-slate-700 font-bold">{bill.status || 'Завершено'}</span>
-                      </div>
-                    </div>
-                    
-                    <div className="text-right shrink-0">
-                      <span className={`font-mono text-sm font-bold block ${
-                        bill.type === 'in' ? 'text-multicolor-gradient font-extrabold' : 'text-rose-600'
-                      }`}>
-                        {bill.amount}
-                      </span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <BillingTransactionsSection
+            transactions={transactionsList}
+            timezone={liveProfile.timezone || user.timezone}
+            onRefresh={fetchTransactions}
+          />
 
           {/* 2.5 CURRENT SUBSCRIPTION & AUTO-RENEWAL STATUS CARD */}
           {(() => {
@@ -2458,10 +2464,30 @@ export default function ProfileAndOnboarding({
             const isPaidActivePlan = activePlanLabel !== 'Старт';
             const autoRenewEnabled = Boolean(liveProfile.auto_renew_tariff ?? 1);
             const paidSubBalance = Math.max(0, Number(liveProfile.balance_pay || 0) + Number(liveProfile.balance_admin || 0));
+            const fallbackMonthlyByPlan =
+              activePlanLabel === 'Старт'
+                ? 300
+                : activePlanLabel === 'Разгон'
+                ? 990
+                : activePlanLabel === 'Отрыв'
+                ? 4900
+                : 15000;
+            const renewalAmount = Number(
+              liveProfile.nextIirkyRenewalAmount ??
+                user.nextIirkyRenewalAmount ??
+                (isPaidActivePlan ? (autoRenewEnabled ? fallbackMonthlyByPlan : 300) : 300)
+            );
+            const rawNextRenewalAt =
+              liveProfile.nextIirkyRenewalAt ||
+              user.nextIirkyRenewalAt ||
+              (isPaidActivePlan ? (liveProfile.tariff_expires_at || user.tariff_expires_at) : null);
+            const nextRenewalLabel = rawNextRenewalAt
+              ? formatBillingDateTime(rawNextRenewalAt, liveProfile.timezone || user.timezone)
+              : 'Через 30 дней после последнего начисления';
 
             return (
               <div className="bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-pink-300 shadow-sm text-left flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1.5 min-w-0">
+                <div className="space-y-2.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[14px] font-bold text-slate-700">Ваш текущий тариф:</span>
                     <span className="px-3 py-0.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-xs">
@@ -2471,8 +2497,28 @@ export default function ProfileAndOnboarding({
                       {isPaidActivePlan && activeExpFormatted ? `Действует до ${activeExpFormatted}` : 'Бессрочно (300 ИИрок каждый месяц)'}
                     </span>
                   </div>
+
+                  {/* Next ИИрок renewal info box */}
+                  <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[14px]">
+                    <div className="space-y-0.5">
+                      <span className="text-slate-600 font-semibold block">Следующее обновление ИИрок:</span>
+                      <span className="text-slate-900 font-extrabold font-mono block">{nextRenewalLabel}</span>
+                    </div>
+                    <div className="space-y-0.5">
+                      <span className="text-slate-600 font-semibold block">Размер обновления по тарифу:</span>
+                      <span className="font-extrabold font-mono bg-gradient-to-r from-sky-600 via-pink-600 to-orange-500 bg-clip-text text-transparent block">
+                        +{renewalAmount.toLocaleString('ru-RU')} ИИрок
+                      </span>
+                    </div>
+                  </div>
+
                   <p className="text-[14px] text-slate-700 font-medium leading-relaxed break-words">
-                    Оплаченный баланс для подключения и автопродления тарифов: <strong className="text-slate-900 font-mono">{paidSubBalance.toLocaleString('ru-RU')} ИИрок</strong>. При окончании оплаченного периода система проверит автопродление или переведёт профиль на бесплатный тариф «Старт».
+                    Оплаченный баланс для подключения и автопродления тарифов: <strong className="text-slate-900 font-mono">{paidSubBalance.toLocaleString('ru-RU')} ИИрок</strong>.{' '}
+                    {isPaidActivePlan
+                      ? autoRenewEnabled
+                        ? `При окончании периода система автоматически продлит тариф «${activePlanLabel}» и начислит +${fallbackMonthlyByPlan.toLocaleString('ru-RU')} ИИрок при достаточном оплаченном балансе.`
+                        : 'Автопродление отключено — по завершении периода профиль вернётся на бесплатный тариф «Старт» с ежемесячным начислением +300 ИИрок.'
+                      : 'По тарифу «Старт» пакет +300 ИИрок начисляется каждые 30 дней.'}
                   </p>
                 </div>
 
@@ -3898,325 +3944,21 @@ export default function ProfileAndOnboarding({
       )}
 
       {/* --- TAB CONTENT: REFERRALS ENGINE --- */}
-      {activeTab === 'referrals' && (() => {
-        const currentOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://iismm.ru';
-        const refUserId = user.telegramId || user.id || '16926299042';
-        const webRefLink = `${currentOrigin}/?ref=${refUserId}`;
-        const tgRefLink = referralStats?.referralLink || `https://t.me/IIrkiBot/app?startapp=${refUserId}`;
-
-        const promoPosts: Record<string, { channelName: string; text: string; shareUrl?: string }> = {
-          tg: {
-            channelName: 'Telegram',
-            text: `🔥 Делюсь крутым сервисом для автопостинга и генерации контента с искусственным интеллектом — ИИSMM!\n\n🤖 Автоматически создает посты, пишет сильные тексты, генерирует обложки и делает мгновенный кросспостинг в Telegram, ВК, Сетку и еще 10+ соцсетей в один клик.\n\n🎁 Забирайте 300 ИИрок бонусом на баланс при регистрации:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`,
-            shareUrl: `https://t.me/share/url?url=${encodeURIComponent(tgRefLink)}&text=${encodeURIComponent(`🔥 Попробуй ИИSMM — умный автопостинг и генерация контента с ИИ. Дарим 300 ИИрок!\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`)}`
-          },
-          vk: {
-            channelName: 'ВКонтакте',
-            text: `🔥 Рекомендую ИИSMM — мощную платформу для автопостинга и генерации контента с искусственным интеллектом!\n\nГенерирует контент-планы, пишет посты, создает нейроиллюстрации и публикует во все соцсети на автомате.\n\n🎁 Получи 300 ИИрок бонусом на баланс при регистрации:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`,
-            shareUrl: `https://vk.com/share.php?url=${encodeURIComponent(webRefLink)}&title=${encodeURIComponent('ИИSMM — Умный автопостинг и контент-генератор с ИИ')}`
-          },
-          wa: {
-            channelName: 'WhatsApp',
-            text: `Привет! Нашел классный сервис ИИSMM для автоматического ведения соцсетей и создания постов нейросетью.\n\n🎁 Переходи по ссылке и забирай 300 ИИрок на баланс в подарок:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`,
-            shareUrl: `https://api.whatsapp.com/send?text=${encodeURIComponent(`Привет! Нашел классный сервис ИИSMM для автоматического ведения соцсетей и создания постов нейросетью. Переходи по ссылке и забирай 300 ИИрок на баланс в подарок:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`)}`
-          },
-          setka: {
-            channelName: 'Сетка',
-            text: `🚀 Автоматизируйте создание контента и кросспостинг с ИИSMM!\n\nИскусственный интеллект готовит регулярные посты, подбирает обложки и публикует в Сетку и Telegram.\n\n🎁 Регистрируйтесь и получайте +300 ИИрок на баланс:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`
-          },
-          ok: {
-            channelName: 'Одноклассники',
-            text: `Друзья, делюсь сервисом ИИSMM для удобного ведения групп и каналов с помощью искусственного интеллекта.\n\n🎁 Попробуйте бесплатно, при регистрации дарят 300 ИИрок на баланс:\n📱 В Telegram Mini App: ${tgRefLink}\n🌐 В браузере (веб-версия): ${webRefLink}`,
-            shareUrl: `https://connect.ok.ru/offer?url=${encodeURIComponent(webRefLink)}&title=${encodeURIComponent('ИИSMM — Автопостинг с ИИ')}`
-          }
-        };
-
-        const activePromo = promoPosts[promoChannel] || promoPosts.tg;
-
-        return (
-          <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-pink-300 shadow-md text-left space-y-6">
-            <div className="border-b border-pink-200/80 pb-3 flex flex-col sm:flex-row justify-between sm:items-center gap-3">
-              <div>
-                <h3 className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-pink-500" />
-                  <span className="text-multicolor-gradient">Реферальная программа: получайте +300 ИИрок за каждого друга</span>
-                </h3>
-                <p className="text-sm text-slate-600 font-medium mt-0.5">Увеличивайте лимит ИИрок! Приглашайте друзей в сервис и получайте по +300 ИИрок за каждую новую регистрацию.</p>
-              </div>
-              <div className="px-4 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white rounded-2xl shadow-sm text-center shrink-0">
-                <span className="text-xs font-bold block opacity-90">Реферальный баланс</span>
-                <span className="text-base font-black font-mono">+{referralStats?.referralRewardBalance || user.referralRewardBalance || 0} ИИрок 🪙</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-sm font-semibold">
-              {/* Unique Link Generator */}
-              <div className="p-5 bg-white/80 border border-pink-200 rounded-2xl space-y-4 shadow-2xs">
-                {/* Link 1: Web Browser / Email */}
-                <div className="space-y-1.5">
-                  <span className="text-xs text-slate-700 font-bold flex items-center gap-1">
-                    🌐 <span>Ссылка для браузера (E-mail регистрация)</span>
-                  </span>
-                  <div className="flex gap-2">
-                    <input 
-                      type="text" 
-                      readOnly 
-                      value={webRefLink}
-                      className="flex-1 bg-white border border-pink-200 px-3 py-2 rounded-xl text-xs font-mono font-bold text-slate-700 select-all focus:outline-none"
-                    />
-                    <button 
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(webRefLink);
-                        alert(`📋 Веб-реферальная ссылка скопирована:\n${webRefLink}\nПользователи, зарегистрировавшиеся по этой ссылке, принесут вам +300 ИИрок!`);
-                      }}
-                      className="px-3.5 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition-all shrink-0 text-sm shadow-xs"
-                    >
-                      <Copy className="w-4 h-4" />
-                      <span>Копировать</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Link 2: Telegram Mini App */}
-                <div className="space-y-1.5 pt-2 border-t border-pink-200/60">
-                  <span className="text-xs text-slate-700 font-bold flex items-center gap-1">
-                    📱 <span>Ссылка для Telegram Mini App</span>
-                  </span>
-                  <div className="flex gap-2">
-                    <input 
-                      type="text" 
-                      readOnly 
-                      value={tgRefLink}
-                      className="flex-1 bg-white border border-pink-200 px-3 py-2 rounded-xl text-xs font-mono font-bold text-slate-700 select-all focus:outline-none"
-                    />
-                    <button 
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(tgRefLink);
-                        alert(`📋 Telegram-реферальная ссылка скопирована:\n${tgRefLink}`);
-                      }}
-                      className="px-3.5 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition-all shrink-0 text-sm shadow-xs"
-                    >
-                      <Copy className="w-4 h-4" />
-                      <span>Копировать</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-3.5 bg-pink-50/80 border border-pink-200 text-xs text-slate-800 leading-relaxed rounded-xl space-y-1.5">
-                  <p>🎁 <strong>Условия начисления:</strong> Отправьте любую из ссылок другу или опубликуйте в канале. При регистрации реферала по правилам через E-mail или Telegram вам автоматически начислится <strong>+300 ИИрок 🪙</strong> на баланс!</p>
-                  {referralStats?.referredBy && (
-                    <p className="pt-1.5 text-slate-600 font-medium border-t border-pink-200">
-                      🤝 Вы были приглашены пользователем:{" "}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetId = (referralStats.referredBy as any)?.telegramId || (referralStats.referredBy as any)?.id || '16926299042';
-                          window.history.pushState(null, '', `/social/${targetId}`);
-                          window.dispatchEvent(new Event('popstate'));
-                        }}
-                        className="font-bold underline text-pink-600 hover:text-pink-800 cursor-pointer"
-                      >
-                        {referralStats.referredBy.firstName}
-                      </button>{" "}
-                      ({referralStats.referredBy.username ? `@${referralStats.referredBy.username}` : referralStats.referredBy.telegramId})
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Referrals tracker & list */}
-              <div className="p-5 bg-white/80 border border-pink-200 rounded-2xl space-y-3 shadow-2xs">
-                <div className="flex justify-between items-center border-b border-pink-200/70 pb-2">
-                  <span className="text-sm font-bold text-slate-900 block">Приглашенные пользователи ({referralStats?.invitedCount || 0})</span>
-                </div>
-                
-                <div className="space-y-2 max-h-64 overflow-y-auto no-scrollbar">
-                  {referralStats?.invitedUsers && referralStats.invitedUsers.length > 0 ? (
-                    referralStats.invitedUsers.map((r, idx) => (
-                      <div 
-                        key={idx} 
-                        onClick={() => {
-                          const targetId = r.telegramId || r.id;
-                          if (targetId) {
-                            window.history.pushState(null, '', `/social/${targetId}`);
-                            window.dispatchEvent(new Event('popstate'));
-                          }
-                        }}
-                        className="p-3 bg-white/90 hover:bg-white transition-colors cursor-pointer rounded-xl border border-pink-200/80 flex items-center justify-between shadow-xs"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-400 via-pink-500 to-orange-400 text-white font-bold text-xs flex items-center justify-center font-mono shrink-0">
-                            {r.firstName ? r.firstName[0].toUpperCase() : 'U'}
-                          </div>
-                          <div className="space-y-0.5 text-left">
-                            <strong className="text-slate-800 block text-xs hover:text-pink-600 transition-colors">{r.firstName}</strong>
-                            <span className="text-xs text-slate-500 font-mono">
-                              {r.username ? `@${r.username}` : `ID: ${r.telegramId || r.id}`} • {new Date(r.createdAt).toLocaleDateString('ru-RU')}
-                            </span>
-                          </div>
-                        </div>
-
-                        <span className="text-pink-600 font-extrabold text-xs flex items-center gap-0.5 bg-pink-50 px-2.5 py-1 rounded-lg border border-pink-200 shrink-0">
-                          <Check className="w-3.5 h-3.5" /> +300 ИИрок
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="p-6 bg-pink-50/40 rounded-2xl border border-dashed border-pink-200 text-center space-y-2">
-                      <Users className="w-8 h-8 text-pink-300 mx-auto" />
-                      <p className="text-sm text-slate-600 font-medium">У вас пока нет приглашенных пользователей.</p>
-                      <p className="text-xs text-slate-500">Скопируйте реферальную ссылку и отправьте друзьям, чтобы получить по +300 ИИрок!</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Social Media Ready-Made Promo Post Section */}
-            <div className="p-5 bg-white/80 border border-pink-200 rounded-2xl space-y-4 shadow-2xs text-left">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-pink-200/70 pb-3">
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-pink-500" />
-                    <span>Готовый пост для социальных сетей</span>
-                  </h4>
-                  <p className="text-xs text-slate-600 font-medium">Выберите соцсеть, скопируйте готовый текст с обеими ссылками или сразу опубликуйте в свой канал</p>
-                </div>
-
-                {/* Channel Selector Tabs */}
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { id: 'tg', label: 'Telegram' },
-                    { id: 'vk', label: 'ВКонтакте' },
-                    { id: 'wa', label: 'WhatsApp' },
-                    { id: 'setka', label: 'Сетка' },
-                    { id: 'ok', label: 'Одноклассники' }
-                  ].map(ch => (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => setPromoChannel(ch.id as any)}
-                      className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        promoChannel === ch.id
-                          ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
-                          : 'bg-white border border-pink-200 text-slate-700 hover:bg-pink-50/50'
-                      }`}
-                    >
-                      {ch.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Post Preview Box */}
-              <div className="p-4 bg-white/90 rounded-xl border border-pink-200 shadow-inner space-y-3">
-                <div className="text-xs text-slate-800 font-medium whitespace-pre-line leading-relaxed select-text">
-                  {activePromo.text}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-pink-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(activePromo.text);
-                      setPromoCopied(true);
-                      setTimeout(() => setPromoCopied(false), 2000);
-                    }}
-                    className="px-4 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs transition-all"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>{promoCopied ? 'Скопировано! 🎉' : 'Скопировать текст поста'}</span>
-                  </button>
-
-                  {activePromo.shareUrl && (
-                    <a
-                      href={activePromo.shareUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold rounded-xl border border-pink-200 flex items-center gap-1.5 cursor-pointer transition-all shadow-2xs"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-pink-500" />
-                      <span>Поделиться в {activePromo.channelName}</span>
-                    </a>
-                  )}
-                </div>
-
-                {/* Send to Connected User Channel */}
-                <div className="pt-3 border-t border-pink-200/80 space-y-2">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <span className="text-xs text-slate-800 font-bold flex items-center gap-1.5">
-                      <Send className="w-3.5 h-3.5 text-orange-500" />
-                      <span>Отправка поста в свой Telegram-канал из базы данных:</span>
-                    </span>
-                  </div>
-
-                  {localChannels && localChannels.length > 0 ? (
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                      <select
-                        value={selectedPromoChannelId || (localChannels[0]?.id || localChannels[0]?.channelId || '')}
-                        onChange={e => setSelectedPromoChannelId(e.target.value)}
-                        className="flex-1 bg-white border border-pink-200 text-slate-800 text-xs font-bold p-2.5 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-400"
-                      >
-                        {localChannels.map(ch => (
-                          <option key={ch.id || ch.channelId} value={ch.id || ch.channelId}>
-                            {ch.title || ch.name || ch.handle || 'Канал'} ({ch.handle || ch.channelId || 'Telegram'})
-                          </option>
-                        ))}
-                      </select>
-
-                      <button
-                        type="button"
-                        disabled={isPublishingPromo}
-                        onClick={() => handlePublishPromoToOwnChannel(activePromo.text)}
-                        className="px-4 py-2.5 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-all shrink-0 disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>{isPublishingPromo ? 'Отправляем...' : 'Опубликовать в канал 🚀'}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="p-3.5 bg-pink-50/90 border border-dashed border-pink-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                      <div className="space-y-0.5">
-                        <strong className="text-slate-800 block">У вас еще нет привязанных каналов в базе данных</strong>
-                        <p className="text-slate-600 font-medium">Привяжите свой Telegram-канал, чтобы отправлять готовые посты в 1 клик</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          window.history.pushState(null, '', '/channels');
-                          window.dispatchEvent(new Event('popstate'));
-                        }}
-                        className="px-4 py-2 bg-white/90 hover:bg-white text-slate-800 font-bold rounded-xl border border-pink-300 shadow-2xs cursor-pointer shrink-0 text-xs flex items-center justify-center gap-1"
-                      >
-                        <span>Привязать канал 📢</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {promoPublishStatus && (
-                    <div className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
-                      promoPublishStatus.type === 'success' 
-                        ? 'bg-sky-50 text-sky-900 border-sky-200' 
-                        : 'bg-rose-50 text-rose-900 border-rose-200'
-                    }`}>
-                      <span>{promoPublishStatus.message}</span>
-                      <button 
-                        type="button" 
-                        onClick={() => setPromoPublishStatus(null)} 
-                        className="text-slate-400 hover:text-slate-700 font-bold px-1 cursor-pointer"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {activeTab === 'referrals' && (
+        <ReferralPartnerSection
+          userId={String(user.id || '16926299042')}
+          telegramId={user.telegramId}
+          fallbackRewardBalance={user.referralRewardBalance || 0}
+          referralStats={referralStats}
+          localChannels={localChannels}
+          selectedPromoChannelId={selectedPromoChannelId}
+          onSelectPromoChannelId={setSelectedPromoChannelId}
+          isPublishingPromo={isPublishingPromo}
+          promoPublishStatus={promoPublishStatus}
+          onClearPromoPublishStatus={() => setPromoPublishStatus(null)}
+          onPublishPromo={handlePublishPromoToOwnChannel}
+        />
+      )}
 
       {/* --- TAB CONTENT: ENTERPRISE SERVICES --- */}
       {activeTab === 'enterprise' && (
@@ -4483,6 +4225,29 @@ export default function ProfileAndOnboarding({
                       </div>
                     </div>
                   </div>
+                </div>
+
+                {/* Email Mailing Consent Setting inside Profile Editor */}
+                <div className="pt-2 border-t border-pink-300/60 space-y-2">
+                  <label className="text-[14px] text-slate-800 font-bold block">Управление email-рассылкой</label>
+                  <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editEmailMarketingConsent}
+                      onChange={(e) => setEditEmailMarketingConsent(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-pink-500 cursor-pointer shrink-0"
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <span className="block text-[14px] font-bold text-slate-900 leading-snug">
+                        Получать информационные письма и обновления сервиса на почту
+                      </span>
+                      <span className="block text-[14px] font-medium text-slate-700 leading-snug">
+                        {editEmailMarketingConsent
+                          ? 'Подписка активна: вы получаете письма о новых возможностях, акциях и рассылках.'
+                          : 'Отказ от рассылки: рекламные и информационные письма на почту отключены.'}
+                      </span>
+                    </div>
+                  </label>
                 </div>
 
                 {/* Password Change Option inside Modal */}

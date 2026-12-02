@@ -27,6 +27,7 @@ import { CollapsibleSection } from '../ui-kit/CollapsibleSection';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveActionBtn';
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { ChannelStyleAnalyzerModal } from './ChannelStyleAnalyzerModal';
+import { TemplateTilePicker } from '../templates/TemplateTilePicker';
 
 export interface PostStructureFlags {
   includeHeading: boolean;
@@ -46,7 +47,9 @@ export interface UnifiedPostGeneratorPanelProps {
 
   /** Style & prompt values */
   selectedStyleId: string;
-  onSelectStyleId: (styleId: string) => void;
+  onSelectStyleId: (styleId: string, styleTitle?: string) => void;
+  selectedStructureId?: string;
+  onSelectStructureId?: (structureId: string) => void;
   stylePromptOverride?: string;
   onStylePromptOverrideChange?: (prompt: string) => void;
 
@@ -85,6 +88,8 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
   hasMediaAttachment = false,
   selectedStyleId,
   onSelectStyleId,
+  selectedStructureId,
+  onSelectStructureId,
   stylePromptOverride,
   onStylePromptOverrideChange,
   promptValue,
@@ -136,11 +141,15 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
   }, [userId, telegramId]);
 
   const allStyles = useMemo(() => [...POST_STYLES, ...customStyles], [customStyles]);
-  const activeStyle =
-    allStyles.find(s => s.id === selectedStyleId || s.title === selectedStyleId) || allStyles[0];
+  const isNoneStyleSelected = selectedStyleId === 'none';
+  const activeStyle = isNoneStyleSelected
+    ? null
+    : allStyles.find(s => s.id === selectedStyleId || s.title === selectedStyleId) || allStyles[0];
 
   const [isEditingStylePrompt, setIsEditingStylePrompt] = useState(false);
   const [draftStylePrompt, setDraftStylePrompt] = useState('');
+  const [customStylePublic, setCustomStylePublic] = useState(true);
+  const [structurePromptHint, setStructurePromptHint] = useState('');
   const [isAnalyzerOpen, setIsAnalyzerOpen] = useState(false);
 
   const handleOpenEditStylePrompt = () => {
@@ -159,19 +168,20 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
     const cleanPrompt = draftStylePrompt.trim();
     if (!cleanPrompt) return;
 
-    const existingCustom = customStyles.find(s => s.id === activeStyle.id);
+    const baseStyle = activeStyle || allStyles[0];
+    const existingCustom = activeStyle ? customStyles.find(s => s.id === activeStyle.id) : undefined;
     let updated: PostStyleItem[];
-    let targetId = activeStyle.id;
+    let targetId = baseStyle.id;
     let savedItem: PostStyleItem;
 
     if (existingCustom) {
       savedItem = { ...existingCustom, prompt: cleanPrompt, isCustom: true };
-      updated = customStyles.map(s => (s.id === activeStyle.id ? savedItem : s));
+      updated = customStyles.map(s => (s.id === existingCustom.id ? savedItem : s));
     } else {
-      targetId = `custom_${activeStyle.id}_${Date.now()}`;
+      targetId = `custom_${baseStyle.id}_${Date.now()}`;
       savedItem = {
         id: targetId,
-        title: `✨ ${activeStyle.title} (свой)`,
+        title: isNoneStyleSelected ? '✨ Свой стиль' : `✨ ${baseStyle.title} (свой)`,
         desc: 'Собственный настроенный промпт стиля',
         prompt: cleanPrompt,
         isCustom: true
@@ -189,10 +199,11 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
         userId: String(userId || telegramId || 'global'),
         title: savedItem.title,
         desc: savedItem.desc,
-        prompt: savedItem.prompt
+        prompt: savedItem.prompt,
+        isPublic: customStylePublic
       })
     }).catch(() => {});
-    onSelectStyleId(targetId);
+    onSelectStyleId(targetId, savedItem.title);
     onStylePromptOverrideChange?.(cleanPrompt);
     setIsEditingStylePrompt(false);
   };
@@ -259,63 +270,108 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
   return (
     <div className="space-y-3.5 min-w-0">
       <UnboxedMetaLine
-        items={[
-          messageFormat === 'rich' ? 'Формат статьи' : 'Формат поста',
-          `${costIirky} Иирок за генерацию`,
-          activeStyle?.title || 'Экспертный'
-        ]}
+        items={
+          isScenarioMode
+            ? [
+                messageFormat === 'rich' ? 'Формат статьи' : 'Формат поста',
+                isNoneStyleSelected ? 'Стиль: Не выбрано' : activeStyle?.title || 'Экспертный'
+              ]
+            : [
+                messageFormat === 'rich' ? 'Формат статьи' : 'Формат поста',
+                `${costIirky} Иирок за генерацию`,
+                isNoneStyleSelected ? 'Стиль: Не выбрано' : activeStyle?.title || 'Экспертный'
+              ]
+        }
       />
 
-      <div className="space-y-2">
-        <div className="flex items-end gap-2">
-          <div className="flex-1 min-w-0">
-            <GradientSelect
-              label="Стиль подачи текста"
-              value={activeStyle.id}
-              onChange={(id) => {
-                onSelectStyleId(id);
-                const chosen = allStyles.find(s => s.id === id);
-                if (chosen) {
-                  onStylePromptOverrideChange?.(chosen.prompt);
-                }
-              }}
-              searchable
-              options={allStyles.map(s => ({
-                value: s.id,
-                label: s.title,
-                hint: s.desc
-              }))}
-            />
-          </div>
+      <div className="space-y-2.5">
+        <TemplateTilePicker
+          category="post_style"
+          userId={String(userId || telegramId || '')}
+          selectedId={selectedStyleId}
+          title="Стили подачи (живой человеческий голос)"
+          subtitle="Выберите готовый стиль от первого лица, посмотрите пример или создайте свой"
+          noneOptionLabel="Не выбрано (свободная подача)"
+          columns={2}
+          collapsible
+          defaultExpanded={true}
+          extraItems={customStyles.map((cs) => ({
+            id: cs.id,
+            category: 'post_style' as const,
+            userId: cs.userId,
+            title: cs.title,
+            description: cs.desc,
+            prompt: cs.prompt,
+            isPublic: cs.isPublic !== false,
+            isSystem: false,
+            exampleText: cs.exampleText,
+            exampleMediaUrls: cs.exampleMediaUrls
+          }))}
+          onSelect={(tpl) => {
+            if (!tpl) {
+              onSelectStyleId('none', 'Не выбрано');
+              onStylePromptOverrideChange?.('');
+              return;
+            }
+            onSelectStyleId(tpl.id, tpl.title);
+            onStylePromptOverrideChange?.(tpl.prompt);
+          }}
+        />
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ResponsiveActionBtn
-              icon={<Edit3 className="w-4 h-4" />}
-              label="Промпт"
-              title="Настроить инструкцию стиля"
-              variant="secondary"
-              onClick={handleOpenEditStylePrompt}
-            />
-            <ResponsiveActionBtn
-              icon={<Sparkles className="w-4 h-4" />}
-              label="Из канала"
-              title="Создать стиль по примерам постов канала"
-              variant="secondary"
-              onClick={handleOpenAnalyzer}
-            />
-          </div>
+        <TemplateTilePicker
+          category={messageFormat === 'rich' ? 'rich_structure' : 'v2_structure'}
+          userId={String(userId || telegramId || '')}
+          selectedId={selectedStructureId || 'none'}
+          title={messageFormat === 'rich' ? 'Макет статьи (Rich)' : 'Макет и подача поста (v2)'}
+          subtitle="Готовые схемы ритма и визуального оформления текста"
+          noneOptionLabel="Без жёсткого макета"
+          columns={2}
+          collapsible
+          defaultExpanded={false}
+          onSelect={(tpl) => {
+            onSelectStructureId?.(tpl ? tpl.id : 'none');
+            setStructurePromptHint(tpl ? tpl.prompt : '');
+          }}
+        />
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <ResponsiveActionBtn
+            icon={<Edit3 className="w-4 h-4" />}
+            label="Настроить промпт стиля"
+            alwaysShowLabel
+            variant="secondary"
+            onClick={handleOpenEditStylePrompt}
+          />
+          <ResponsiveActionBtn
+            icon={<Sparkles className="w-4 h-4" />}
+            label="Стиль из постов канала"
+            alwaysShowLabel
+            variant="secondary"
+            onClick={handleOpenAnalyzer}
+          />
         </div>
 
         {isEditingStylePrompt && (
-          <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 space-y-2 min-w-0">
+          <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 space-y-2.5 min-w-0">
             <AutoGrowVoiceTextarea
               label="Системная инструкция выбранного стиля"
               value={draftStylePrompt}
               onChange={(val) => setDraftStylePrompt(val)}
               minRows={2}
               showClearButton
-              placeholder="Опишите фирменный стиль, структуру и подачу текста..."
+              placeholder="Опишите фирменный стиль, подачу и живой тон автора..."
             />
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white/80 border border-pink-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={customStylePublic}
+                onChange={(e) => setCustomStylePublic(e.target.checked)}
+                className="w-4 h-4 mt-0.5 rounded border-pink-400 text-pink-600 cursor-pointer shrink-0"
+              />
+              <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+                Публичный стиль (доступен для всех пользователей)
+              </span>
+            </label>
             <div className="flex items-center justify-end gap-2">
               <ResponsiveActionBtn
                 icon={<X className="w-4 h-4" />}
@@ -326,6 +382,7 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
               <ResponsiveActionBtn
                 icon={<Check className="w-4 h-4" />}
                 label="Сохранить стиль"
+                alwaysShowLabel
                 variant="primary"
                 onClick={handleSaveCustomStyle}
               />
@@ -479,11 +536,17 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
               if (messageFormat === 'rich' && structureFlags.includeRichButtons) {
                 structureHints.push('инлайн-кнопки в тексте (<tg-button-row align="center"><tg-button type="url" style="primary" url="https://t.me/IIrkiBot">...</tg-button></tg-button-row>)');
               }
+              const withStructurePrompt = structurePromptHint
+                ? `${basePrompt}${basePrompt ? '\n\n' : ''}Макет оформления: ${structurePromptHint}`
+                : basePrompt;
               const combinedStylePrompt =
                 structureHints.length > 0
-                  ? `${basePrompt} Обязательные элементы структуры: ${structureHints.join(', ')}.`
-                  : basePrompt;
-              onGenerateNow(activeStyle?.title || 'Экспертный', combinedStylePrompt);
+                  ? `${withStructurePrompt}${withStructurePrompt ? ' ' : ''}Обязательные элементы структуры: ${structureHints.join(', ')}.`
+                  : withStructurePrompt;
+              onGenerateNow(
+                isNoneStyleSelected ? 'Не выбрано' : activeStyle?.title || 'Экспертный',
+                combinedStylePrompt
+              );
             }}
           />
         </div>
@@ -506,7 +569,7 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
           const deduped = [...customStyles.filter((s) => s.id !== created.id), created];
           setCustomStyles(deduped);
           localStorage.setItem(CUSTOM_STYLES_STORAGE_KEY, JSON.stringify(deduped));
-          onSelectStyleId(created.id);
+          onSelectStyleId(created.id, created.title);
           onStylePromptOverrideChange?.(created.prompt);
         }}
       />

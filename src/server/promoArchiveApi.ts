@@ -190,6 +190,7 @@ promoArchiveRouter.post('/promo-folders/:id/reanimate', async (req: Request, res
     const {
       title,
       scheduledAt,
+      recruitmentDeadlineAt,
       repeatPostEnabled,
       repeatScheduledAt,
       postText,
@@ -197,6 +198,7 @@ promoArchiveRouter.post('/promo-folders/:id/reanimate', async (req: Request, res
       telegramFolderLink,
       categories,
       minSubscribers,
+      minParticipants,
       maxParticipants,
       rulesInstruction
     } = req.body;
@@ -204,37 +206,73 @@ promoArchiveRouter.post('/promo-folders/:id/reanimate', async (req: Request, res
     const newScheduledAt = scheduledAt || folder.scheduled_at;
     const newTitle = (title && String(title).trim()) || folder.title;
     const nowIso = new Date().toISOString();
+    const {
+      computeRecruitmentDeadlinePreset,
+      isValidTelegramFolderLink,
+      normalizeFolderLinkValue,
+      substituteFolderLinkInText,
+      substituteFolderLinkInButtons
+    } = await import('../shared/promoLifecycle');
 
-    // 3a. Update folder details and reset status to 'recruiting'
+    const incomingLink = telegramFolderLink !== undefined ? String(telegramFolderLink || '').trim() : '';
+    const hasNewValidLink = isValidTelegramFolderLink(incomingLink);
+    const oldLink = normalizeFolderLinkValue(folder.telegram_folder_link);
+    const nextPostText = hasNewValidLink
+      ? substituteFolderLinkInText(postText !== undefined ? postText : folder.post_text, incomingLink, oldLink)
+      : postText !== undefined
+      ? postText
+      : null;
+    const nextButtonsJson = hasNewValidLink
+      ? JSON.stringify(substituteFolderLinkInButtons(folder.inline_buttons, incomingLink, oldLink))
+      : null;
+    const newDeadlineAt = recruitmentDeadlineAt
+      ? String(recruitmentDeadlineAt).trim()
+      : computeRecruitmentDeadlinePreset(newScheduledAt, 3);
+    const nextStatus = hasNewValidLink ? 'folder_ready' : 'recruiting';
+
+    // 3a. Update folder details and reset lifecycle fields
     db.run(`
       UPDATE promo_folders SET 
         title = ?,
         scheduled_at = ?,
+        recruitment_deadline_at = ?,
+        recruitment_closed_at = ?,
+        recruitment_closed_notified = ?,
         repeat_post_enabled = ?,
         repeat_scheduled_at = ?,
         post_text = COALESCE(?, post_text),
+        inline_buttons = COALESCE(?, inline_buttons),
         image_url = COALESCE(?, image_url),
-        telegram_folder_link = COALESCE(?, telegram_folder_link),
+        telegram_folder_link = ?,
         categories = COALESCE(?, categories),
         min_subscribers = COALESCE(?, min_subscribers),
+        min_participants = COALESCE(?, min_participants),
         max_participants = COALESCE(?, max_participants),
         rules_instruction = COALESCE(?, rules_instruction),
-        status = 'recruiting',
+        status = ?,
         reminder_sent = 0,
+        last_reschedule_reason = NULL,
+        last_reschedule_at = NULL,
         updated_at = ?
       WHERE id = ?
     `, [
       newTitle,
       newScheduledAt,
+      newDeadlineAt,
+      hasNewValidLink ? nowIso : null,
+      hasNewValidLink ? 1 : 0,
       repeatPostEnabled ? 1 : 0,
       repeatScheduledAt || null,
-      postText !== undefined ? postText : null,
+      nextPostText,
+      nextButtonsJson,
       imageUrl !== undefined ? imageUrl : null,
-      telegramFolderLink !== undefined ? telegramFolderLink : null,
+      hasNewValidLink ? incomingLink : '',
       categories ? (typeof categories === 'string' ? categories : JSON.stringify(categories)) : null,
       minSubscribers !== undefined ? Number(minSubscribers) : null,
+      minParticipants !== undefined ? Math.max(1, Number(minParticipants)) : null,
       maxParticipants !== undefined ? Number(maxParticipants) : null,
       rulesInstruction !== undefined ? rulesInstruction : null,
+      nextStatus,
       nowIso,
       folderId
     ]);
@@ -355,6 +393,7 @@ promoArchiveRouter.post('/promo-selections/:id/reanimate', async (req: Request, 
       postText,
       messageFormat,
       inlineButtons,
+      minParticipants,
       maxParticipants,
       minSubscribers,
       rules
@@ -376,10 +415,14 @@ promoArchiveRouter.post('/promo-selections/:id/reanimate', async (req: Request, 
         post_text = COALESCE(?, post_text),
         message_format = COALESCE(?, message_format),
         inline_buttons = COALESCE(?, inline_buttons),
+        min_participants = COALESCE(?, min_participants),
         max_participants = COALESCE(?, max_participants),
         min_subscribers = COALESCE(?, min_subscribers),
         rules = COALESCE(?, rules),
         status = 'recruiting',
+        reminder_sent = 0,
+        last_reschedule_reason = NULL,
+        last_reschedule_at = NULL,
         results_collected_at = NULL,
         updated_at = ?
       WHERE id = ?
@@ -393,6 +436,7 @@ promoArchiveRouter.post('/promo-selections/:id/reanimate', async (req: Request, 
       postText !== undefined ? postText : null,
       messageFormat || null,
       inlineButtons ? (typeof inlineButtons === 'string' ? inlineButtons : JSON.stringify(inlineButtons)) : null,
+      minParticipants !== undefined ? Math.min(50, Math.max(1, Number(minParticipants))) : null,
       maxParticipants !== undefined ? Math.min(50, Math.max(2, Number(maxParticipants))) : null,
       minSubscribers !== undefined ? Number(minSubscribers) : null,
       rules !== undefined ? rules : null,

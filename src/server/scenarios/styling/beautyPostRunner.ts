@@ -19,6 +19,9 @@ import {
   getRequiredScenarioPrompt,
   renderPromptTemplate
 } from '../prompts/scenarioPromptsRepo';
+import { truncateToLastSentenceFit } from '../../../shared/humanPrompts/sentenceClamp';
+import { sanitizeSlopCliches } from '../../../shared/humanPrompts/antiSlopRules';
+import { recordTemplateExampleFromGeneration } from '../../templates/templateExampleTracker';
 
 function stripAllCapsWords(text: string): string {
   return String(text || '');
@@ -101,22 +104,46 @@ function ensureTopicHeadingAtTop(params: {
   const normTopic = normalizeComparableHeadingText(params.topic);
   const lines = body.split('\n');
   const firstNonEmptyIdx = lines.findIndex((l) => l.trim().length > 0);
-  const firstLineMatchesTopic = (() => {
-    if (firstNonEmptyIdx < 0 || !normTopic) return false;
-    const firstPlain = normalizeComparableHeadingText(lines[firstNonEmptyIdx]);
+  const lineMatchesNormTopic = (rawLine: string) => {
+    if (!normTopic) return false;
+    const plain = normalizeComparableHeadingText(rawLine);
     return (
-      Boolean(firstPlain) &&
-      (firstPlain === normTopic ||
-        firstPlain.includes(normTopic) ||
-        normTopic.includes(firstPlain))
+      Boolean(plain) &&
+      plain.length >= 4 &&
+      (plain === normTopic ||
+        plain.includes(normTopic) ||
+        (normTopic.includes(plain) && plain.length >= Math.min(8, normTopic.length)))
     );
-  })();
+  };
+
+  let matchedTopicLineIdx = -1;
+  let hasTopH1Heading = false;
+  let seenNonEmpty = 0;
+  for (let i = 0; i < lines.length && seenNonEmpty < 5; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    if (/^```/.test(trimmed) || /^<(?:tg-collage|tg-slideshow)/i.test(trimmed)) break;
+    seenNonEmpty += 1;
+    if (params.format === 'rich' && /^#\s+\S/.test(trimmed)) {
+      hasTopH1Heading = true;
+    }
+    if (matchedTopicLineIdx === -1 && lineMatchesNormTopic(trimmed)) {
+      matchedTopicLineIdx = i;
+    }
+  }
+
+  const firstLineMatchesTopic = firstNonEmptyIdx >= 0 && matchedTopicLineIdx === firstNonEmptyIdx;
 
   if (!params.includeTopicHeading || !params.topic.trim()) {
     if (!params.preserveExistingHeading && firstLineMatchesTopic && firstNonEmptyIdx >= 0) {
       const remaining = lines.slice(firstNonEmptyIdx + 1).join('\n').replace(/^\n+/, '').trim();
       return remaining || body;
     }
+    return body;
+  }
+
+  // Title is already present on line 2..5 (e.g. below a rubric banner) or preserved Rich H1: do not prepend a duplicate
+  if (matchedTopicLineIdx > firstNonEmptyIdx || (params.preserveExistingHeading && hasTopH1Heading)) {
     return body;
   }
 
@@ -155,11 +182,13 @@ function ensureTopicHeadingAtTop(params: {
       }
       break;
     }
+    const headingSep = params.format === 'rich' ? '\n\n' : '\n';
     const afterHeading = lines.slice(restStart).join('\n').replace(/^\n+/, '').trim();
-    return afterHeading ? `${headingBlock}\n\n${afterHeading}` : headingBlock;
+    return afterHeading ? `${headingBlock}${headingSep}${afterHeading}` : headingBlock;
   }
 
-  return body ? `${headingBlock}\n\n${body}` : headingBlock;
+  const headingSep = params.format === 'rich' ? '\n\n' : '\n';
+  return body ? `${headingBlock}${headingSep}${body}` : headingBlock;
 }
 
 function wrapMetricsWithCodeHtml(text: string): string {
@@ -258,11 +287,11 @@ function buildSmartRulesFormattedText(params: {
     if (useSpoiler && formattedBlocks.length >= 2) {
       const lastIdx = formattedBlocks.length - 1;
       if (!formattedBlocks[lastIdx].includes('<tg-spoiler>')) {
-        formattedBlocks[lastIdx] = `${formattedBlocks[lastIdx]}\n\n<tg-spoiler>Сохраните пост в закладки, чтобы применить на практике.</tg-spoiler>`;
+        formattedBlocks[lastIdx] = `${formattedBlocks[lastIdx]}\n<tg-spoiler>Сохраните пост в закладки, чтобы применить на практике.</tg-spoiler>`;
       }
     }
 
-    bodyOut = sanitizeV2NoMarkdownHeadings(formattedBlocks.join('\n\n'));
+    bodyOut = sanitizeV2NoMarkdownHeadings(formattedBlocks.join('\n'));
   } else {
     const richPresetId = String(config.richLayoutPreset || 'editorial_longread');
     const useSubheadings = config.richUseSubheadings !== false;
@@ -325,20 +354,37 @@ function buildSmartRulesFormattedText(params: {
   });
 }
 
-async function callProTalkBeautyStylist(prompt: string, userId: string): Promise<string> {
+async function callProTalkBeautyStylist(
+  prompt: string,
+  userId: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const { isAiErrorResponse, ProTalkBotError, throwIfAborted } = await import(
+    '../../protalk/protalkBotTransport'
+  );
+  throwIfAborted(signal);
+  const uniqueSuffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const reply = await callProTalkBotApi(
     prompt,
     undefined,
     undefined,
-    `scen_beauty_${userId || 'global'}`
+    `scen_beauty_${userId || 'global'}_${uniqueSuffix}`,
+    { signal }
   );
+  const aiErr = isAiErrorResponse(reply);
+  if (aiErr) {
+    throw new ProTalkBotError(`ИИ-оформитель вернул ошибку: ${aiErr}`, String(reply || ''));
+  }
   let cleaned = String(reply || '').trim();
   const wrapperOpen = cleaned.match(/^```(?:markdown|html|md|text)\s*\r?\n/i);
   if (wrapperOpen) {
     cleaned = cleaned.slice(wrapperOpen[0].length).replace(/\r?\n```\s*$/i, '').trim();
   }
   if (!cleaned || cleaned.length <= 20) {
-    throw new Error('ИИ-оформитель вернул пустой или слишком короткий ответ при выполнении блока «Красивое оформление поста».');
+    throw new ProTalkBotError(
+      'ИИ-оформитель вернул пустой или слишком короткий ответ при выполнении второго шага красивого оформления.',
+      cleaned
+    );
   }
   return cleaned;
 }
@@ -380,7 +426,8 @@ export async function buildV2TextStylingContext(params: {
   ).trim();
 
   const activePreset = resolveBeautyLayoutPreset('v2', config.v2LayoutPreset);
-  const presetRules = activePreset.rules.map((r) => `  * ${r}`).join('\n');
+  const isNonePreset = activePreset.id === 'none';
+  const presetRules = isNonePreset ? '' : activePreset.rules.map((r) => `  * ${r}`).join('\n');
 
   const includeTopicHeading =
     config.includeTopicHeading !== undefined
@@ -410,10 +457,10 @@ export async function buildV2TextStylingContext(params: {
 
   const headingRule = rawFormatExample
     ? includeTopicHeading
-      ? `Соблюдай расположение заголовка в эталонном примере, подставляя сгенерированную тему «${topic}» в верхнюю часть без повторов.`
+      ? `Соблюдай расположение заголовка и отступы из эталонного примера, подставляя сгенерированную тему «${topic}» в верхнюю часть без повторов.`
       : 'Строго НЕ добавляй лишний дублирующий заголовок вверху сверх того, что уже задано в первой строке эталонного примера.'
     : includeTopicHeading
-    ? `Первой строкой поставь заголовок со сгенерированной темой ровно так: ${headingLinePreview} (и далее пустая строка \\n\\n). Не повторяй этот заголовок во второй строке!`
+    ? `Первой строкой поставь заголовок со сгенерированной темой ровно так: ${headingLinePreview} (и далее одинарный перенос строки \\n без лишних пустых строк). Не повторяй этот заголовок во второй строке!`
     : 'Не добавляй технический заголовок темы в начале — сразу начинай с сильного первого абзаца.';
 
   const v2Flags: string[] = [
@@ -441,8 +488,8 @@ export async function buildV2TextStylingContext(params: {
 
   const exampleSection = rawFormatExample
     ? `ОБЯЗАТЕЛЬНЫЙ ЭТАЛОННЫЙ ПРИМЕР ФОРМАТА И РАЗМЕТКИ ПОСТА (Telegram v2):
-ЭТО ГЛАВНЫЙ ШАБЛОН ОФОРМЛЕНИЯ — его структура, последовательность блоков, нумерация, разделители и постоянный подвал важнее общих правил!
-1. Точно воспроизведи расположение заголовков, нумерацию этапов/пунктов, разделителей, блоков кода (\`\`\`Prompt ...\`\`\`, \`\`\`RR ...\`\`\`, \`\`\`SAV ...\`\`\`), ссылок, юзернеймов и хэштегов как в примере.
+ЭТО ГЛАВНЫЙ ШАБЛОН ОФОРМЛЕНИЯ — его структура, абзацы, переносы строк, последовательность блоков, нумерация, разделители и постоянный подвал важнее общих правил!
+1. Точно воспроизведи расположение заголовков, **ритм абзацев и переносы строк (одинарные \\n или пустые строки — строго бери из примера)**, нумерацию этапов/пунктов, разделителей, блоков кода (\`\`\`Prompt ...\`\`\`, \`\`\`RR ...\`\`\`, \`\`\`SAV ...\`\`\`), ссылок, юзернеймов и хэштегов как в примере.
 2. Каждый блок кода (\`\`\`Prompt, \`\`\`RR, \`\`\`SAV) ОБЯЗАТЕЛЬНО открывай и закрывай строго тремя обратными кавычками \`\`\` на отдельных строках — КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО писать <pre>, <code> или </code></pre> вместо закрывающих \`\`\`!
 3. Постоянные блоки шаблона (верхний заголовок рубрики, разделитель вроде 🔻🔻🔻, блоки подвала, призывы, ссылки и хэштеги, если они есть в примере) перенеси в итоговый пост ДОСЛОВНО, без экранирования обратным слешем.
 4. Сохраняй заданный масштаб и полноту примера (если в примере несколько этапов или длинный подробный промпт — раскрой их так же подробно и полно).
@@ -454,7 +501,7 @@ ${rawFormatExample.slice(0, 4000)}
   return {
     resolvedStyleTitle: resolvedStyle.title,
     resolvedStylePrompt,
-    presetTitle: activePreset.title,
+    presetTitle: isNonePreset ? '' : activePreset.title,
     presetRules,
     includeTopicHeading,
     headingDecor,
@@ -464,6 +511,128 @@ ${rawFormatExample.slice(0, 4000)}
     rawFormatExample,
     exampleSection,
     extraWishes
+  };
+}
+
+function visibleV2Length(txt: string): number {
+  return String(txt || '')
+    .replace(/```[A-Za-z0-9_-]*\r?\n?/g, '')
+    .replace(/<[^>]+>/g, '')
+    .trim().length;
+}
+
+export async function runV2BeautyAiPolishPass(params: {
+  sourceText: string;
+  topic: string;
+  config: Record<string, any>;
+  macroVars: ScenarioMacroVars;
+  cleanUserId: string;
+  targetMinChars: number;
+  targetMaxChars: number;
+  hardCeiling: number;
+  hasMediaCaption: boolean;
+  v2Styling?: Awaited<ReturnType<typeof buildV2TextStylingContext>>;
+  onSubProgress?: (fraction: number, detail: string) => void;
+  signal?: AbortSignal;
+}): Promise<{
+  text: string;
+  appliedStyle: string;
+  presetTitle: string;
+  usedExample: boolean;
+}> {
+  const {
+    sourceText,
+    topic,
+    config,
+    macroVars,
+    cleanUserId,
+    targetMinChars,
+    targetMaxChars,
+    hardCeiling,
+    hasMediaCaption,
+    onSubProgress,
+    signal
+  } = params;
+
+  const v2Styling =
+    params.v2Styling ||
+    (await buildV2TextStylingContext({
+      config,
+      macroVars,
+      topic,
+      cleanUserId
+    }));
+
+  // STRICT DB lookup BEFORE calling ProTalk (zero hardcoded fallback!)
+  const promptRecord = await getRequiredScenarioPrompt('format_beauty_post', 'v2');
+
+  onSubProgress?.(
+    0.66,
+    `Шаг 2/2: ИИ-оформление поста v2${v2Styling.presetTitle ? ` («${v2Styling.presetTitle}»)` : ''} и калибровка длины...`
+  );
+
+  const safeTargetMax = Math.min(hardCeiling, Math.max(250, targetMaxChars));
+  const safeTargetMin = Math.min(safeTargetMax, Math.max(150, targetMinChars));
+  const defaultRulesText =
+    'Оформи текст чисто в Telegram HTML v2 (<b>, <i>, <code>, <blockquote>, <tg-spoiler>), без markdown-решеток #, с одинарными переносами строк \\n или строго в ритме абзацев примера.';
+
+  const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
+    topic,
+    style_title: v2Styling.resolvedStyleTitle,
+    style_prompt: v2Styling.resolvedStylePrompt || 'Естественная, живая и читабельная авторская подача.',
+    extra_wishes: v2Styling.extraWishes,
+    preset_title: v2Styling.presetTitle || 'Свободное оформление v2',
+    preset_rules: v2Styling.presetRules || defaultRulesText,
+    target_min_chars: safeTargetMin,
+    target_max_chars: safeTargetMax,
+    has_media_caption: hasMediaCaption,
+    heading_rule: v2Styling.headingRule,
+    format_flags_rules: v2Styling.formatFlagsRules,
+    example_section: v2Styling.exampleSection,
+    source_text: sourceText
+  });
+
+  const stylistPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
+  const aiReply = await callProTalkBeautyStylist(stylistPrompt, cleanUserId, signal);
+
+  onSubProgress?.(0.9, 'Шаг 2/2: Проверка HTML-тегов v2, абзацев и лимита Telegram...');
+
+  const repaired = repairAiCodeFences(removeMarkdownEscaping(aiReply));
+  let formatted = enforceParagraphsAndRichBlocks(sanitizeV2NoMarkdownHeadings(repaired), 'v2');
+
+  // Preserve footer block from reference example if present (e.g. 🔻🔻🔻 ...)
+  if (v2Styling.rawFormatExample) {
+    const allFooterMatches = Array.from(v2Styling.rawFormatExample.matchAll(/(?:🔻){3,}/gu));
+    const lastFooterMatch = allFooterMatches[allFooterMatches.length - 1];
+    const expectedFooter =
+      lastFooterMatch && typeof lastFooterMatch.index === 'number'
+        ? v2Styling.rawFormatExample.slice(lastFooterMatch.index).trim()
+        : '';
+    if (expectedFooter) {
+      const footerTailToken = expectedFooter.replace(/[\s`]+/g, '').slice(-12);
+      const hasFooter =
+        formatted.includes('🔻🔻🔻') &&
+        (!footerTailToken || formatted.replace(/[\s`]+/g, '').includes(footerTailToken));
+      if (!hasFooter) {
+        const withoutPartialFooter = formatted.replace(/\r?\n*🔻[\s\S]*$/u, '').trim();
+        if (visibleV2Length(withoutPartialFooter) + visibleV2Length(expectedFooter) + 2 <= hardCeiling) {
+          formatted = `${withoutPartialFooter}\n${expectedFooter}`;
+        } else {
+          const bodyAllowance = Math.max(300, hardCeiling - visibleV2Length(expectedFooter) - 4);
+          const trimmedHead = clampV2MediaCaptionText(withoutPartialFooter, bodyAllowance);
+          formatted = `${trimmedHead}\n${expectedFooter}`;
+        }
+      }
+    }
+  }
+
+  formatted = clampV2MediaCaptionText(sanitizeV2NoMarkdownHeadings(formatted), hardCeiling);
+
+  return {
+    text: formatted,
+    appliedStyle: v2Styling.resolvedStyleTitle,
+    presetTitle: v2Styling.presetTitle,
+    usedExample: Boolean(v2Styling.rawFormatExample)
   };
 }
 
@@ -480,12 +649,13 @@ export async function executeBeautyPostNode(params: {
   cleanUserId: string;
   scenarioFormat: 'v2' | 'rich';
   onSubProgress?: (fraction: number, detail: string) => void;
+  signal?: AbortSignal;
 }): Promise<{
   output: Record<string, any>;
   message: string;
   actualCost: number;
 }> {
-  const { config, runningContext, handoff, allNodes, cleanUserId, scenarioFormat, onSubProgress } =
+  const { config, runningContext, handoff, allNodes, cleanUserId, scenarioFormat, onSubProgress, signal } =
     params;
   const format: 'v2' | 'rich' =
     (config.messageFormat || runningContext.messageFormat || scenarioFormat) === 'rich'
@@ -556,11 +726,12 @@ export async function executeBeautyPostNode(params: {
   );
 
   if (!sourceText) {
+    const includeHeadingFallback = config.includeTopicHeading !== false;
     const fallbackWithHeading = ensureTopicHeadingAtTop({
       bodyText: '',
       topic,
       format,
-      includeTopicHeading: config.includeTopicHeading !== false,
+      includeTopicHeading: includeHeadingFallback,
       headingDecor: config.headingDecor || 'sparkle',
       headingTemplate: config.topicHeadingTemplate || '{{topic}}',
       macroVars
@@ -568,12 +739,14 @@ export async function executeBeautyPostNode(params: {
     runningContext.text = fallbackWithHeading;
     runningContext.title = topic;
     runningContext.topic = topic;
+    runningContext.includeTitleInPost = false;
     return {
       output: {
         title: topic,
         topic,
         text: fallbackWithHeading,
         messageFormat: format,
+        includeTitleInPost: false,
         appliedStyle: resolvedStyle.title,
         formattingPreset: activePreset.id,
         maxLimitApplied: targetMaxChars
@@ -595,15 +768,28 @@ export async function executeBeautyPostNode(params: {
       config,
       macroVars
     });
+    const sanitizedFormatted = sanitizeSlopCliches(formatted);
     if (format === 'v2') {
-      formatted = clampV2MediaCaptionText(sanitizeV2NoMarkdownHeadings(formatted), targetMaxChars);
+      formatted = truncateToLastSentenceFit(sanitizeV2NoMarkdownHeadings(sanitizedFormatted), Math.min(targetMaxChars, hardCeiling), 'v2');
     } else {
-      formatted = formatted.slice(0, targetMaxChars);
+      formatted = truncateToLastSentenceFit(sanitizedFormatted, targetMaxChars, 'rich');
     }
     runningContext.text = formatted;
     runningContext.title = topic;
     runningContext.topic = runningContext.topic || topic;
     runningContext.messageFormat = format;
+    runningContext.includeTitleInPost = false;
+    runningContext.styleMeta = {
+      ...(runningContext.styleMeta || {}),
+      styleId: resolvedStyle?.id !== 'none' ? resolvedStyle.id : runningContext.styleMeta?.styleId,
+      styleTitle: resolvedStyle?.title !== 'Не выбрано' ? resolvedStyle.title : runningContext.styleMeta?.styleTitle,
+      structureId: activePreset?.id !== 'none' ? activePreset.id : runningContext.styleMeta?.structureId,
+      messageFormat: format
+    };
+    void recordTemplateExampleFromGeneration({
+      templateIds: [resolvedStyle?.id, activePreset?.id],
+      text: formatted
+    });
 
     return {
       output: {
@@ -611,18 +797,19 @@ export async function executeBeautyPostNode(params: {
         topic,
         text: formatted,
         messageFormat: format,
+        includeTitleInPost: false,
         appliedStyle: resolvedStyle.title,
         formattingEngine: 'smart_rules',
         formattingPreset: activePreset.id,
-        maxLimitApplied: targetMaxChars
+        maxLimitApplied: format === 'v2' ? hardCeiling : targetMaxChars
       },
-      message: `Пост оформлен по правилам ${format === 'rich' ? 'Rich' : 'v2'} (${formatted.length} / ${targetMaxChars} симв.)`,
+      message: `Пост оформлен по правилам ${format === 'rich' ? 'Rich' : 'v2'} (${formatted.length} / ${format === 'v2' ? hardCeiling : targetMaxChars} симв.)`,
       actualCost: 0
     };
   }
 
   if (format === 'v2') {
-    // In v2, beauty formatting lives inside ai_generate_text; if a legacy format_beauty_post node exists, run 0-cost deterministic cleanup + clamp.
+    // In v2, beauty formatting lives inside ai_generate_text; if a legacy format_beauty_post node exists, run 0-cost deterministic cleanup + clamp only at Telegram's hard ceiling.
     onSubProgress?.(0.65, 'Системная нормализация разметки v2, абзацев и лимита Telegram...');
     const repaired = repairAiCodeFences(removeMarkdownEscaping(sourceText));
     const normalized = enforceParagraphsAndRichBlocks(sanitizeV2NoMarkdownHeadings(repaired), 'v2');
@@ -638,23 +825,25 @@ export async function executeBeautyPostNode(params: {
       macroVars,
       preserveExistingHeading: Boolean(rawExampleLegacy) || !includeHeadingLegacy
     });
-    const clampedV2 = clampV2MediaCaptionText(sanitizeV2NoMarkdownHeadings(headed), targetMaxChars);
+    const clampedV2 = clampV2MediaCaptionText(sanitizeV2NoMarkdownHeadings(headed), hardCeiling);
     runningContext.text = clampedV2;
     runningContext.title = topic;
     runningContext.topic = runningContext.topic || topic;
     runningContext.messageFormat = 'v2';
+    runningContext.includeTitleInPost = false;
     return {
       output: {
         title: topic,
         topic,
         text: clampedV2,
         messageFormat: 'v2',
+        includeTitleInPost: false,
         appliedStyle: resolvedStyle.title,
         formattingEngine: 'systemic_v2',
         formattingPreset: activePreset.id,
-        maxLimitApplied: targetMaxChars
+        maxLimitApplied: hardCeiling
       },
-      message: `Системная проверка v2 завершена без ИИ-списания (${clampedV2.length} / ${targetMaxChars} симв.)`,
+      message: `Системная проверка v2 завершена без ИИ-списания (${clampedV2.length} / ${hardCeiling} симв.)`,
       actualCost: 0
     };
   }
@@ -688,7 +877,8 @@ export async function executeBeautyPostNode(params: {
     ? applyScenarioTemplateVariables(rawFormatExampleTpl, macroVars).trim()
     : '';
 
-  const presetRulesText = activePreset.rules.map((r) => `  * ${r}`).join('\n');
+  const isNonePreset = activePreset.id === 'none';
+  const presetRulesText = isNonePreset ? '' : activePreset.rules.map((r) => `  * ${r}`).join('\n');
 
   const headingRule = rawFormatExample
     ? includeHeading
@@ -736,7 +926,7 @@ ${rawFormatExample.slice(0, 3500)}
     style_title: resolvedStyle.title,
     style_prompt: resolvedStyle.prompt,
     extra_wishes: extraWishes,
-    preset_title: activePreset.title,
+    preset_title: isNonePreset ? '' : activePreset.title,
     preset_rules: presetRulesText,
     target_min_chars: targetMinChars,
     target_max_chars: targetMaxChars,
@@ -748,12 +938,12 @@ ${rawFormatExample.slice(0, 3500)}
   });
   const stylistPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
-  const aiReply = await callProTalkBeautyStylist(stylistPrompt, cleanUserId);
+  const aiReply = await callProTalkBeautyStylist(stylistPrompt, cleanUserId, signal);
   onSubProgress?.(0.86, 'Финальная проверка абзацев, шрифтов, лимитов Rich и заголовка...');
 
   const repairedReply = repairAiCodeFences(aiReply);
   const preNormalized = normalizeRichGeneratedMarkdown(repairedReply);
-  const cleanedReply = enforceParagraphsAndRichBlocks(stripAllCapsWords(preNormalized), format);
+  const cleanedReply = sanitizeSlopCliches(enforceParagraphsAndRichBlocks(stripAllCapsWords(preNormalized), format));
   let finalFormatted = ensureTopicHeadingAtTop({
     bodyText: cleanedReply,
     topic,
@@ -765,12 +955,24 @@ ${rawFormatExample.slice(0, 3500)}
     preserveExistingHeading: Boolean(rawFormatExample)
   });
 
-  finalFormatted = finalFormatted.slice(0, targetMaxChars);
+  finalFormatted = truncateToLastSentenceFit(finalFormatted, targetMaxChars, format);
 
   runningContext.text = finalFormatted;
   runningContext.title = topic;
   runningContext.topic = runningContext.topic || topic;
   runningContext.messageFormat = format;
+  runningContext.includeTitleInPost = false;
+  runningContext.styleMeta = {
+    ...(runningContext.styleMeta || {}),
+    styleId: resolvedStyle?.id !== 'none' ? resolvedStyle.id : runningContext.styleMeta?.styleId,
+    styleTitle: resolvedStyle?.title !== 'Не выбрано' ? resolvedStyle.title : runningContext.styleMeta?.styleTitle,
+    structureId: activePreset?.id !== 'none' ? activePreset.id : runningContext.styleMeta?.structureId,
+    messageFormat: format
+  };
+  void recordTemplateExampleFromGeneration({
+    templateIds: [resolvedStyle?.id, activePreset?.id],
+    text: finalFormatted
+  });
 
   const beautyCost = getPricingConfigFromDb().textAi.beautyPostAi;
   return {
@@ -779,6 +981,7 @@ ${rawFormatExample.slice(0, 3500)}
       topic,
       text: finalFormatted,
       messageFormat: format,
+      includeTitleInPost: false,
       appliedStyle: resolvedStyle.title,
       formattingEngine: 'ai_stylist',
       formattingPreset: activePreset.id,

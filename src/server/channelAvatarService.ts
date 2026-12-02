@@ -1,14 +1,20 @@
+import crypto from 'crypto';
 import FormData from 'form-data';
 import {
   getPgDB,
   savePgDB,
   getBotTokenFromPg,
   DEFAULT_TOKEN,
-  getGalleryUploadTokenFromPg
+  getGalleryUploadTokenFromPg,
+  updateRow
 } from './db/postgres';
 import { DB } from './db';
 import { registerFileInStorage } from './db/filesTable';
-import { normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import {
+  normalizeProTalkMediaUrl,
+  isDefaultBrandAvatarUrl,
+  isTelegramTempAvatarUrl
+} from '../constants/proTalkStorage';
 import { getTelegramBotConfig } from './telegram';
 import { fetchTelegramBotApi, fetchTelegramBotFileBuffer } from './telegram/apiEndpointFallback';
 
@@ -20,6 +26,30 @@ const avatarMemoryCache = new Map<string, { url: string; timestamp: number }>();
 const userAvatarMemoryCache = new Map<string, { url: string; timestamp: number }>();
 const inFlightChannelAvatars = new Map<string, Promise<string>>();
 const inFlightUserAvatars = new Map<string, Promise<string>>();
+const inFlightBgProfileSync = new Map<string, Promise<BgProfileSyncResult>>();
+const lastBgProfileSyncAt = new Map<string, number>();
+
+export interface BgProfileSyncResult {
+  success: boolean;
+  changed: boolean;
+  changedFields: string[];
+  user?: {
+    id: string;
+    telegramId: number;
+    firstName: string;
+    lastName: string;
+    name: string;
+    username: string;
+    telegramUsername: string;
+    bio: string;
+    isPremium: boolean;
+    is_premium: number;
+    photoUrl: string;
+    userAvatar: string;
+    avatarUrl: string;
+    tgPhotoUniqueId: string;
+  };
+}
 
 /**
  * Checks whether a URL is already a full direct permanent URL from our ProTalk gallery storage.
@@ -28,6 +58,61 @@ export function isFullGalleryDirectUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const clean = rawUrl.trim();
   return clean.startsWith('https://file.pro-talk.ru/tgf/');
+}
+
+/**
+ * Checks whether a URL is a real permanent ProTalk gallery image and NOT a generic brand/heart placeholder.
+ */
+export function isRealNonDefaultGalleryUrl(rawUrl?: string | null): boolean {
+  return isFullGalleryDirectUrl(rawUrl) && !isDefaultBrandAvatarUrl(rawUrl);
+}
+
+/**
+ * Determines if a user's `user_avatar` field represents a genuine manually uploaded or AI-generated custom avatar,
+ * rather than a default heart/logo placeholder or an automatically synced Telegram profile photo.
+ */
+export function isUserCustomManualAvatar(
+  db: any,
+  userAvatar?: string | null,
+  photoUrl?: string | null
+): boolean {
+  if (!userAvatar || typeof userAvatar !== 'string') return false;
+  const trimmed = userAvatar.trim();
+  if (!trimmed) return false;
+
+  const expandedUA =
+    (db ? expandShortGalleryUrlToFull(db, trimmed) : '') || normalizeProTalkMediaUrl(trimmed);
+  if (!expandedUA || isDefaultBrandAvatarUrl(expandedUA) || isTelegramTempAvatarUrl(expandedUA)) {
+    return false;
+  }
+  if (expandedUA.startsWith('/f/') || expandedUA.includes('/file/')) {
+    return false;
+  }
+
+  if (db) {
+    try {
+      const fsRows = db.exec(
+        `SELECT filename, name FROM file_storage WHERE original_url = ? LIMIT 1`,
+        [expandedUA]
+      );
+      const fname = String(fsRows[0]?.values?.[0]?.[0] || fsRows[0]?.values?.[0]?.[1] || '').toLowerCase();
+      if (fname.startsWith('tg_profile_')) {
+        return false;
+      }
+      if (fname) {
+        return true;
+      }
+    } catch {}
+  }
+
+  const expandedPhoto =
+    (db ? expandShortGalleryUrlToFull(db, photoUrl) : '') || normalizeProTalkMediaUrl(photoUrl || '');
+  if (expandedPhoto && expandedUA === expandedPhoto) {
+    // Same URL copied to both fields without a non-tg_profile file_storage record -> treat as synced TG avatar
+    return false;
+  }
+
+  return true;
 }
 
 /**
@@ -400,11 +485,66 @@ export async function ensureChannelAvatarInGallery(
   }
 }
 
+async function fetchPublicTelegramWebAvatar(usernameRaw?: string | null): Promise<{
+  buffer: Buffer;
+  mimeType: string;
+  uniqueId: string;
+} | null> {
+  const cleanHandle = String(usernameRaw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/[^a-zA-Z0-9_]/g, '');
+  if (!cleanHandle || cleanHandle.length < 3 || /^(?:id\d+|user_\d+)$/i.test(cleanHandle)) {
+    return null;
+  }
+
+  try {
+    const htmlRes = await fetch(`https://t.me/${encodeURIComponent(cleanHandle)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; IISMMBot/1.0)'
+      },
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!htmlRes.ok) return null;
+    const html = await htmlRes.text();
+    const imgMatch =
+      html.match(/<img[^>]+class="[^"]*tgme_page_photo_image[^"]*"[^>]+src="([^"]+)"/i) ||
+      html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i);
+    const imgUrl = imgMatch?.[1] ? String(imgMatch[1]).trim() : '';
+    if (
+      !imgUrl ||
+      !imgUrl.startsWith('https://') ||
+      imgUrl.includes('telegram.org/img/t_logo') ||
+      imgUrl.startsWith('data:')
+    ) {
+      return null;
+    }
+
+    const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(8000) });
+    const cType = imgRes.headers.get('content-type') || '';
+    if (!imgRes.ok || !cType.startsWith('image/') || cType.includes('svg')) return null;
+
+    const arrBuf = await imgRes.arrayBuffer();
+    const buffer = Buffer.from(arrBuf);
+    if (!buffer.length) return null;
+
+    const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
+    return {
+      buffer,
+      mimeType: cType || 'image/jpeg',
+      uniqueId: `tme:${hash}`
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Downloads a Telegram user's profile avatar via Bot API (getUserProfilePhotos / getChat),
- * uploads it into our ProTalk media gallery (https://file.pro-talk.ru/tgf),
- * registers it in file_storage under userId, saves the full permanent URL in users.photo_url,
- * and returns the full direct gallery URL.
+ * Downloads a Telegram user's profile avatar via Bot API (getUserProfilePhotos / getChat)
+ * or public t.me/<username> preview if Bot API is unreachable (e.g. blocked),
+ * diffs tg_photo_unique_id so identical photos are NEVER re-uploaded,
+ * uploads new photos into ProTalk media gallery (https://file.pro-talk.ru/tgf),
+ * saves photo_url + tg_photo_unique_id in users while preserving manual user_avatar.
  */
 export async function ensureUserTelegramAvatarInGallery(
   telegramId: number | string,
@@ -425,7 +565,7 @@ export async function ensureUserTelegramAvatarInGallery(
 
     if (!forceRefresh) {
       const cached = userAvatarMemoryCache.get(cacheKey);
-      if (cached && Date.now() - cached.timestamp < 3600000 * 12 && isFullGalleryDirectUrl(cached.url)) {
+      if (cached && Date.now() - cached.timestamp < 3600000 * 12 && isRealNonDefaultGalleryUrl(cached.url)) {
         return cached.url;
       }
     }
@@ -433,182 +573,265 @@ export async function ensureUserTelegramAvatarInGallery(
     let resolvedUserId = String(userId || '').trim();
     let existingUserAvatar = '';
     let existingPhotoUrl = '';
+    let existingUniqueId = '';
+    let existingUsername = '';
 
     try {
       const rows = db.exec(
-        `SELECT id, photo_url, user_avatar FROM users WHERE telegram_id = ? OR id = ? LIMIT 1`,
+        `SELECT id, photo_url, user_avatar, tg_photo_unique_id, username FROM users WHERE telegram_id = ? OR id = ? LIMIT 1`,
         [tgNum, resolvedUserId || String(tgNum)]
       );
       if (rows[0]?.values?.[0]) {
         const dbId = String(rows[0].values[0][0] || '').trim();
         existingPhotoUrl = String(rows[0].values[0][1] || '').trim();
         existingUserAvatar = String(rows[0].values[0][2] || '').trim();
+        existingUniqueId = String(rows[0].values[0][3] || '').trim();
+        existingUsername = String(rows[0].values[0][4] || '').trim();
         if (!resolvedUserId && dbId) resolvedUserId = dbId;
       }
     } catch {}
 
+    const expandedExistingPhoto =
+      expandShortGalleryUrlToFull(db, existingPhotoUrl) || normalizeProTalkMediaUrl(existingPhotoUrl);
+    const hasManualCustom = isUserCustomManualAvatar(db, existingUserAvatar, existingPhotoUrl);
+
     if (!forceRefresh) {
-      const expandedCustom = expandShortGalleryUrlToFull(db, existingUserAvatar);
-      if (expandedCustom && isFullGalleryDirectUrl(expandedCustom)) {
-        userAvatarMemoryCache.set(cacheKey, { url: expandedCustom, timestamp: Date.now() });
-        return expandedCustom;
-      }
-      const expandedPhoto = expandShortGalleryUrlToFull(db, existingPhotoUrl);
-      if (expandedPhoto && isFullGalleryDirectUrl(expandedPhoto)) {
-        userAvatarMemoryCache.set(cacheKey, { url: expandedPhoto, timestamp: Date.now() });
-        return expandedPhoto;
+      if (expandedExistingPhoto && isRealNonDefaultGalleryUrl(expandedExistingPhoto)) {
+        userAvatarMemoryCache.set(cacheKey, { url: expandedExistingPhoto, timestamp: Date.now() });
+        return expandedExistingPhoto;
       }
       try {
         const fsRows = db.exec(
-          `SELECT original_url FROM file_storage WHERE LOWER(filename) = LOWER(?) AND original_url LIKE 'https://file.pro-talk.ru/tgf/%' ORDER BY id ASC LIMIT 1`,
+          `SELECT original_url FROM file_storage WHERE LOWER(filename) = LOWER(?) AND original_url LIKE 'https://file.pro-talk.ru/tgf/%' ORDER BY id DESC LIMIT 1`,
           [`tg_profile_${tgNum}.jpg`]
         );
         const storedUrl = String(fsRows[0]?.values?.[0]?.[0] || '').trim();
-        if (storedUrl && isFullGalleryDirectUrl(storedUrl)) {
+        if (storedUrl && isRealNonDefaultGalleryUrl(storedUrl)) {
+          if (isDefaultBrandAvatarUrl(existingPhotoUrl) && resolvedUserId) {
+            try {
+              const nextUA = hasManualCustom ? existingUserAvatar : '';
+              db.run(`UPDATE users SET photo_url = ?, user_avatar = ? WHERE id = ?`, [
+                storedUrl,
+                nextUA,
+                resolvedUserId
+              ]);
+              DB.updateUser(resolvedUserId, { photoUrl: storedUrl, userAvatar: nextUA });
+              savePgDB();
+            } catch {}
+          }
           userAvatarMemoryCache.set(cacheKey, { url: storedUrl, timestamp: Date.now() });
           return storedUrl;
         }
       } catch {}
     }
 
-  const settings = DB.getSettings();
-  const token =
-    getBotTokenFromPg() ||
-    settings.telegramBotToken ||
-    '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+    const settings = DB.getSettings();
+    const token =
+      getBotTokenFromPg() ||
+      settings.telegramBotToken ||
+      '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
 
-  let imgBuffer: Buffer | null = null;
-  let mimeType = 'image/jpeg';
+    let imgBuffer: Buffer | null = null;
+    let mimeType = 'image/jpeg';
+    let currentUniqueId = '';
+    let botApiReportedNoPhoto = false;
 
-  if (token) {
-    try {
-      const tgConfig = await getTelegramBotConfig().catch(() => null);
-      let fileId = '';
-      // 1. Try getUserProfilePhotos first
-      const photosData = await fetchTelegramBotApi({
-        primaryBase: tgConfig?.apiBaseUrl,
-        proxyType: tgConfig?.proxyType,
-        token,
-        endpoint: `getUserProfilePhotos?user_id=${tgNum}&limit=1`,
-        timeoutMs: 8000
-      });
-      if (photosData.ok && photosData.result?.total_count > 0 && Array.isArray(photosData.result.photos?.[0])) {
-        const sizes = photosData.result.photos[0];
-        const largest = sizes[sizes.length - 1];
-        if (largest?.file_id) fileId = String(largest.file_id);
-      }
-
-      // 2. Fallback to getChat photo if getUserProfilePhotos returned empty
-      if (!fileId) {
-        const chatData = await fetchTelegramBotApi({
+    if (token) {
+      try {
+        const tgConfig = await getTelegramBotConfig().catch(() => null);
+        let fileId = '';
+        // 1. Try getUserProfilePhotos first
+        const photosData = await fetchTelegramBotApi({
           primaryBase: tgConfig?.apiBaseUrl,
           proxyType: tgConfig?.proxyType,
           token,
-          endpoint: `getChat?chat_id=${tgNum}`,
+          endpoint: `getUserProfilePhotos?user_id=${tgNum}&limit=1`,
           timeoutMs: 8000
         });
-        if (chatData.ok && chatData.result?.photo) {
-          fileId = String(chatData.result.photo.big_file_id || chatData.result.photo.small_file_id || '');
+        if (photosData.ok && photosData.result?.total_count > 0 && Array.isArray(photosData.result.photos?.[0])) {
+          const sizes = photosData.result.photos[0];
+          const largest = sizes[sizes.length - 1];
+          if (largest?.file_id) {
+            fileId = String(largest.file_id);
+            currentUniqueId = String(largest.file_unique_id || '');
+          }
         }
-      }
 
-      if (fileId) {
-        const fileData = await fetchTelegramBotApi({
-          primaryBase: tgConfig?.apiBaseUrl,
-          proxyType: tgConfig?.proxyType,
-          token,
-          endpoint: `getFile?file_id=${encodeURIComponent(fileId)}`,
-          timeoutMs: 8000
-        });
-        if (fileData.ok && fileData.result?.file_path) {
-          const downloaded = await fetchTelegramBotFileBuffer({
+        // 2. Fallback to getChat photo if getUserProfilePhotos returned empty
+        if (!fileId) {
+          const chatData = await fetchTelegramBotApi({
             primaryBase: tgConfig?.apiBaseUrl,
             proxyType: tgConfig?.proxyType,
             token,
-            filePath: fileData.result.file_path,
-            timeoutMs: 12000
+            endpoint: `getChat?chat_id=${tgNum}`,
+            timeoutMs: 8000
           });
-          if (downloaded) {
-            imgBuffer = downloaded.buffer;
-            mimeType = downloaded.mimeType;
+          if (chatData.ok && chatData.result?.photo) {
+            fileId = String(chatData.result.photo.big_file_id || chatData.result.photo.small_file_id || '');
+            currentUniqueId = String(
+              chatData.result.photo.big_file_unique_id || chatData.result.photo.small_file_unique_id || ''
+            );
+          } else if (photosData.ok && (photosData.result?.total_count ?? 0) === 0) {
+            botApiReportedNoPhoto = true;
           }
         }
-      }
-    } catch (err: any) {
-      console.warn(`[ensureUserTelegramAvatarInGallery] Telegram photo fetch warning (${tgNum}):`, err?.message);
-    }
-  }
 
-  // Fallback external HTTP avatar (e.g. from Telegram WebApp photo_url) if Bot API had none
-  if (!imgBuffer && fallbackUrl && typeof fallbackUrl === 'string') {
-    const cleanFb = fallbackUrl.trim();
-    if (
-      (cleanFb.startsWith('http://') || cleanFb.startsWith('https://')) &&
-      !cleanFb.includes('/api/avatar/') &&
-      !cleanFb.includes('unsplash.com')
-    ) {
-      try {
-        const fbRes = await fetch(cleanFb, { signal: AbortSignal.timeout(8000) });
-        if (fbRes.ok) {
-          const arrayBuf = await fbRes.arrayBuffer();
-          imgBuffer = Buffer.from(arrayBuf);
-          mimeType = fbRes.headers.get('content-type') || 'image/jpeg';
+        // 3. Diff check: if Telegram unique ID is identical to what we already stored, skip getFile & ProTalk upload!
+        if (
+          currentUniqueId &&
+          existingUniqueId &&
+          currentUniqueId === existingUniqueId &&
+          isRealNonDefaultGalleryUrl(expandedExistingPhoto)
+        ) {
+          userAvatarMemoryCache.set(cacheKey, { url: expandedExistingPhoto, timestamp: Date.now() });
+          return expandedExistingPhoto;
         }
+
+        if (fileId) {
+          const fileData = await fetchTelegramBotApi({
+            primaryBase: tgConfig?.apiBaseUrl,
+            proxyType: tgConfig?.proxyType,
+            token,
+            endpoint: `getFile?file_id=${encodeURIComponent(fileId)}`,
+            timeoutMs: 8000
+          });
+          if (fileData.ok && fileData.result?.file_path) {
+            const downloaded = await fetchTelegramBotFileBuffer({
+              primaryBase: tgConfig?.apiBaseUrl,
+              proxyType: tgConfig?.proxyType,
+              token,
+              filePath: fileData.result.file_path,
+              timeoutMs: 12000
+            });
+            if (downloaded) {
+              imgBuffer = downloaded.buffer;
+              mimeType = downloaded.mimeType;
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn(`[ensureUserTelegramAvatarInGallery] Telegram photo fetch warning (${tgNum}):`, err?.message);
+      }
+    }
+
+    // 4. Fallback to public https://t.me/<username> profile photo if Bot API didn't return a file
+    if (!imgBuffer && existingUsername) {
+      const pubImg = await fetchPublicTelegramWebAvatar(existingUsername);
+      if (pubImg) {
+        if (
+          pubImg.uniqueId &&
+          existingUniqueId &&
+          pubImg.uniqueId === existingUniqueId &&
+          isRealNonDefaultGalleryUrl(expandedExistingPhoto)
+        ) {
+          userAvatarMemoryCache.set(cacheKey, { url: expandedExistingPhoto, timestamp: Date.now() });
+          return expandedExistingPhoto;
+        }
+        imgBuffer = pubImg.buffer;
+        mimeType = pubImg.mimeType;
+        if (!currentUniqueId) currentUniqueId = pubImg.uniqueId;
+      }
+    }
+
+    // 5. Fallback external HTTP avatar (e.g. from Telegram WebApp photo_url) if Bot API & t.me had none
+    if (!imgBuffer && fallbackUrl && typeof fallbackUrl === 'string') {
+      const cleanFb = fallbackUrl.trim();
+      if (
+        (cleanFb.startsWith('http://') || cleanFb.startsWith('https://')) &&
+        !isDefaultBrandAvatarUrl(cleanFb) &&
+        !isRealNonDefaultGalleryUrl(cleanFb)
+      ) {
+        try {
+          const fbRes = await fetch(cleanFb, { signal: AbortSignal.timeout(8000) });
+          const cType = fbRes.headers.get('content-type') || '';
+          if (fbRes.ok && cType.startsWith('image/') && !cType.includes('svg')) {
+            const arrayBuf = await fbRes.arrayBuffer();
+            imgBuffer = Buffer.from(arrayBuf);
+            mimeType = cType || 'image/jpeg';
+            if (!currentUniqueId && imgBuffer.length > 0) {
+              currentUniqueId = `fb:${crypto.createHash('sha256').update(imgBuffer).digest('hex').slice(0, 20)}`;
+              if (existingUniqueId === currentUniqueId && isRealNonDefaultGalleryUrl(expandedExistingPhoto)) {
+                userAvatarMemoryCache.set(cacheKey, { url: expandedExistingPhoto, timestamp: Date.now() });
+                return expandedExistingPhoto;
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (imgBuffer && imgBuffer.length > 0) {
+      try {
+        const filename = `tg_profile_${tgNum}.jpg`;
+        const uploadedUrl = await uploadImageBufferToGallery(
+          imgBuffer,
+          filename,
+          mimeType,
+          resolvedUserId || String(tgNum)
+        );
+
+        if (uploadedUrl && isRealNonDefaultGalleryUrl(uploadedUrl)) {
+          const nextUserAvatar = hasManualCustom ? existingUserAvatar : '';
+          try {
+            db.run(
+              `UPDATE users SET photo_url = ?, user_avatar = ?, tg_photo_unique_id = ? WHERE telegram_id = ? OR id = ?`,
+              [uploadedUrl, nextUserAvatar, currentUniqueId, tgNum, resolvedUserId || String(tgNum)]
+            );
+            // Also refresh stale subscriptions target_avatar if empty or heart placeholder
+            db.run(
+              `UPDATE user_subscriptions SET target_avatar = ? WHERE target_id IN (?, ?) AND (target_avatar IS NULL OR target_avatar = '' OR target_avatar LIKE '%GgMpJwQ9JCkYKlJzP2IIL1oQCjoELmkj%')`,
+              [nextUserAvatar || uploadedUrl, resolvedUserId || String(tgNum), String(tgNum)]
+            );
+            const legacyUser =
+              (resolvedUserId ? DB.getUserById(resolvedUserId) : undefined) ||
+              DB.getUserByTelegramId(tgNum);
+            if (legacyUser) {
+              DB.updateUser(legacyUser.id, {
+                photoUrl: uploadedUrl,
+                userAvatar: nextUserAvatar,
+                tgPhotoUniqueId: currentUniqueId
+              });
+              updateRow('users', legacyUser.id, {
+                photo_url: uploadedUrl,
+                user_avatar: nextUserAvatar,
+                tg_photo_unique_id: currentUniqueId
+              }).catch(() => null);
+            }
+            savePgDB();
+          } catch {}
+
+          userAvatarMemoryCache.set(cacheKey, { url: uploadedUrl, timestamp: Date.now() });
+          return uploadedUrl;
+        }
+      } catch (err: any) {
+        console.warn('[ensureUserTelegramAvatarInGallery] Gallery upload failed:', err?.message);
+      }
+    }
+
+    // If user already had a valid non-default gallery photo_url and Telegram simply didn't give us a new one, preserve it unless TG explicitly confirmed total_count === 0 & no public t.me photo
+    if (!botApiReportedNoPhoto && isRealNonDefaultGalleryUrl(expandedExistingPhoto)) {
+      return expandedExistingPhoto;
+    }
+
+    // Scrub any fake heartAvatar/logo placeholder stored in DB
+    const needsPhotoClean = isDefaultBrandAvatarUrl(existingPhotoUrl) && existingPhotoUrl !== '';
+    const needsAvatarClean = !hasManualCustom && existingUserAvatar !== '';
+    if ((needsPhotoClean || needsAvatarClean) && resolvedUserId) {
+      try {
+        const cleanPhoto = isDefaultBrandAvatarUrl(existingPhotoUrl) ? '' : expandedExistingPhoto;
+        const cleanAvatar = hasManualCustom ? existingUserAvatar : '';
+        db.run(`UPDATE users SET photo_url = ?, user_avatar = ? WHERE id = ?`, [
+          cleanPhoto,
+          cleanAvatar,
+          resolvedUserId
+        ]);
+        DB.updateUser(resolvedUserId, { photoUrl: cleanPhoto, userAvatar: cleanAvatar });
+        updateRow('users', resolvedUserId, { photo_url: cleanPhoto, user_avatar: cleanAvatar }).catch(() => null);
+        savePgDB();
       } catch {}
     }
-  }
 
-  if (imgBuffer && imgBuffer.length > 0) {
-    try {
-      const filename = `tg_profile_${tgNum}.jpg`;
-      const uploadedUrl = await uploadImageBufferToGallery(
-        imgBuffer,
-        filename,
-        mimeType,
-        resolvedUserId || String(tgNum)
-      );
-
-      if (uploadedUrl && isFullGalleryDirectUrl(uploadedUrl)) {
-        const shouldUpdateCustomAvatar =
-          !existingUserAvatar ||
-          existingUserAvatar.startsWith('/f/') ||
-          existingUserAvatar.includes('/file/') ||
-          existingUserAvatar.includes('/api/avatar/') ||
-          existingUserAvatar.includes('api.telegram.org/file/');
-
-        try {
-          if (shouldUpdateCustomAvatar) {
-            db.run(
-              `UPDATE users SET photo_url = ?, user_avatar = ? WHERE telegram_id = ? OR id = ?`,
-              [uploadedUrl, uploadedUrl, tgNum, resolvedUserId || String(tgNum)]
-            );
-          } else {
-            db.run(
-              `UPDATE users SET photo_url = ? WHERE telegram_id = ? OR id = ?`,
-              [uploadedUrl, tgNum, resolvedUserId || String(tgNum)]
-            );
-          }
-          const legacyUser =
-            (resolvedUserId ? DB.getUserById(resolvedUserId) : undefined) ||
-            DB.getUserByTelegramId(tgNum);
-          if (legacyUser) {
-            DB.updateUser(legacyUser.id, {
-              photoUrl: uploadedUrl,
-              ...(shouldUpdateCustomAvatar ? { userAvatar: uploadedUrl } : {})
-            });
-          }
-          savePgDB();
-        } catch {}
-
-        userAvatarMemoryCache.set(cacheKey, { url: uploadedUrl, timestamp: Date.now() });
-        return uploadedUrl;
-      }
-    } catch (err: any) {
-      console.warn('[ensureUserTelegramAvatarInGallery] Gallery upload failed:', err?.message);
-    }
-  }
-
-    return '';
+    return isRealNonDefaultGalleryUrl(expandedExistingPhoto) ? expandedExistingPhoto : '';
   })();
 
   inFlightUserAvatars.set(cacheKey, runUserPromise);
@@ -620,26 +843,338 @@ export async function ensureUserTelegramAvatarInGallery(
 }
 
 /**
- * Self-healing startup routine: converts any shortened (/f/..., /file/...) URLs
- * in users and channels tables into their full permanent gallery original_url.
+ * Non-blocking real-time background sync for Telegram user profile:
+ * Checks and updates first_name, last_name, username, bio, is_premium, and avatar (only if tg_photo_unique_id changed).
+ * Runs asynchronously without delaying login or page renders.
  */
-export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<void> {
+export async function syncTelegramUserProfileInBackground(
+  telegramId: number | string,
+  userId?: string,
+  options?: {
+    initDataUser?: {
+      first_name?: string;
+      last_name?: string;
+      username?: string;
+      is_premium?: boolean;
+      photo_url?: string;
+    } | null;
+    forcePhotoCheck?: boolean;
+    bypassCooldown?: boolean;
+  }
+): Promise<BgProfileSyncResult> {
+  const tgNum = parseInt(String(telegramId || '').replace(/\D/g, ''), 10);
+  if (!tgNum || isNaN(tgNum) || tgNum <= 0) {
+    return { success: false, changed: false, changedFields: [] };
+  }
+
+  const syncKey = String(tgNum);
+  if (inFlightBgProfileSync.has(syncKey)) {
+    return inFlightBgProfileSync.get(syncKey)!;
+  }
+
+  const runPromise = (async (): Promise<BgProfileSyncResult> => {
+    const db = await getPgDB();
+    const rows = db.exec(
+      `SELECT id, telegram_id, first_name, last_name, username, bio, is_premium, photo_url, user_avatar, tg_photo_unique_id
+       FROM users WHERE telegram_id = ? OR id = ? LIMIT 1`,
+      [tgNum, String(userId || tgNum)]
+    );
+    const rowVals = rows[0]?.values?.[0];
+    if (!rowVals) {
+      return { success: false, changed: false, changedFields: [] };
+    }
+
+    const resolvedId = String(rowVals[0] || userId || '').trim();
+    const existingFirst = String(rowVals[2] || '').trim();
+    const existingLast = String(rowVals[3] || '').trim();
+    const existingUsername = String(rowVals[4] || '').trim();
+    const existingBio = String(rowVals[5] || '').trim();
+    const existingPremium = Number(rowVals[6] || 0) ? 1 : 0;
+    const rawPhotoUrl = String(rowVals[7] || '').trim();
+    const rawUserAvatar = String(rowVals[8] || '').trim();
+    const existingUniqueId = String(rowVals[9] || '').trim();
+
+    const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl)
+      ? expandShortGalleryUrlToFull(db, rawPhotoUrl) || normalizeProTalkMediaUrl(rawPhotoUrl)
+      : '';
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const cleanCustomAvatar = hasManualCustom
+      ? expandShortGalleryUrlToFull(db, rawUserAvatar) || normalizeProTalkMediaUrl(rawUserAvatar)
+      : '';
+
+    const nowMs = Date.now();
+    const lastRun = lastBgProfileSyncAt.get(syncKey) || 0;
+    const initUser = options?.initDataUser || null;
+    const hasInitDataPremiumDiff =
+      initUser?.is_premium !== undefined && (initUser.is_premium ? 1 : 0) !== existingPremium;
+    const hasInitDataNameDiff = Boolean(
+      initUser &&
+        ((initUser.first_name !== undefined && String(initUser.first_name || '').trim() !== existingFirst) ||
+          (initUser.last_name !== undefined && String(initUser.last_name || '').trim() !== existingLast) ||
+          (initUser.username !== undefined &&
+            (initUser.username ? `@${String(initUser.username).replace(/^@+/, '').trim()}` : '') !== existingUsername))
+    );
+
+    if (
+      !options?.bypassCooldown &&
+      !options?.forcePhotoCheck &&
+      !hasInitDataPremiumDiff &&
+      !hasInitDataNameDiff &&
+      nowMs - lastRun < 60_000 &&
+      isRealNonDefaultGalleryUrl(cleanExistingPhoto)
+    ) {
+      const displayAvatar = cleanCustomAvatar || cleanExistingPhoto || '';
+      return {
+        success: true,
+        changed: false,
+        changedFields: [],
+        user: {
+          id: resolvedId,
+          telegramId: tgNum,
+          firstName: existingFirst,
+          lastName: existingLast,
+          name: `${existingFirst} ${existingLast}`.trim() || existingUsername || `User_${resolvedId}`,
+          username: existingUsername.replace(/^@+/, ''),
+          telegramUsername: existingUsername,
+          bio: existingBio,
+          isPremium: existingPremium === 1,
+          is_premium: existingPremium,
+          photoUrl: cleanExistingPhoto,
+          userAvatar: cleanCustomAvatar,
+          avatarUrl: displayAvatar,
+          tgPhotoUniqueId: existingUniqueId
+        }
+      };
+    }
+
+    lastBgProfileSyncAt.set(syncKey, nowMs);
+
+    const settings = DB.getSettings();
+    const token =
+      getBotTokenFromPg() ||
+      settings.telegramBotToken ||
+      '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+
+    let nextFirst = existingFirst;
+    let nextLast = existingLast;
+    let nextUsername = existingUsername;
+    let nextBio = existingBio;
+    let nextPremium = existingPremium;
+
+    if (initUser) {
+      if (initUser.first_name !== undefined) {
+        const fn = String(initUser.first_name || '').trim();
+        if (fn) nextFirst = fn;
+      }
+      if (initUser.last_name !== undefined) {
+        nextLast = String(initUser.last_name || '').trim();
+      }
+      if (initUser.username !== undefined) {
+        const cleanU = String(initUser.username || '').replace(/^@+/, '').trim();
+        nextUsername = cleanU ? `@${cleanU}` : '';
+      }
+      if (initUser.is_premium !== undefined) {
+        nextPremium = initUser.is_premium ? 1 : 0;
+      }
+    }
+
+    if (token) {
+      try {
+        const tgConfig = await getTelegramBotConfig().catch(() => null);
+        const chatData = await fetchTelegramBotApi({
+          primaryBase: tgConfig?.apiBaseUrl,
+          proxyType: tgConfig?.proxyType,
+          token,
+          endpoint: `getChat?chat_id=${tgNum}`,
+          timeoutMs: 7000
+        });
+        if (chatData?.ok && chatData.result) {
+          const ch = chatData.result;
+          if (!initUser?.first_name && ch.first_name) {
+            nextFirst = String(ch.first_name).trim();
+          }
+          if (initUser?.last_name === undefined && ch.last_name !== undefined) {
+            nextLast = String(ch.last_name || '').trim();
+          }
+          if (initUser?.username === undefined && ch.username !== undefined) {
+            const cleanU = String(ch.username || '').replace(/^@+/, '').trim();
+            nextUsername = cleanU ? `@${cleanU}` : '';
+          }
+          if (ch.bio !== undefined) {
+            nextBio = String(ch.bio || '').trim();
+          }
+          if (initUser?.is_premium === undefined && typeof ch.is_premium === 'boolean') {
+            nextPremium = ch.is_premium ? 1 : 0;
+          }
+        }
+      } catch {}
+    }
+
+    let nextPhoto = cleanExistingPhoto;
+    try {
+      const syncedPhoto = await ensureUserTelegramAvatarInGallery(
+        tgNum,
+        resolvedId,
+        initUser?.photo_url && !isDefaultBrandAvatarUrl(initUser.photo_url) ? initUser.photo_url : undefined,
+        true
+      );
+      if (syncedPhoto && isRealNonDefaultGalleryUrl(syncedPhoto)) {
+        nextPhoto = syncedPhoto;
+      }
+    } catch {}
+
+    let nextUniqueId = existingUniqueId;
+    try {
+      const uidRow = db.exec(`SELECT tg_photo_unique_id FROM users WHERE id = ? LIMIT 1`, [resolvedId]);
+      nextUniqueId = String(uidRow[0]?.values?.[0]?.[0] || existingUniqueId || '');
+    } catch {}
+
+    const changedFields: string[] = [];
+    if (nextFirst !== existingFirst) changedFields.push('firstName');
+    if (nextLast !== existingLast) changedFields.push('lastName');
+    if (nextUsername !== existingUsername) changedFields.push('username');
+    if (nextBio !== existingBio) changedFields.push('bio');
+    if (nextPremium !== existingPremium) changedFields.push('isPremium');
+    if (nextPhoto !== cleanExistingPhoto) changedFields.push('photoUrl');
+
+    if (changedFields.length > 0) {
+      const fullName = `${nextFirst} ${nextLast}`.trim() || nextUsername || `User_${resolvedId}`;
+      try {
+        db.run(
+          `UPDATE users
+           SET first_name = ?,
+               last_name = ?,
+               username = ?,
+               name = ?,
+               bio = ?,
+               is_premium = ?,
+               photo_url = ?,
+               user_avatar = ?
+           WHERE id = ?`,
+          [nextFirst, nextLast, nextUsername, fullName, nextBio, nextPremium, nextPhoto, cleanCustomAvatar, resolvedId]
+        );
+      } catch {}
+
+      try {
+        DB.updateUser(resolvedId, {
+          firstName: nextFirst,
+          lastName: nextLast,
+          username: nextUsername,
+          telegramUsername: nextUsername,
+          bio: nextBio,
+          isPremium: nextPremium === 1,
+          is_premium: nextPremium,
+          photoUrl: nextPhoto,
+          userAvatar: cleanCustomAvatar,
+          tgPhotoUniqueId: nextUniqueId
+        });
+      } catch {}
+
+      updateRow('users', resolvedId, {
+        first_name: nextFirst,
+        last_name: nextLast,
+        username: nextUsername,
+        name: fullName,
+        bio: nextBio,
+        is_premium: nextPremium,
+        photo_url: nextPhoto,
+        user_avatar: cleanCustomAvatar,
+        tg_photo_unique_id: nextUniqueId
+      }).catch(() => null);
+
+      savePgDB();
+    }
+
+    const displayAvatar = cleanCustomAvatar || nextPhoto || '';
+    return {
+      success: true,
+      changed: changedFields.length > 0,
+      changedFields,
+      user: {
+        id: resolvedId,
+        telegramId: tgNum,
+        firstName: nextFirst,
+        lastName: nextLast,
+        name: `${nextFirst} ${nextLast}`.trim() || nextUsername || `User_${resolvedId}`,
+        username: nextUsername.replace(/^@+/, ''),
+        telegramUsername: nextUsername,
+        bio: nextBio,
+        isPremium: nextPremium === 1,
+        is_premium: nextPremium,
+        photoUrl: nextPhoto,
+        userAvatar: cleanCustomAvatar,
+        avatarUrl: displayAvatar,
+        tgPhotoUniqueId: nextUniqueId
+      }
+    };
+  })();
+
+  inFlightBgProfileSync.set(syncKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    inFlightBgProfileSync.delete(syncKey);
+  }
+}
+
+/**
+ * Self-healing startup & migration routine:
+ * 1) Converts any shortened (/f/..., /file/...) URLs in users and channels into full permanent gallery URLs.
+ * 2) Removes fake default heartAvatar/logo placeholders from users.photo_url and users.user_avatar
+ *    so they are never misidentified as manually uploaded custom avatars.
+ * 3) Restores real Telegram profile photos from file_storage (`tg_profile_<tgId>.jpg`) or photo_url when available,
+ *    while preserving genuine manually uploaded/generated custom avatars in user_avatar.
+ */
+export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<{ cleanedUsers: number; restoredFromGallery: number }> {
+  let cleanedUsers = 0;
+  let restoredFromGallery = 0;
   try {
     const db = await getPgDB();
     let changed = false;
 
-    const userRows = db.exec(`SELECT id, photo_url, user_avatar FROM users`);
+    // Build lookup map of existing real Telegram photos in file_storage
+    const tgProfileUrlByTgId = new Map<string, string>();
+    try {
+      const fsRows = db.exec(
+        `SELECT filename, name, original_url FROM file_storage WHERE original_url LIKE 'https://file.pro-talk.ru/tgf/%' ORDER BY id ASC`
+      );
+      if (fsRows[0]?.values) {
+        for (const vals of fsRows[0].values) {
+          const fname = String(vals[0] || vals[1] || '').trim();
+          const url = normalizeProTalkMediaUrl(String(vals[2] || '').trim());
+          const match = fname.match(/^tg_profile_(\d+)\./i);
+          if (match && match[1] && isRealNonDefaultGalleryUrl(url)) {
+            tgProfileUrlByTgId.set(match[1], url);
+          }
+        }
+      }
+    } catch {}
+
+    const userRows = db.exec(`SELECT id, telegram_id, photo_url, user_avatar FROM users`);
     if (userRows[0]?.values) {
       for (const vals of userRows[0].values) {
         const id = String(vals[0] || '');
-        const photoUrl = String(vals[1] || '').trim();
-        const userAvatar = String(vals[2] || '').trim();
+        const tgIdStr = vals[1] ? String(vals[1]).replace(/\D/g, '') : '';
+        const photoUrl = String(vals[2] || '').trim();
+        const userAvatar = String(vals[3] || '').trim();
 
-        const fullPhoto = expandShortGalleryUrlToFull(db, photoUrl);
-        const fullAvatar = expandShortGalleryUrlToFull(db, userAvatar);
+        const fullPhoto = expandShortGalleryUrlToFull(db, photoUrl) || normalizeProTalkMediaUrl(photoUrl);
+        const fullAvatar = expandShortGalleryUrlToFull(db, userAvatar) || normalizeProTalkMediaUrl(userAvatar);
 
-        const nextPhoto = fullPhoto || photoUrl;
-        const nextAvatar = fullAvatar || userAvatar;
+        const hasManualCustom = isUserCustomManualAvatar(db, fullAvatar, fullPhoto);
+        let nextPhoto = isDefaultBrandAvatarUrl(fullPhoto) ? '' : fullPhoto;
+        const nextAvatar = hasManualCustom ? fullAvatar : '';
+
+        // If user_avatar held a real tg_profile_* image while photo_url was heart/empty, move it to photo_url
+        if (!nextPhoto && fullAvatar && isRealNonDefaultGalleryUrl(fullAvatar) && !hasManualCustom) {
+          nextPhoto = fullAvatar;
+        }
+
+        // Recover real Telegram photo from file_storage if photo_url is empty/heart
+        if (!nextPhoto && tgIdStr && tgProfileUrlByTgId.has(tgIdStr)) {
+          nextPhoto = tgProfileUrlByTgId.get(tgIdStr)!;
+          restoredFromGallery += 1;
+        }
 
         if (nextPhoto !== photoUrl || nextAvatar !== userAvatar) {
           db.run(`UPDATE users SET photo_url = ?, user_avatar = ? WHERE id = ?`, [
@@ -649,10 +1184,15 @@ export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<void> {
           ]);
           try {
             DB.updateUser(id, {
-              ...(nextPhoto ? { photoUrl: nextPhoto } : {}),
-              ...(nextAvatar ? { userAvatar: nextAvatar } : {})
+              photoUrl: nextPhoto,
+              userAvatar: nextAvatar
             });
           } catch {}
+          updateRow('users', id, {
+            photo_url: nextPhoto,
+            user_avatar: nextAvatar
+          }).catch(() => null);
+          cleanedUsers += 1;
           changed = true;
         }
       }
@@ -674,10 +1214,41 @@ export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<void> {
       }
     }
 
+    // Clean any stale heartAvatar snapshots in user_subscriptions
+    try {
+      const subRows = db.exec(`SELECT id, target_id, target_avatar FROM user_subscriptions`);
+      if (subRows[0]?.values) {
+        for (const vals of subRows[0].values) {
+          const subId = String(vals[0] || '');
+          const tId = String(vals[1] || '');
+          const tAvatar = String(vals[2] || '').trim();
+          const normalizedSub = expandShortGalleryUrlToFull(db, tAvatar) || normalizeProTalkMediaUrl(tAvatar);
+          if (tAvatar && isDefaultBrandAvatarUrl(normalizedSub)) {
+            let realTargetPhoto = '';
+            try {
+              const uRes = db.exec(
+                `SELECT user_avatar, photo_url FROM users WHERE id = ? OR CAST(COALESCE(telegram_id, 0) AS TEXT) = ? LIMIT 1`,
+                [tId, tId]
+              );
+              const ua = String(uRes[0]?.values?.[0]?.[0] || '');
+              const pu = String(uRes[0]?.values?.[0]?.[1] || '');
+              realTargetPhoto =
+                (!isDefaultBrandAvatarUrl(ua) ? normalizeProTalkMediaUrl(ua) : '') ||
+                (!isDefaultBrandAvatarUrl(pu) ? normalizeProTalkMediaUrl(pu) : '');
+            } catch {}
+            db.run(`UPDATE user_subscriptions SET target_avatar = ? WHERE id = ?`, [realTargetPhoto, subId]);
+            updateRow('user_subscriptions', subId, { target_avatar: realTargetPhoto }).catch(() => null);
+            changed = true;
+          }
+        }
+      }
+    } catch {}
+
     if (changed) {
       savePgDB();
     }
   } catch (err: any) {
     console.warn('[normalizeStoredGalleryAvatarUrlsInDb] Warning:', err?.message);
   }
+  return { cleanedUsers, restoredFromGallery };
 }

@@ -33,10 +33,12 @@ import {
   RICH_LAYOUT_PRESETS,
   V2_FONT_GUIDE,
   RICH_FONT_GUIDE,
-  buildBeautyPostLivePreview
+  buildBeautyPostLivePreview,
+  hasConfiguredV2BeautyStep
 } from './beautyPostPresets';
 import { usePricingConfig } from '../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../shared/pricingConfig';
+import { TemplateTilePicker } from '../../templates/TemplateTilePicker';
 
 const CUSTOM_STYLES_STORAGE_KEY = 'iismm_custom_styles';
 
@@ -72,6 +74,7 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
 
   const [isEditingStylePrompt, setIsEditingStylePrompt] = useState(false);
   const [draftStylePrompt, setDraftStylePrompt] = useState('');
+  const [customStylePublic, setCustomStylePublic] = useState(true);
   const [isAnalyzerOpen, setIsAnalyzerOpen] = useState(false);
   const [previewFormatTab, setPreviewFormatTab] = useState<'v2' | 'rich'>(scenarioFormat);
 
@@ -101,13 +104,15 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
   }, [activeUserId]);
 
   const allStyles = useMemo(() => [...POST_STYLES, ...customStyles], [customStyles]);
+  const isNoneStyle = config?.postStyleId === 'none' || config?.postStyle === 'Не выбрано';
   const selectedStyle = useMemo(() => {
+    if (isNoneStyle) return null;
     const targetId = String(config?.postStyleId || config?.postStyle || 'expert');
     return (
       allStyles.find((s) => s.id === targetId || s.title === targetId) ||
       allStyles[0]
     );
-  }, [allStyles, config?.postStyleId, config?.postStyle]);
+  }, [allStyles, isNoneStyle, config?.postStyleId, config?.postStyle]);
 
   const activeEngine = config?.formattingEngine === 'smart_rules' ? 'smart_rules' : 'ai_stylist';
   const includeHeading =
@@ -121,9 +126,11 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
   const currentPresetId =
     previewFormatTab === 'rich'
       ? String(config?.richLayoutPreset || 'editorial_longread')
-      : String(config?.v2LayoutPreset || 'magazine_v2');
+      : String(config?.v2LayoutPreset || 'none');
   const activePreset =
-    activePresets.find((p) => p.id === currentPresetId) || activePresets[0];
+    activePresets.find((p) => p.id === currentPresetId) ||
+    activePresets[0];
+  const isV2BeautyStepActive = previewFormatTab === 'v2' && hasConfiguredV2BeautyStep(config);
 
   const v2LimitOptions = hasMediaAttachment
     ? CHAR_LIMIT_OPTIONS_V2_MEDIA
@@ -166,15 +173,16 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
     const cleanPrompt = draftStylePrompt.trim();
     if (!cleanPrompt) return;
 
-    const existingCustom = customStyles.find((s) => s.id === selectedStyle.id);
+    const baseStyle = selectedStyle || allStyles[0];
+    const existingCustom = selectedStyle ? customStyles.find((s) => s.id === selectedStyle.id) : undefined;
     const targetId = existingCustom
-      ? selectedStyle.id
-      : `custom_${selectedStyle.id}_${Date.now()}`;
+      ? existingCustom.id
+      : `custom_${baseStyle.id}_${Date.now()}`;
     const savedItem: PostStyleItem = existingCustom
       ? { ...existingCustom, prompt: cleanPrompt, isCustom: true }
       : {
           id: targetId,
-          title: `✨ ${selectedStyle.title} (свой)`,
+          title: isNoneStyle ? '✨ Свой стиль' : `✨ ${baseStyle.title} (свой)`,
           desc: 'Авторский стиль оформления для сценариев и постов',
           prompt: cleanPrompt,
           isCustom: true
@@ -197,7 +205,8 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
         userId: String(activeUserId || 'global'),
         title: savedItem.title,
         desc: savedItem.desc,
-        prompt: savedItem.prompt
+        prompt: savedItem.prompt,
+        isPublic: customStylePublic
       })
     }).catch(() => {});
 
@@ -236,6 +245,46 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               }
             ]}
           />
+        </div>
+      )}
+
+      {embeddedInTextGenerator && previewFormatTab === 'v2' && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 space-y-2 min-w-0">
+          <label className="flex items-start justify-between gap-3 cursor-pointer min-w-0">
+            <div className="space-y-1 min-w-0">
+              <div className="font-bold text-[14px] text-slate-900 break-words">
+                Включить 2-й шаг ИИ-оформления и правки длины (необязательно)
+              </div>
+              <p className="text-[14px] text-slate-700 leading-snug break-words">
+                {isV2BeautyStepActive
+                  ? `Активно (${formatIirkyCount(pricing.scenarioAi.textGenerationV2)}): сначала нейросеть генерирует текст (${formatIirkyCount(pricing.scenarioAi.textGeneration)}), затем блок дожидается 2-го ответа ИИ для верстки по шаблону и калибровки длины (+${formatIirkyCount(pricing.textAi.beautyPostAi)}).`
+                  : `Не настроено (${formatIirkyCount(pricing.scenarioAi.textGeneration)}): блок отправит текст сразу после 1-го шага генерации без ожидания второго ответа ИИ.`}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={isV2BeautyStepActive}
+              onChange={(e) => {
+                const nextEnabled = e.target.checked;
+                onUpdateConfig(
+                  nextEnabled
+                    ? {
+                        v2BeautyEnabled: true,
+                        v2LayoutPreset:
+                          config?.v2LayoutPreset && config.v2LayoutPreset !== 'none'
+                            ? config.v2LayoutPreset
+                            : 'magazine_v2'
+                      }
+                    : {
+                        v2BeautyEnabled: false,
+                        v2LayoutPreset: 'none'
+                      },
+                  true
+                );
+              }}
+              className="w-5 h-5 mt-0.5 accent-pink-600 cursor-pointer shrink-0"
+            />
+          </label>
         </div>
       )}
 
@@ -313,58 +362,57 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
           </span>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-end gap-2 min-w-0">
-          <div className="flex-1 min-w-0">
-            <GradientSelect
-              label="Выбранный стиль оформления и тональности"
-              value={selectedStyle.id}
-              searchable
-              onChange={(id) => {
-                const chosen = allStyles.find((s) => s.id === id);
-                if (chosen) {
-                  onUpdateConfig(
-                    {
-                      postStyleId: chosen.id,
-                      postStyle: chosen.title,
-                      stylePromptOverride: chosen.prompt
-                    },
-                    true
-                  );
-                }
-              }}
-              options={allStyles.map((s) => ({
-                value: s.id,
-                label: s.title,
-                hint: s.desc
-              }))}
-            />
-          </div>
+        <TemplateTilePicker
+          category="post_style"
+          userId={activeUserId}
+          selectedId={isNoneStyle ? 'none' : selectedStyle?.id || allStyles[0].id}
+          title="Живой стиль подачи текста"
+          noneOptionLabel="Не выбрано (свободная подача)"
+          columns={2}
+          collapsible
+          defaultExpanded={false}
+          extraItems={customStyles.map((cs) => ({
+            id: cs.id,
+            category: 'post_style' as const,
+            userId: cs.userId,
+            title: cs.title,
+            description: cs.desc,
+            prompt: cs.prompt,
+            isPublic: cs.isPublic !== false,
+            isSystem: false,
+            exampleText: cs.exampleText
+          }))}
+          onSelect={(tpl) => {
+            if (!tpl) {
+              onUpdateConfig({ postStyleId: 'none', postStyle: 'Не выбрано', stylePromptOverride: '' }, true);
+              return;
+            }
+            onUpdateConfig({ postStyleId: tpl.id, postStyle: tpl.title, stylePromptOverride: tpl.prompt }, true);
+          }}
+        />
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ResponsiveActionBtn
-              icon={<Edit3 className="w-4 h-4" />}
-              label="Промпт"
-              title="Настроить или сохранить свой вариант стиля"
-              variant="secondary"
-              onClick={() => {
-                setDraftStylePrompt(
-                  String(config?.stylePromptOverride || selectedStyle?.prompt || '')
-                );
-                setIsEditingStylePrompt((prev) => !prev);
-              }}
-            />
-            <ResponsiveActionBtn
-              icon={<Sparkles className="w-4 h-4" />}
-              label="Из канала"
-              title="Сформировать фирменный стиль по примерам постов вашего канала"
-              variant="vivid"
-              onClick={() => setIsAnalyzerOpen(true)}
-            />
-          </div>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <ResponsiveActionBtn
+            icon={<Edit3 className="w-4 h-4" />}
+            label="Настроить промпт"
+            alwaysShowLabel
+            variant="secondary"
+            onClick={() => {
+              setDraftStylePrompt(String(config?.stylePromptOverride || selectedStyle?.prompt || ''));
+              setIsEditingStylePrompt((prev) => !prev);
+            }}
+          />
+          <ResponsiveActionBtn
+            icon={<Sparkles className="w-4 h-4" />}
+            label="Стиль из канала"
+            alwaysShowLabel
+            variant="vivid"
+            onClick={() => setIsAnalyzerOpen(true)}
+          />
         </div>
 
         {isEditingStylePrompt && (
-          <div className="p-3 rounded-2xl bg-white/75 border border-pink-300 space-y-2 min-w-0">
+          <div className="p-3 rounded-2xl bg-white/75 border border-pink-300 space-y-2.5 min-w-0">
             <AutoGrowVoiceTextarea
               label="Правила выбранного стиля"
               value={draftStylePrompt}
@@ -373,6 +421,17 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               showClearButton
               placeholder="Опишите подачу, длину предложений, ритм, допустимые эмодзи и акценты..."
             />
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white/85 border border-pink-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={customStylePublic}
+                onChange={(e) => setCustomStylePublic(e.target.checked)}
+                className="w-4 h-4 mt-0.5 rounded border-pink-400 text-pink-600 cursor-pointer shrink-0"
+              />
+              <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+                Публичный стиль (доступен для всех пользователей)
+              </span>
+            </label>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <ResponsiveActionBtn
                 icon={<X className="w-4 h-4" />}
@@ -383,6 +442,7 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               <ResponsiveActionBtn
                 icon={<Check className="w-4 h-4" />}
                 label="Сохранить в мои стили"
+                alwaysShowLabel
                 variant="primary"
                 onClick={handleSaveCustomStyle}
               />
@@ -430,26 +490,33 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
           )}
         </div>
 
-        <GradientSelect
-          label={
-            previewFormatTab === 'rich'
-              ? 'Макет оформления статьи Rich'
-              : 'Макет оформления поста v2'
-          }
-          value={activePreset.id}
-          onChange={(val) =>
+        <TemplateTilePicker
+          category={previewFormatTab === 'rich' ? 'rich_structure' : 'v2_structure'}
+          userId={activeUserId}
+          selectedId={activePreset.id}
+          title={previewFormatTab === 'rich' ? 'Формат статьи (макет оформления Rich)' : 'Формат поста (макет оформления v2)'}
+          noneOptionLabel="Не выбрано (свободное оформление)"
+          columns={2}
+          collapsible
+          defaultExpanded={false}
+          onSelect={(tpl) => {
+            const val = tpl ? tpl.id : 'none';
+            if (previewFormatTab === 'rich') {
+              onUpdateConfig({ richLayoutPreset: val }, true);
+              return;
+            }
+            const hasExampleOrNotes = Boolean(
+              String(config?.formatExampleV2 || config?.formatExample || '').trim() ||
+                String(config?.customFormatNotes || '').trim()
+            );
             onUpdateConfig(
-              previewFormatTab === 'rich'
-                ? { richLayoutPreset: val }
-                : { v2LayoutPreset: val },
+              {
+                v2LayoutPreset: val,
+                v2BeautyEnabled: val !== 'none' || hasExampleOrNotes
+              },
               true
-            )
-          }
-          options={activePresets.map((p) => ({
-            value: p.id,
-            label: p.title,
-            hint: p.shortHint
-          }))}
+            );
+          }}
         />
 
         {!embeddedInTextGenerator && (
@@ -477,7 +544,7 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               options={previewFormatTab === 'rich' ? CHAR_LIMIT_OPTIONS_RICH : v2LimitOptions}
             />
             {previewFormatTab === 'v2' && hasMediaAttachment && (
-              <div className="px-3 py-2 rounded-xl bg-amber-100/80 border border-amber-300 text-amber-950 text-[13px] leading-snug">
+              <div className="px-3 py-2 rounded-xl bg-amber-100/80 border border-amber-300 text-amber-950 text-[14px] leading-snug">
                 В цепочке сценария есть медиа-вложение или генерация картинки — Telegram ограничивает подпись под медиа формата v2 до <b>1 024 символов</b> (с запасом под подпись канала).
               </div>
             )}
@@ -487,7 +554,9 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
         {/* Preset rules list */}
         <div className="p-3 rounded-xl bg-white/70 border border-pink-200 space-y-1.5">
           <div className="font-bold text-slate-900">
-            Что делает макет «{activePreset.title}»:
+            {activePreset.id === 'none'
+              ? 'Формат поста: Не выбрано (свободное оформление)'
+              : `Что делает формат «${activePreset.title}»:`}
           </div>
           <ul className="space-y-1 text-slate-800">
             {activePreset.rules.map((r, i) => (
@@ -497,16 +566,18 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               </li>
             ))}
           </ul>
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {activePreset.fontsUsed.map((tag, idx) => (
-              <span
-                key={idx}
-                className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-sky-100/90 via-pink-100/90 to-orange-100/90 border border-pink-300 font-mono text-[14px] text-slate-900"
-              >
-                {tag}
-              </span>
-            ))}
-          </div>
+          {activePreset.fontsUsed.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {activePreset.fontsUsed.map((tag, idx) => (
+                <span
+                  key={idx}
+                  className="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-sky-100/90 via-pink-100/90 to-orange-100/90 border border-pink-300 font-mono text-[14px] text-slate-900"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Distinct Checkboxes for v2 vs Rich */}
@@ -584,8 +655,30 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
             <OnboardingFormattedTextField
               label={`Эталонный пример формата поста (${previewFormatTab === 'rich' ? 'Rich' : 'v2'}) для нейросети`}
               value={exampleVal}
-              onChange={(val) => onUpdateConfig({ [exampleKey]: val }, false)}
-              onBlur={() => onUpdateConfig({ [exampleKey]: exampleVal }, true)}
+              onChange={(val) => {
+                if (previewFormatTab === 'v2') {
+                  const hasAnyBeauty = Boolean(
+                    val.trim() ||
+                      (config?.v2LayoutPreset && config.v2LayoutPreset !== 'none') ||
+                      String(config?.customFormatNotes || '').trim()
+                  );
+                  onUpdateConfig({ [exampleKey]: val, v2BeautyEnabled: hasAnyBeauty }, false);
+                } else {
+                  onUpdateConfig({ [exampleKey]: val }, false);
+                }
+              }}
+              onBlur={() => {
+                if (previewFormatTab === 'v2') {
+                  const hasAnyBeauty = Boolean(
+                    exampleVal.trim() ||
+                      (config?.v2LayoutPreset && config.v2LayoutPreset !== 'none') ||
+                      String(config?.customFormatNotes || '').trim()
+                  );
+                  onUpdateConfig({ [exampleKey]: exampleVal, v2BeautyEnabled: hasAnyBeauty }, true);
+                } else {
+                  onUpdateConfig({ [exampleKey]: exampleVal }, true);
+                }
+              }}
               format={previewFormatTab}
               userId={activeUserId}
               minRows={5}
@@ -605,7 +698,12 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() =>
-                      onUpdateConfig({ [exampleKey]: livePreview.rawSample }, true)
+                      onUpdateConfig(
+                        previewFormatTab === 'v2'
+                          ? { [exampleKey]: livePreview.rawSample, v2BeautyEnabled: true }
+                          : { [exampleKey]: livePreview.rawSample },
+                        true
+                      )
                     }
                     className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs hover:brightness-105"
                     title="Подставить шаблон на основе выбранного макета и галочек"
@@ -617,7 +715,17 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
                     <button
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => onUpdateConfig({ [exampleKey]: '' }, true)}
+                      onClick={() => {
+                        if (previewFormatTab === 'v2') {
+                          const hasOtherBeauty = Boolean(
+                            (config?.v2LayoutPreset && config.v2LayoutPreset !== 'none') ||
+                              String(config?.customFormatNotes || '').trim()
+                          );
+                          onUpdateConfig({ [exampleKey]: '', v2BeautyEnabled: hasOtherBeauty }, true);
+                        } else {
+                          onUpdateConfig({ [exampleKey]: '' }, true);
+                        }
+                      }}
                       className="px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-800 text-[14px] font-bold flex items-center gap-1 cursor-pointer"
                       title="Очистить пример формата"
                     >
@@ -635,11 +743,15 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
       {/* Live Visual Example Preview */}
       <CollapsibleSection
         title={`Живой пример оформления (${previewFormatTab === 'rich' ? 'Rich' : 'v2'})`}
-        summary={`${livePreview.presetTitle} · Стиль: ${selectedStyle.title} · до ${Number(currentCharLimit).toLocaleString('ru-RU')} симв.`}
+        summary={`${livePreview.presetTitle} · Стиль: ${selectedStyle ? selectedStyle.title : 'Не выбрано'} · до ${Number(currentCharLimit).toLocaleString('ru-RU')} симв.`}
         icon={<Eye size={16} />}
         defaultOpen={true}
       >
-        <div className="p-3.5 rounded-2xl bg-white/85 border border-pink-300 space-y-2.5 text-slate-900 min-w-0">
+        <div
+          className={`p-3.5 rounded-2xl bg-white/85 border border-pink-300 text-slate-900 min-w-0 ${
+            previewFormatTab === 'v2' ? 'space-y-1.5' : 'space-y-2.5'
+          }`}
+        >
           {livePreview.headingLine && (
             <div className="space-y-1">
               <div
@@ -663,7 +775,7 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
             </div>
           )}
 
-          <div className="space-y-1.5">
+          <div className={previewFormatTab === 'v2' ? 'space-y-1' : 'space-y-1.5'}>
             {livePreview.bodyBullets.map((b, idx) => (
               <div key={idx} className="leading-snug break-words">
                 <span className="font-bold text-pink-700 mr-1.5">{b.prefix}</span>
@@ -759,10 +871,31 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
       <AutoGrowVoiceTextarea
         label="Дополнительные пожелания к верстке (необязательно)"
         value={String(config?.customFormatNotes || '')}
-        onChange={(val) => onUpdateConfig({ customFormatNotes: val }, false)}
-        onBlur={() =>
-          onUpdateConfig({ customFormatNotes: String(config?.customFormatNotes || '') }, true)
-        }
+        onChange={(val) => {
+          if (previewFormatTab === 'v2') {
+            const hasAnyBeauty = Boolean(
+              val.trim() ||
+                (config?.v2LayoutPreset && config.v2LayoutPreset !== 'none') ||
+                String(config?.formatExampleV2 || config?.formatExample || '').trim()
+            );
+            onUpdateConfig({ customFormatNotes: val, v2BeautyEnabled: hasAnyBeauty }, false);
+          } else {
+            onUpdateConfig({ customFormatNotes: val }, false);
+          }
+        }}
+        onBlur={() => {
+          const notesStr = String(config?.customFormatNotes || '');
+          if (previewFormatTab === 'v2') {
+            const hasAnyBeauty = Boolean(
+              notesStr.trim() ||
+                (config?.v2LayoutPreset && config.v2LayoutPreset !== 'none') ||
+                String(config?.formatExampleV2 || config?.formatExample || '').trim()
+            );
+            onUpdateConfig({ customFormatNotes: notesStr, v2BeautyEnabled: hasAnyBeauty }, true);
+          } else {
+            onUpdateConfig({ customFormatNotes: notesStr }, true);
+          }
+        }}
         minRows={2}
         showClearButton
         placeholder="Например: выделяй цифры моноширинным шрифтом, не ставь больше 3 эмодзи на пост..."

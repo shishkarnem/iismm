@@ -46,6 +46,7 @@ interface EditorPreviewColumnProps {
   messageFormat: 'rich' | 'markdown_v2' | 'html';
   selectedChannels: string[];
   linkPreviewEnabled: boolean;
+  includeTitleInPost?: boolean;
   onDisableLinkPreview: () => void;
   attachmentType: 'none' | 'photo' | 'album' | 'video' | 'video_note' | 'audio' | 'voice' | 'document';
   attachmentUrl: string;
@@ -60,7 +61,9 @@ interface EditorPreviewColumnProps {
   isTestingSend: boolean;
   isPublishingNow: boolean;
   hasSelectedDraft: boolean;
+  selectedPostStatus?: string;
   isScheduledOrAutopost?: boolean;
+  onOverLimitAttempt?: () => void;
   onSaveDraft: () => void;
   onTestSendDm: () => void;
   onPublishNow: () => void;
@@ -74,6 +77,7 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   messageFormat,
   selectedChannels,
   linkPreviewEnabled,
+  includeTitleInPost = false,
   onDisableLinkPreview,
   attachmentType,
   attachmentUrl,
@@ -88,7 +92,9 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   isTestingSend,
   isPublishingNow,
   hasSelectedDraft,
+  selectedPostStatus,
   isScheduledOrAutopost = false,
+  onOverLimitAttempt,
   onSaveDraft,
   onTestSendDm,
   onPublishNow,
@@ -96,11 +102,14 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   onNavigate
 }) => {
   const isRich = messageFormat === 'rich';
-  const extractedUrl = linkPreviewEnabled ? extractFirstUrl(postText) : null;
+  const previewPostText = postText;
+  const extractedUrl = linkPreviewEnabled ? extractFirstUrl(previewPostText) : null;
   const charLimit = isRich ? 32000 : attachmentType !== 'none' ? 1024 : 4096;
-  const hasHeadingInText = hasTitleOrHeadingInBody(postText, title);
-  const currentChars = (title && !hasHeadingInText ? title.length + 2 : 0) + postText.length;
-  const richMediaCount = isRich ? countEditorRichMedia(postText) : 0;
+  const hasHeadingInText = hasTitleOrHeadingInBody(previewPostText, title);
+  const showExternalTitle = includeTitleInPost === true && Boolean(title.trim()) && !hasHeadingInText;
+  const currentChars = (showExternalTitle ? title.trim().length + 2 : 0) + previewPostText.length;
+  const isOverLimit = currentChars > charLimit;
+  const richMediaCount = isRich ? countEditorRichMedia(previewPostText) : 0;
 
   return (
     <div className="space-y-4 lg:sticky lg:top-4 min-w-0">
@@ -146,11 +155,16 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
               items={[
                 isRich ? 'Rich статья' : 'Пост v2',
                 selectedChannels[0] || '@IIrkiBot',
-                `${currentChars} / ${charLimit} симв.`,
+                !isOverLimit ? `${currentChars} / ${charLimit} симв.` : undefined,
                 isRich ? `${richMediaCount} / 50 вложений` : undefined
               ]}
             />
           </div>
+          {isOverLimit && (
+            <div className="px-3.5 py-2 rounded-xl bg-rose-100/95 border-2 border-rose-500 text-[14px] font-bold text-rose-800 break-words">
+              {currentChars} / {charLimit} симв. · Превышен лимит Telegram (удалите минимум {currentChars - charLimit} симв.)
+            </div>
+          )}
           {isRich && richMediaCount > 50 && (
             <div className="px-3.5 py-2 rounded-xl bg-rose-100/90 border border-rose-300 text-[14px] font-bold text-rose-800">
               Превышен лимит Telegram для Rich-поста: {richMediaCount} из 50 вложений. Лишние вложения будут автоматически усечены при отправке.
@@ -233,15 +247,15 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
               </div>
             )}
 
-            {/* Post Title (suppressed if postText already begins with a Markdown # heading to avoid duplicate title) */}
-            {title.trim() && !hasHeadingInText && (
+            {/* Post Title (suppressed when includeTitleInPost is false or postText already begins with heading) */}
+            {showExternalTitle && (
               <div className="text-[16px] sm:text-[17px] font-bold text-slate-950 break-words leading-snug">
                 {title}
               </div>
             )}
 
             {/* Post Body */}
-            <RichPreviewRenderer content={postText} isRich={isRich} />
+            <RichPreviewRenderer content={previewPostText} isRich={isRich} />
 
             {/* Link Preview Card */}
             {extractedUrl && (
@@ -360,43 +374,82 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
               <ResponsiveActionBtn
                 icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <CalendarClock size={17} />}
                 label="Сохранить в отложку"
-                title="Сохранить публикацию и активировать расписание отложенного постинга"
+                title={
+                  isOverLimit
+                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
+                    : 'Сохранить публикацию и активировать расписание отложенного постинга'
+                }
                 variant="vivid"
                 alwaysShowLabel
-                onClick={onSaveDraft}
+                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
                 disabled={isSaving}
-                className="flex-1 min-w-[180px]"
+                className={`flex-1 min-w-[180px] ${
+                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
+                }`}
+              />
+            ) : selectedPostStatus === 'опубликован' ? (
+              <ResponsiveActionBtn
+                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <Save size={17} />}
+                label="Сохранить изменения"
+                title={
+                  isOverLimit
+                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
+                    : 'Сохранить отредактированный пост без включения автопубликации'
+                }
+                variant="vivid"
+                alwaysShowLabel
+                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
+                disabled={isSaving}
+                className={`flex-1 min-w-[180px] ${
+                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
+                }`}
               />
             ) : (
               <ResponsiveActionBtn
                 icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <Save size={17} />}
                 label="Сохранить"
-                title="Сохранить черновик и расписание"
+                title={
+                  isOverLimit
+                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
+                    : 'Сохранить черновик и расписание'
+                }
                 variant="outline"
-                onClick={onSaveDraft}
+                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
                 disabled={isSaving}
+                className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
               />
             )}
 
             <ResponsiveActionBtn
               icon={isTestingSend ? <Loader2 size={17} className="animate-spin" /> : <Sparkles size={17} />}
               label="Тест в личку"
-              title="Отправить тестовый пост себе в личные сообщения от @IIrkiBot"
+              title={
+                isOverLimit
+                  ? 'Превышен лимит символов Telegram — сократите текст перед отправкой'
+                  : 'Отправить тестовый пост себе в личные сообщения от @IIrkiBot'
+              }
               variant="outline"
-              onClick={onTestSendDm}
+              onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onTestSendDm}
               disabled={isTestingSend}
+              className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
             />
 
             {!isScheduledOrAutopost && (
               <ResponsiveActionBtn
                 icon={isPublishingNow ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
                 label="Опубликовать"
-                title="Опубликовать пост в выбранные каналы прямо сейчас"
-                variant="vivid"
-                alwaysShowLabel
-                onClick={onPublishNow}
+                title={
+                  isOverLimit
+                    ? 'Превышен лимит символов Telegram — сократите текст перед публикацией'
+                    : 'Опубликовать пост в выбранные каналы прямо сейчас'
+                }
+                variant={selectedPostStatus === 'опубликован' ? 'outline' : 'vivid'}
+                alwaysShowLabel={selectedPostStatus !== 'опубликован'}
+                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onPublishNow}
                 disabled={isPublishingNow}
-                className="flex-1 min-w-[150px]"
+                className={`${selectedPostStatus === 'опубликован' ? '' : 'flex-1 min-w-[150px]'} ${
+                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
+                }`}
               />
             )}
 

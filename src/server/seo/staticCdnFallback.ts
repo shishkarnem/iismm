@@ -5,6 +5,8 @@ export const LEGACY_STATIC_CDN_FALLBACKS: Record<string, { url: string; contentT
   "/pwa/icon-144x144.png": { url: BRAND_ASSETS.pwaIcon144, contentType: "image/png" },
   "/pwa/icon-192x192.png": { url: BRAND_ASSETS.pwaIcon192, contentType: "image/png" },
   "/pwa/icon-512x512.png": { url: BRAND_ASSETS.pwaIcon512, contentType: "image/png" },
+  "/pwa/icon-maskable-512x512.png": { url: BRAND_ASSETS.pwaMaskable512, contentType: "image/png" },
+  "/pwa/heart-loader.png": { url: BRAND_ASSETS.heartCompact, contentType: "image/png" },
   "/icons/favicon-16x16.png": { url: BRAND_ASSETS.favicon16, contentType: "image/png" },
   "/icons/favicon-32x32.png": { url: BRAND_ASSETS.favicon32, contentType: "image/png" },
   "/icons/favicon-48x48.png": { url: BRAND_ASSETS.favicon48, contentType: "image/png" },

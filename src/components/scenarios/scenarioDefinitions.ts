@@ -38,6 +38,7 @@ import {
 import { buildTriggerScheduleSubtitle } from './schedule/scheduleTypes';
 import { startLiveScenarioStatusPoller } from './edges/edgeOperations';
 import { formatIirkyCount } from '../../shared/pricingConfig';
+import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
 
 export {
   SCENARIO_STARTER_TEMPLATES,
@@ -132,7 +133,7 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     categoryTitle: 'Нейрогенерация контента',
     title: 'Генератор текста поста',
     description:
-      'В формате v2 сразу пишет и красиво оформляет пост (макет, заголовок темы, теги, эталонный пример, лимит 1 024/4 096 симв.) за 1 Иирку; в Rich пишет статью до 32 000 симв.',
+      'В формате v2: 1-й шаг — генерация текста (1 Иирка); если настроено красивое оформление или шаблон (необязательно), блок дожидается 2-го шага ИИ для верстки и правки длины (+1 Иирка, итого 2 Иирки). В Rich — 1 Иирка.',
     cost: 1,
     supportedFormats: ['v2', 'rich'],
     icon: FileText,
@@ -142,10 +143,11 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       messageFormat: 'v2',
       minChars: 800,
       maxChars: 2500,
+      v2BeautyEnabled: false,
       includeTopicHeading: true,
       headingDecor: 'sparkle',
       topicHeadingTemplate: '{{topic}}',
-      v2LayoutPreset: 'magazine_v2',
+      v2LayoutPreset: 'none',
       v2UseBoldAccents: true,
       v2UseItalicLead: true,
       v2UseMonospace: true,
@@ -529,7 +531,17 @@ export function getDynamicNodeCost(
   const tAi = costs.pricingConfig?.textAi;
   if (node.type === 'ai_generate_topic') return sAi?.topicArchive ?? 10;
   if (node.type === 'ai_generate_topic_fast') return sAi?.topicFast ?? 1;
-  if (node.type === 'ai_generate_text') return sAi?.textGeneration ?? 1;
+  if (node.type === 'ai_generate_text') {
+    const activeFmt = scen
+      ? getScenarioActiveFormat(scen)
+      : node.config?.messageFormat === 'rich'
+      ? 'rich'
+      : 'v2';
+    if (activeFmt === 'rich') return sAi?.textGeneration ?? 1;
+    return hasConfiguredV2BeautyStep(node.config)
+      ? (sAi?.textGenerationV2 ?? 2)
+      : (sAi?.textGeneration ?? 1);
+  }
   if (node.type === 'ai_generate_image_prompt') {
     const unit = sAi?.imagePromptPerItem ?? 1;
     const splitNode = scen?.nodes?.find((n) => n.type === 'rich_split_parts' && n.enabled !== false);
@@ -606,9 +618,12 @@ export function buildBasicNodeSubtitle(
     const rawMax = Number(node.config?.maxChars || (fmt === 'rich' ? 8000 : hasMedia ? 900 : 2500));
     const maxCh = fmt === 'v2' && hasMedia ? Math.min(1024, rawMax) : rawMax;
     if (fmt === 'rich') return `Rich • до ${maxCh} симв.`;
+    if (!hasConfiguredV2BeautyStep(node.config)) {
+      return `Только текст v2 (1 шаг) • до ${maxCh} симв.`;
+    }
     return node.config?.formatExampleV2
-      ? `Оформление v2 по эталону • до ${maxCh} симв.`
-      : `Оформление v2 • до ${maxCh} симв.`;
+      ? `Текст + оформление v2 по шаблону (2 шага) • до ${maxCh} симв.`
+      : `Текст + ИИ-оформление v2 (2 шага) • до ${maxCh} симв.`;
   }
   if (node.type === 'ai_generate_image_prompt') {
     const prLbl = formatIirkyCount(sAi?.imagePromptPerItem ?? 1);
@@ -854,6 +869,7 @@ export async function runScenarioNodeStreamClient(params: {
   endpoint?: string;
   scenarioId?: string;
   payload: Record<string, any>;
+  abortSignal?: AbortSignal;
   onProgressUpdate: (
     updater: (prev: ScenarioTestProgressState | null) => ScenarioTestProgressState | null
   ) => void;
@@ -863,6 +879,7 @@ export async function runScenarioNodeStreamClient(params: {
     endpoint = '/api/scenarios/test-node-stream',
     scenarioId,
     payload,
+    abortSignal,
     onProgressUpdate,
     onStepRecord
   } = params;
@@ -879,7 +896,8 @@ export async function runScenarioNodeStreamClient(params: {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: abortSignal
     });
 
     if (!res.ok || !res.body) {
@@ -891,11 +909,22 @@ export async function runScenarioNodeStreamClient(params: {
     const decoder = new TextDecoder();
     let buffer = '';
     let finalData: any = null;
+    let stoppedData: any = null;
 
     const processEvent = (evt: any) => {
       if (!evt || typeof evt !== 'object') return;
       if (evt.type === 'error') {
         throw new Error(evt.error || 'Ошибка выполнения сценария');
+      }
+      if (evt.type === 'stopped') {
+        stoppedData = {
+          stopped: true,
+          cost: 0,
+          noCharge: true,
+          message:
+            evt.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+        };
+        return;
       }
       if (evt.type === 'init' && Array.isArray(evt.steps)) {
         onProgressUpdate((prev) =>
@@ -1001,10 +1030,23 @@ export async function runScenarioNodeStreamClient(params: {
     if (buffer.trim()) {
       processEvent(JSON.parse(buffer.trim()));
     }
+    if (stoppedData) {
+      return stoppedData;
+    }
     if (!finalData) {
       throw new Error('Не получен итоговый ответ тестирования от сервера');
     }
     return finalData;
+  } catch (err: any) {
+    if (abortSignal?.aborted || err?.name === 'AbortError') {
+      return {
+        stopped: true,
+        cost: 0,
+        noCharge: true,
+        message: 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+      };
+    }
+    throw err;
   } finally {
     stopLivePoller();
   }

@@ -570,7 +570,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     {
       id: 's-me',
       authorName: 'Вы',
-      authorAvatar: normalizeProTalkMediaUrl(user.userAvatar || user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar,
+      authorAvatar: (() => {
+        const av = normalizeProTalkMediaUrl(activeUser.userAvatar || activeUser.photoUrl || activeUser.avatarUrl);
+        return av && av !== BRAND_ASSETS.heartAvatar ? av : BRAND_ASSETS.logo;
+      })(),
       image: BRAND_ASSETS.socialLight,
       isMe: true
     }
@@ -1856,10 +1859,13 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     const newPost: SocialPost = {
       id: `my-post-${Date.now()}`,
       author: {
-        name: user.name,
-        username: user.telegramUsername || '@user',
-        avatar: normalizeProTalkMediaUrl(user.userAvatar || user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar,
-        isVip: user.tariff === 'vip' || user.tariff === 'pro'
+        name: activeUser.name,
+        username: activeUser.telegramUsername || '@user',
+        avatar: (() => {
+          const av = normalizeProTalkMediaUrl(activeUser.userAvatar || activeUser.photoUrl || activeUser.avatarUrl);
+          return av && av !== BRAND_ASSETS.heartAvatar ? av : BRAND_ASSETS.logo;
+        })(),
+        isVip: activeUser.tariff === 'vip' || activeUser.tariff === 'pro'
       },
       content: inputText,
       image: selectedGradient ? undefined : attachedImage || undefined,
@@ -2894,7 +2900,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                         {/* Add Comment Input with AudioField */}
                         <div className="flex gap-2.5 items-start pt-2">
                           <img 
-                            src={normalizeProTalkMediaUrl(user.avatarUrl) || BRAND_ASSETS.heartAvatar} 
+                            src={(() => {
+                              const av = normalizeProTalkMediaUrl(activeUser.userAvatar || activeUser.photoUrl || activeUser.avatarUrl);
+                              return av && av !== BRAND_ASSETS.heartAvatar ? av : BRAND_ASSETS.logo;
+                            })()} 
                             alt="Avatar" 
                             className="w-8 h-8 rounded-full object-cover shrink-0 border border-pink-200 mt-1 shadow-2xs" 
                           />

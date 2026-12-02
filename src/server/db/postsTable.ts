@@ -24,6 +24,7 @@ export function initPostsTable(db: Database) {
       audio_performer TEXT,
       protect_content INTEGER DEFAULT 0,
       link_preview_enabled INTEGER DEFAULT 1,
+      include_title_in_post INTEGER DEFAULT 0,
       inline_buttons_json TEXT,
       status TEXT DEFAULT 'draft',
       is_post_of_day INTEGER DEFAULT 0,
@@ -51,7 +52,7 @@ export function initPostsTable(db: Database) {
   const cols = [
     'slug TEXT', 'desc TEXT', 'content TEXT', 'inline_buttons_json TEXT',
     "audio_format TEXT DEFAULT 'audio'", 'audio_title TEXT', 'audio_performer TEXT',
-    'protect_content INTEGER DEFAULT 0', 'link_preview_enabled INTEGER DEFAULT 1',
+    'protect_content INTEGER DEFAULT 0', 'link_preview_enabled INTEGER DEFAULT 1', 'include_title_in_post INTEGER DEFAULT 0',
     'is_post_of_day INTEGER DEFAULT 0', 'post_of_day_date TEXT', 'format TEXT DEFAULT "photo"',
     'tag TEXT DEFAULT "Пост"', 'read_time TEXT DEFAULT "5 мин"', 'date_str TEXT',
     'author_name TEXT', 'author_avatar TEXT', 'author_role TEXT',

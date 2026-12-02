@@ -117,6 +117,7 @@ export const PG_CORE_TABLES: PgTableMeta[] = [
       last_name TEXT,
       username TEXT,
       photo_url TEXT,
+      tg_photo_unique_id TEXT DEFAULT '',
       profile_link TEXT,
       bio TEXT,
       is_premium INT4 DEFAULT 0,
@@ -157,12 +158,15 @@ export const PG_CORE_TABLES: PgTableMeta[] = [
       auto_renew_tariff INT4 DEFAULT 1,
       tariff_accrued_at TEXT,
       tariff_warned_expires_at TEXT,
+      email_marketing_consent INT4 DEFAULT 1,
+      email_unsubscribe_token TEXT DEFAULT '',
       updated_at TEXT
     );`,
     indexes: [
       `CREATE INDEX IF NOT EXISTS idx_users_telegram_id ON users(telegram_id);`,
       `CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);`,
-      `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);`
+      `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);`,
+      `CREATE INDEX IF NOT EXISTS idx_users_email_unsub_token ON users(email_unsubscribe_token);`
     ]
   },
   {
@@ -204,15 +208,27 @@ export const PG_CORE_TABLES: PgTableMeta[] = [
   {
     name: 'user_post_styles',
     pk: ['id'],
+    hasUpdatedAt: true,
     ddl: `CREATE TABLE IF NOT EXISTS user_post_styles (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
       title TEXT NOT NULL,
       "desc" TEXT DEFAULT '',
       prompt TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      is_public INT4 DEFAULT 1,
+      example_text TEXT,
+      example_media_urls TEXT,
+      example_needs_refresh INT4 DEFAULT 0,
+      prompt_updated_at TEXT,
+      example_updated_at TEXT,
+      channel_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT
     );`,
-    indexes: [`CREATE INDEX IF NOT EXISTS idx_user_post_styles_user ON user_post_styles(user_id);`]
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_user_post_styles_user ON user_post_styles(user_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_user_post_styles_public ON user_post_styles(is_public);`
+    ]
   },
   {
     name: 'user_auto_responders',

@@ -12,9 +12,17 @@ import { registerSeoCrawlRoutes, registerSeoSsrHtmlRoutes } from "./src/server/s
 import { registerAppVersionRoutes } from "./src/server/seo/appVersionRoutes";
 import { registerInlineButtonsRoutes } from "./src/server/seo/inlineButtonsRoutes";
 import { registerScenarioLiveAndStylesRoutes } from "./src/server/scenarios/live/liveScenarioRoutes";
+import { registerTemplatesRoutes } from "./src/server/templates/templatesRoutes";
+import { recordTemplateExampleFromGeneration } from "./src/server/templates/templateExampleTracker";
+import { buildAntiSlopInstructionBlock, sanitizeSlopCliches } from "./src/shared/humanPrompts/antiSlopRules";
+import { truncateToLastSentenceFit } from "./src/shared/humanPrompts/sentenceClamp";
 import { registerChannelBrandingRoutes } from "./src/server/channels/channelBrandingRoutes";
 import { registerOnboardingRoutes } from "./src/server/onboarding/onboardingRoutes";
 import { registerTelegramUsersBatchRoutes } from "./src/server/admin/telegramUsersBatchRoutes";
+import { registerAdminMailingRoutes } from "./src/server/admin/mailing/mailingRoutes";
+import { registerColdMailingRoutes } from "./src/server/admin/mailing/cold/coldMailingRoutes";
+import { registerEcosystemProductsRoutes } from "./src/server/admin/ecosystemProductsRoutes";
+import { syncSmtpEnvSecretsToDb } from "./src/server/admin/mailing/smtpConfigService";
 import { normalizeStoredGalleryAvatarUrlsInDb } from "./src/server/channelAvatarService";
 import { enforceParagraphsAndRichBlocks } from "./src/server/formatting/textParagraphFormatter";
 import {
@@ -79,11 +87,17 @@ registerSeoCrawlRoutes(app);
 // Centralized PostgreSQL ProTalk build version routes (/api/app-version, /api/admin/app-version)
 registerAppVersionRoutes(app);
 
+// PostgreSQL-backed Landing Footer Ecosystem Products & Layout routes
+registerEcosystemProductsRoutes(app);
+
 // PostgreSQL-backed AI Inline Buttons Prompt routes (/api/inline-buttons/prompt)
 registerInlineButtonsRoutes(app);
 
 // Real-time Scenario Execution Status & PostgreSQL Custom Post Styles routes
 registerScenarioLiveAndStylesRoutes(app);
+
+// PostgreSQL Unified Generation Templates & Auto-Examples routes (/api/templates)
+registerTemplatesRoutes(app);
 
 // Channel Avatar & 1-Iirka Description Generation + Telegram Branding Sync routes
 registerChannelBrandingRoutes(app);
@@ -93,6 +107,10 @@ registerOnboardingRoutes(app);
 
 // Admin Cascading Batch Telegram User Verification & Full Gallery Photo Sync
 registerTelegramUsersBatchRoutes(app);
+
+// Admin Mailing Section (Telegram Rich & Email HTML + PostgreSQL SMTP config)
+registerAdminMailingRoutes(app);
+registerColdMailingRoutes(app);
 
 // Ensure all /api data endpoints wait for Cloud PostgreSQL hydration if accessed during startup,
 // while /api/status and /health respond immediately for deployment health checks.
@@ -340,7 +358,7 @@ app.post("/api/ai/rewrite", async (req, res) => {
       format_system_prompt: formatPromptRec.system_prompt
     });
 
-    const combinedPrompt = combineSystemAndUserPrompt(rewritePromptRec.system_prompt, userPrompt);
+    const combinedPrompt = `${combineSystemAndUserPrompt(rewritePromptRec.system_prompt, userPrompt)}\n\n${buildAntiSlopInstructionBlock()}`;
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash",
@@ -353,11 +371,19 @@ app.post("/api/ai/rewrite", async (req, res) => {
 
     const aiText = response.text || "Не удалось получить ответ от ИИ.";
     const { text, imagePrompt, videoPrompt } = extractBlocks(aiText);
+    const maxCharsLimit = req.body?.maxChars ? Number(req.body.maxChars) : 0;
+    const formatted = enforceParagraphsAndRichBlocks(sanitizeSlopCliches(text), rewriteFmt);
+    const finalText = maxCharsLimit > 0 ? truncateToLastSentenceFit(formatted, maxCharsLimit, rewriteFmt) : formatted;
+
+    void recordTemplateExampleFromGeneration({
+      templateIds: [req.body?.styleId, req.body?.structureId, req.body?.templateId],
+      text: finalText
+    });
 
     res.json({
-      text: enforceParagraphsAndRichBlocks(text, req.body?.messageFormat || 'v2'),
-      imagePrompt,
-      videoPrompt
+      text: finalText,
+      imagePrompt: sanitizeSlopCliches(imagePrompt),
+      videoPrompt: sanitizeSlopCliches(videoPrompt)
     });
   } catch (err: any) {
     console.error("Rewrite error:", err);
@@ -393,15 +419,19 @@ app.post("/api/ai/improve", async (req, res) => {
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash",
-      contents: combineSystemAndUserPrompt(improvePromptRec.system_prompt, userPrompt),
+      contents: `${combineSystemAndUserPrompt(improvePromptRec.system_prompt, userPrompt)}\n\n${buildAntiSlopInstructionBlock()}`,
       config: {
         temperature: 0.7,
         systemInstruction: improvePromptRec.system_prompt || beautyFormatRec.system_prompt
       }
     });
 
+    const maxCharsLimit = req.body?.maxChars ? Number(req.body.maxChars) : 0;
+    const improved = enforceParagraphsAndRichBlocks(sanitizeSlopCliches(response.text || content), targetFmt);
+    const finalImproved = maxCharsLimit > 0 ? truncateToLastSentenceFit(improved, maxCharsLimit, targetFmt) : improved;
+
     res.json({
-      text: enforceParagraphsAndRichBlocks(response.text || content, targetFmt)
+      text: finalImproved
     });
   } catch (err: any) {
     console.error("Improvement error:", err);
@@ -528,7 +558,7 @@ app.post("/api/ai/generate", async (req, res) => {
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash",
-      contents: combineSystemAndUserPrompt(genPromptRec.system_prompt, userPrompt),
+      contents: `${combineSystemAndUserPrompt(genPromptRec.system_prompt, userPrompt)}\n\n${buildAntiSlopInstructionBlock()}`,
       config: {
         tools: tools.length > 0 ? tools : undefined,
         temperature: 0.75,
@@ -552,11 +582,19 @@ app.post("/api/ai/generate", async (req, res) => {
 
     const aiText = response.text || "Пост успешно пуст.";
     const { text, imagePrompt, videoPrompt } = extractBlocks(aiText);
+    const maxCharsLimit = req.body?.maxChars ? Number(req.body.maxChars) : 0;
+    const formattedText = enforceParagraphsAndRichBlocks(sanitizeSlopCliches(text), genFmt);
+    const finalText = maxCharsLimit > 0 ? truncateToLastSentenceFit(formattedText, maxCharsLimit, genFmt) : formattedText;
+
+    void recordTemplateExampleFromGeneration({
+      templateIds: [req.body?.styleId, req.body?.structureId, req.body?.templateId],
+      text: finalText
+    });
 
     res.json({
-      text,
-      imagePrompt,
-      videoPrompt,
+      text: finalText,
+      imagePrompt: sanitizeSlopCliches(imagePrompt),
+      videoPrompt: sanitizeSlopCliches(videoPrompt),
       sources
     });
   } catch (err: any) {
@@ -943,9 +981,9 @@ async function bootstrap() {
     try {
       await getPgDB();
       isPgDbReady = true;
-      console.log("[PostgreSQL ProTalk iismm2] Initialized and verified on startup (v.1.56).");
+      console.log("[PostgreSQL ProTalk iismm2] Initialized and verified on startup.");
+      await syncSmtpEnvSecretsToDb().catch((e) => console.warn("[SMTP DB] Env sync warning:", e));
       await normalizeStoredGalleryAvatarUrlsInDb();
-      DB.deduplicateExistingPostTitles();
       startCentralizedCronWorker(30000);
     } catch (err) {
       console.error("[PostgreSQL ProTalk iismm2] Startup initialization error:", err);

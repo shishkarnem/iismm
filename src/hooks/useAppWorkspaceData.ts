@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AdListing,
   AdOrder,
@@ -16,6 +16,11 @@ import {
 import { useFileUpload } from './useFileUpload';
 import { isDraftsListPath, isNeuroplanPath } from './useAppRouting';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import {
+  getActiveUserTelegramPremium,
+  isUserTelegramPremium,
+  setActiveUserTelegramPremium
+} from '../utils/telegram/telegramPremiumFlag';
 
 const INITIAL_AD_LISTINGS: AdListing[] = [
   {
@@ -149,10 +154,13 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
     iirky: 1200,
     telegramStars: 9999,
     avatarUrl: BRAND_ASSETS.ownerAvatar,
+    isPremium: getActiveUserTelegramPremium(),
+    is_premium: getActiveUserTelegramPremium() ? 1 : 0,
     balanceRub: 100000,
     earningsRub: 500000,
     premiumUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('ru-RU')
   });
+  const bgSyncCooldownRef = useRef<Record<string, number>>({});
 
   const [dayRequests, setDayRequests] = useState<DayRequest[]>([]);
   const [publications, setPublications] = useState<Publication[]>([]);
@@ -211,6 +219,11 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             .then((data) => {
               if (data.success && data.user) {
                 const u = data.user;
+                const cleanUserAvatar = u.userAvatar ? normalizeProTalkMediaUrl(u.userAvatar) : '';
+                const rawPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl);
+                const cleanPhotoUrl = rawPhoto && rawPhoto !== BRAND_ASSETS.heartAvatar ? rawPhoto : '';
+                const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
+                setActiveUserTelegramPremium(nextPremium);
                 setUser({
                   id: String(u.id),
                   telegramId: u.telegramId,
@@ -226,14 +239,17 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
                       ? u.telegramUsername
                       : `@${u.telegramUsername}`
                     : `@id${u.id}`,
+                  bio: u.bio || '',
                   role: u.role || 'user',
                   tariff: u.tariff || (u.role === 'admin' ? 'Космос' : 'Старт'),
                   tokens: u.balance ?? u.tokens ?? 300,
                   iirky: u.balance ?? u.iirky ?? 300,
                   telegramStars: 450,
-                  avatarUrl:
-                    normalizeProTalkMediaUrl(u.userAvatar || u.photoUrl || u.avatarUrl) ||
-                    BRAND_ASSETS.heartAvatar,
+                  isPremium: nextPremium,
+                  is_premium: nextPremium ? 1 : 0,
+                  userAvatar: cleanUserAvatar !== BRAND_ASSETS.heartAvatar ? cleanUserAvatar : '',
+                  photoUrl: cleanPhotoUrl,
+                  avatarUrl: (cleanUserAvatar !== BRAND_ASSETS.heartAvatar ? cleanUserAvatar : '') || cleanPhotoUrl || '',
                   balanceRub: u.balanceRub || 0,
                   earningsRub: u.earningsRub || 0,
                   referralRewardBalance: u.referralRewardBalance || 0,
@@ -259,6 +275,8 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
         } else if (tgUser) {
           const namesStr =
             [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || 'Пользователь Telegram';
+          const nextPremium = Boolean((tgUser as any).is_premium);
+          setActiveUserTelegramPremium(nextPremium);
           setUser((prev) => ({
             ...prev,
             id: String(tgUser.id),
@@ -267,6 +285,8 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             firstName: tgUser.first_name,
             lastName: tgUser.last_name || '',
             telegramUsername: tgUser.username ? `@${tgUser.username}` : `@id${tgUser.id}`,
+            isPremium: nextPremium,
+            is_premium: nextPremium ? 1 : 0,
             avatarUrl: tgUser.photo_url || prev.avatarUrl
           }));
           const isLanding =
@@ -301,33 +321,137 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
         .then((data) => {
           if (data && data.user) {
             const u = data.user;
-            setUser((prev) => ({
-              ...prev,
-              id: u.id || prev.id,
-              telegramId: u.telegramId || prev.telegramId,
-              avatarUrl: u.photoUrl || u.avatarUrl || prev.avatarUrl,
-              name: u.name || prev.name,
-              firstName: u.firstName || prev.firstName,
-              lastName: u.lastName || prev.lastName,
-              role: u.role || prev.role,
-              tariff: u.tariff || prev.tariff,
-              tariff_expires_at: u.tariff_expires_at !== undefined ? u.tariff_expires_at : prev.tariff_expires_at,
-              auto_renew_tariff: u.auto_renew_tariff !== undefined ? u.auto_renew_tariff : prev.auto_renew_tariff,
-              hasRainbowHeart: u.hasRainbowHeart !== undefined ? u.hasRainbowHeart : prev.hasRainbowHeart,
-              balance_pay: u.balance_pay !== undefined ? u.balance_pay : prev.balance_pay,
-              balance_tarif: u.balance_tarif !== undefined ? u.balance_tarif : prev.balance_tarif,
-              iirky: u.balance !== undefined ? u.balance : u.iirky !== undefined ? u.iirky : prev.iirky,
-              tokens: u.balance !== undefined ? u.balance : u.tokens !== undefined ? u.tokens : prev.tokens,
-              telegramUsername: u.telegramUsername
-                ? u.telegramUsername.startsWith('@')
-                  ? u.telegramUsername
-                  : `@${u.telegramUsername}`
-                : prev.telegramUsername
-            }));
+            const cleanUserAvatar =
+              u.userAvatar !== undefined
+                ? normalizeProTalkMediaUrl(u.userAvatar)
+                : undefined;
+            const safeUserAvatar =
+              cleanUserAvatar && cleanUserAvatar !== BRAND_ASSETS.heartAvatar
+                ? cleanUserAvatar
+                : u.userAvatar === ''
+                ? ''
+                : undefined;
+            const rawPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
+            const safePhotoUrl = rawPhoto && rawPhoto !== BRAND_ASSETS.heartAvatar ? rawPhoto : '';
+            const hasPremiumField = u.isPremium !== undefined || u.is_premium !== undefined;
+            const nextPremium = hasPremiumField ? isUserTelegramPremium(u) : undefined;
+            if (typeof nextPremium === 'boolean') {
+              setActiveUserTelegramPremium(nextPremium);
+            }
+
+            setUser((prev) => {
+              const resolvedUserAvatar = safeUserAvatar !== undefined ? safeUserAvatar : prev.userAvatar;
+              const resolvedPhotoUrl = safePhotoUrl || prev.photoUrl || '';
+              const resolvedAvatar = resolvedUserAvatar || resolvedPhotoUrl || prev.avatarUrl || '';
+              return {
+                ...prev,
+                id: u.id || prev.id,
+                telegramId: u.telegramId || prev.telegramId,
+                userAvatar: resolvedUserAvatar,
+                photoUrl: resolvedPhotoUrl,
+                avatarUrl: resolvedAvatar !== BRAND_ASSETS.heartAvatar ? resolvedAvatar : '',
+                name: u.name || prev.name,
+                firstName: u.firstName !== undefined ? u.firstName : prev.firstName,
+                lastName: u.lastName !== undefined ? u.lastName : prev.lastName,
+                bio: u.bio !== undefined ? u.bio : prev.bio,
+                role: u.role || prev.role,
+                tariff: u.tariff || prev.tariff,
+                isPremium: nextPremium !== undefined ? nextPremium : prev.isPremium,
+                is_premium:
+                  nextPremium !== undefined
+                    ? nextPremium
+                      ? 1
+                      : 0
+                    : prev.is_premium,
+                tariff_expires_at: u.tariff_expires_at !== undefined ? u.tariff_expires_at : prev.tariff_expires_at,
+                auto_renew_tariff: u.auto_renew_tariff !== undefined ? u.auto_renew_tariff : prev.auto_renew_tariff,
+                hasRainbowHeart: u.hasRainbowHeart !== undefined ? u.hasRainbowHeart : prev.hasRainbowHeart,
+                tariffMonthlyIirky: u.tariffMonthlyIirky !== undefined ? u.tariffMonthlyIirky : prev.tariffMonthlyIirky,
+                nextIirkyRenewalAt: u.nextIirkyRenewalAt !== undefined ? u.nextIirkyRenewalAt : prev.nextIirkyRenewalAt,
+                nextIirkyRenewalAmount: u.nextIirkyRenewalAmount !== undefined ? u.nextIirkyRenewalAmount : prev.nextIirkyRenewalAmount,
+                emailMarketingConsent: u.emailMarketingConsent !== undefined ? u.emailMarketingConsent : prev.emailMarketingConsent,
+                email_marketing_consent: u.email_marketing_consent !== undefined ? u.email_marketing_consent : prev.email_marketing_consent,
+                balance_pay: u.balance_pay !== undefined ? u.balance_pay : prev.balance_pay,
+                balance_tarif: u.balance_tarif !== undefined ? u.balance_tarif : prev.balance_tarif,
+                iirky: u.balance !== undefined ? u.balance : u.iirky !== undefined ? u.iirky : prev.iirky,
+                tokens: u.balance !== undefined ? u.balance : u.tokens !== undefined ? u.tokens : prev.tokens,
+                telegramUsername: u.telegramUsername
+                  ? u.telegramUsername.startsWith('@')
+                    ? u.telegramUsername
+                    : `@${u.telegramUsername}`
+                  : prev.telegramUsername
+              };
+            });
           }
         })
         .catch(() => null);
     }
+  }, [user.id, user.telegramId]);
+
+  // Non-blocking real-time background sync of Telegram avatar, names, username, bio, and is_premium
+  useEffect(() => {
+    const uid = String(user.id || '').trim();
+    const tgIdNum = Number(user.telegramId || 0);
+    if (!uid && (!Number.isFinite(tgIdNum) || tgIdNum <= 0)) return;
+
+    const syncKey = `${uid}:${tgIdNum}`;
+    const lastRun = bgSyncCooldownRef.current[syncKey] || 0;
+    if (Date.now() - lastRun < 60_000) return;
+    bgSyncCooldownRef.current[syncKey] = Date.now();
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const initData = (window as any)?.Telegram?.WebApp?.initData || '';
+      fetch('/api/auth/telegram-bg-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: uid || undefined,
+          telegramId: tgIdNum > 0 ? tgIdNum : undefined,
+          initData
+        })
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data?.success || !data?.user) return;
+          const u = data.user;
+          const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
+          setActiveUserTelegramPremium(nextPremium);
+          if (data.changed) {
+            setUser((prev) => {
+              const nextUA = u.userAvatar !== undefined ? normalizeProTalkMediaUrl(u.userAvatar) : prev.userAvatar;
+              const nextPU = u.photoUrl !== undefined ? normalizeProTalkMediaUrl(u.photoUrl) : prev.photoUrl;
+              const nextAvatar = nextUA || nextPU || prev.avatarUrl || '';
+              return {
+                ...prev,
+                name: u.name || prev.name,
+                firstName: u.firstName !== undefined ? u.firstName : prev.firstName,
+                lastName: u.lastName !== undefined ? u.lastName : prev.lastName,
+                username: u.username || prev.username,
+                telegramUsername: u.telegramUsername
+                  ? u.telegramUsername.startsWith('@')
+                    ? u.telegramUsername
+                    : `@${u.telegramUsername}`
+                  : prev.telegramUsername,
+                bio: u.bio !== undefined ? u.bio : prev.bio,
+                isPremium: nextPremium,
+                is_premium: nextPremium ? 1 : 0,
+                userAvatar: nextUA,
+                photoUrl: nextPU,
+                avatarUrl: nextAvatar
+              };
+            });
+            window.dispatchEvent(new CustomEvent('iismm-user-profile-synced', { detail: u }));
+          }
+        })
+        .catch(() => null);
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [user.id, user.telegramId]);
 
   useEffect(() => {
@@ -448,9 +572,7 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
       tokens: 300,
       iirky: 300,
       telegramStars: customData?.telegramStars || 450,
-      avatarUrl:
-        normalizeProTalkMediaUrl(customData?.avatarUrl) ||
-        BRAND_ASSETS.heartAvatar,
+      avatarUrl: normalizeProTalkMediaUrl(customData?.avatarUrl) || '',
       balanceRub: 0,
       earningsRub: 0,
       premiumUntil: undefined
@@ -491,7 +613,10 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
       try {
         res = await fetch(`/api/day-requests/${encodeURIComponent(id)}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(user.id ? { 'x-user-id': String(user.id) } : {})
+          },
           body: JSON.stringify(updated)
         });
         if (res && (res.ok || (res.status >= 400 && res.status < 500))) break;

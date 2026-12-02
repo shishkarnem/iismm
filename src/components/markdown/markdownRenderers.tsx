@@ -22,15 +22,41 @@ import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { LightTelegramCodeBlock, formatTelegramInline } from './markdownTypesAndUtils';
 import { parseRichBlocks, parseV2Blocks } from './markdownParsers';
 
-export function renderV2Mode(text: string, isCompact: boolean = false) {
+export function renderV2Mode(text: string, isCompact: boolean = false, maxLines?: number) {
   const blocks = parseV2Blocks(text);
-  const displayBlocks = isCompact ? blocks.slice(0, 5) : blocks;
+
+  let displayBlocks = blocks;
+  let hiddenNonEmptyCount = 0;
+
+  if (isCompact && typeof maxLines === 'number' && maxLines > 0) {
+    const maxNonEmpty = Math.max(maxLines + 1, 3);
+    const collected: typeof blocks = [];
+    let nonEmptyShown = 0;
+    for (const blk of blocks) {
+      if (blk.type === 'empty') {
+        if (collected.length > 0 && nonEmptyShown < maxNonEmpty) {
+          collected.push(blk);
+        }
+        continue;
+      }
+      if (nonEmptyShown < maxNonEmpty) {
+        collected.push(blk);
+        nonEmptyShown++;
+      } else {
+        hiddenNonEmptyCount++;
+      }
+    }
+    while (collected.length > 0 && collected[collected.length - 1].type === 'empty') {
+      collected.pop();
+    }
+    displayBlocks = collected;
+  }
 
   return (
     <div className={isCompact ? 'space-y-1' : 'space-y-1.5'}>
       {displayBlocks.map((block, bIdx) => {
         if (block.type === 'empty') {
-          return <div key={bIdx} className={isCompact ? 'h-1' : 'h-2'} />;
+          return <div key={bIdx} className={isCompact ? 'h-1' : 'h-1.5'} />;
         }
 
         if (block.type === 'codeblock') {
@@ -38,6 +64,10 @@ export function renderV2Mode(text: string, isCompact: boolean = false) {
         }
 
         if (block.type === 'expandable_quote') {
+          const summaryPreview = (block.content || '')
+            .split('\n')[0]
+            .replace(/<[^>]+>/g, '')
+            .trim() || 'свернутая цитата';
           return (
             <details
               key={bIdx}
@@ -46,7 +76,7 @@ export function renderV2Mode(text: string, isCompact: boolean = false) {
               <summary className="cursor-pointer select-none font-bold text-pink-700 flex items-center justify-between text-[14px] py-0.5">
                 <span className="flex items-center gap-1.5 truncate">
                   <span className="text-orange-500 font-bold text-[14px] shrink-0">▼</span>
-                  <span className="truncate">{block.content || 'свернутая цитата'}</span>
+                  <span className="truncate">{summaryPreview}</span>
                 </span>
                 <span className="text-[14px] text-pink-500 font-semibold px-2 py-0.5 rounded-lg bg-pink-100/70 shrink-0 ml-2">свернуто</span>
               </summary>
@@ -94,8 +124,8 @@ export function renderV2Mode(text: string, isCompact: boolean = false) {
           </div>
         );
       })}
-      {isCompact && blocks.length > 5 && (
-        <div className="text-[14px] text-pink-600 font-medium italic pt-0.5">...ещё {blocks.length - 5} блоков</div>
+      {hiddenNonEmptyCount > 0 && (
+        <div className="text-[14px] text-pink-600 font-medium italic pt-0.5">...ещё {hiddenNonEmptyCount} строк</div>
       )}
     </div>
   );

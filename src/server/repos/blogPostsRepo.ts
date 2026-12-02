@@ -3,6 +3,7 @@ import { createNotificationInDb } from '../db/notificationsTable';
 import { getSyncPgDB } from '../pg/cache/pgMemAdapter';
 import { cleanAuthorName, savePgDB } from './coreSettingsRepo';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { buildStyleMetaPgFields, extractStyleMetaFromPayload } from '../templates/postStyleMetaHelper';
 
 import {
   isOneOffScheduleFrequency,
@@ -23,30 +24,57 @@ export function fetchAllBlogPostsFromPg(options?: {
     const res = dbInstance.exec('SELECT * FROM posts ORDER BY created_at DESC');
     if (!res[0]) return [];
     const columns = res[0].columns;
-    const rawRows = res[0].values
-      .map((valArr: any[]) => {
-        const rowObj: Record<string, any> = {};
-        columns.forEach((col: string, idx: number) => {
-          rowObj[col] = valArr[idx];
-        });
-        return rowObj;
-      })
-      .filter((r) => {
-        const rawId = String(r.id || '').trim();
-        const rawChan = String(r.channel || '').trim();
-        if (
-          !rawId ||
-          rawId.startsWith('sched_') ||
-          rawId.startsWith('pub_cron_') ||
-          rawId.startsWith('pub_') ||
-          rawChan.startsWith('DM:')
-        ) {
-          return false;
-        }
-        if (!isPublishedPostStatus(r.status)) return false;
-        const hasAuthorName = Boolean(r.author_name && String(r.author_name).trim());
-        return hasAuthorName || rawId.startsWith('blog_') || /^\d{12,}$/.test(rawId);
+    const allMappedRows = res[0].values.map((valArr: any[]) => {
+      const rowObj: Record<string, any> = {};
+      columns.forEach((col: string, idx: number) => {
+        rowObj[col] = valArr[idx];
       });
+      return rowObj;
+    });
+
+    const blogTwinIds = new Set<string>();
+    for (const r of allMappedRows) {
+      const rid = String(r.id || '').trim();
+      if (rid.startsWith('blog_')) {
+        blogTwinIds.add(rid.slice(5));
+      }
+    }
+
+    const rawRows = allMappedRows.filter((r) => {
+      const rawId = String(r.id || '').trim();
+      const rawChan = String(r.channel || '').trim();
+      if (
+        !rawId ||
+        rawId.startsWith('sched_') ||
+        rawId.startsWith('pub_cron_') ||
+        rawId.startsWith('pub_') ||
+        rawChan.startsWith('DM:')
+      ) {
+        return false;
+      }
+      if (!isPublishedPostStatus(r.status)) return false;
+      if (r.trigger_schedule) {
+        try {
+          const parsedSched =
+            typeof r.trigger_schedule === 'string'
+              ? JSON.parse(r.trigger_schedule)
+              : r.trigger_schedule;
+          if (parsedSched && parsedSched.publishToSocialFeed === false) {
+            return false;
+          }
+        } catch {}
+      }
+      if (rawId.startsWith('req_') && blogTwinIds.has(rawId.slice(4))) {
+        return false;
+      }
+      const hasAuthorName = Boolean(r.author_name && String(r.author_name).trim());
+      return (
+        hasAuthorName ||
+        rawId.startsWith('blog_') ||
+        rawId.startsWith('req_') ||
+        /^\d{12,}$/.test(rawId)
+      );
+    });
 
     for (const r of rawRows) {
       if (!r.slug) {
@@ -139,9 +167,10 @@ export function fetchAllBlogPostsFromPg(options?: {
         } catch {}
       }
       let attachmentUrls: string[] = [];
-      if (r.attachment_urls_json) {
+      const rawAttUrls = r.attachment_urls || r.attachment_urls_json;
+      if (rawAttUrls) {
         try {
-          attachmentUrls = JSON.parse(r.attachment_urls_json);
+          attachmentUrls = typeof rawAttUrls === 'string' ? JSON.parse(rawAttUrls) : rawAttUrls;
         } catch {}
       } else if (r.attachment_url) {
         attachmentUrls = [r.attachment_url];
@@ -234,7 +263,21 @@ export function fetchAllBlogPostsFromPg(options?: {
         commentsCount,
         image: r.image_url || undefined,
         videoUrl: r.video_url || undefined,
-        album: album.length > 0 ? album : undefined
+        album: album.length > 0 ? album : undefined,
+        ...(() => {
+          const styleMeta = extractStyleMetaFromPayload(r);
+          return styleMeta
+            ? {
+                styleMeta,
+                styleId: styleMeta.styleId,
+                styleTitle: styleMeta.styleTitle,
+                styleCategory: styleMeta.styleCategory,
+                structureId: styleMeta.structureId,
+                scenarioId: styleMeta.scenarioId,
+                imageStyleId: styleMeta.imageStyleId
+              }
+            : {};
+        })()
       };
     });
 
@@ -332,14 +375,17 @@ export function createBlogPostInPg(post: any): any {
     } catch {}
   }
 
+  const smFields = buildStyleMetaPgFields(post);
   dbInstance.run(
     `INSERT OR REPLACE INTO posts (
       id, slug, user_id, category, is_post_of_day, title, "desc", content, post_text, request_template,
       format, tag, read_time, date_str, author_name, author_avatar, author_role,
       views_count, likes_count, image_url, video_url, album_json,
       attachment_type, attachment_url, attachment_urls, inline_buttons_json, message_format,
-      status, channel, channels, published_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      include_title_in_post, link_preview_enabled, trigger_schedule,
+      status, channel, channels, published_at, created_at,
+      style_id, style_title, style_category, structure_id, scenario_id, image_style_id, style_meta_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       newId,
       slug,
@@ -368,11 +414,21 @@ export function createBlogPostInPg(post: any): any {
       attachmentUrlsJson,
       inlineButtonsJson,
       post.messageFormat || 'rich',
+      post.includeTitleInPost === true ? 1 : 0,
+      post.linkPreviewEnabled === false ? 0 : 1,
+      JSON.stringify({ enabled: false, publishToSocialFeed: true }),
       'published',
       post.channel || '@general',
       post.channels ? JSON.stringify(post.channels) : '["@general"]',
       new Date().toISOString(),
-      post.createdAt || new Date().toISOString()
+      post.createdAt || new Date().toISOString(),
+      smFields.style_id ?? null,
+      smFields.style_title ?? null,
+      smFields.style_category ?? null,
+      smFields.structure_id ?? null,
+      smFields.scenario_id ?? null,
+      smFields.image_style_id ?? null,
+      smFields.style_meta_json ?? null
     ]
   );
 
@@ -846,8 +902,11 @@ export function updateBlogPostInPg(id: string, post: any): any {
   }
 
   const albumJson = post.album ? JSON.stringify(post.album) : null;
+  const attachmentUrlsJson =
+    post.attachmentUrls !== undefined ? JSON.stringify(post.attachmentUrls) : null;
   const inlineButtonsJson = post.inlineButtons !== undefined ? JSON.stringify(post.inlineButtons) : null;
 
+  const smFields = buildStyleMetaPgFields(post);
   dbInstance.run(
     `UPDATE posts SET
       category = COALESCE(?, category),
@@ -864,32 +923,52 @@ export function updateBlogPostInPg(id: string, post: any): any {
       album_json = COALESCE(?, album_json),
       attachment_type = COALESCE(?, attachment_type),
       attachment_url = COALESCE(?, attachment_url),
+      attachment_urls = COALESCE(?, attachment_urls),
+      include_title_in_post = COALESCE(?, include_title_in_post),
+      link_preview_enabled = COALESCE(?, link_preview_enabled),
       inline_buttons_json = COALESCE(?, inline_buttons_json),
-      message_format = COALESCE(?, message_format)
+      message_format = COALESCE(?, message_format),
+      style_id = COALESCE(?, style_id),
+      style_title = COALESCE(?, style_title),
+      style_category = COALESCE(?, style_category),
+      structure_id = COALESCE(?, structure_id),
+      scenario_id = COALESCE(?, scenario_id),
+      image_style_id = COALESCE(?, image_style_id),
+      style_meta_json = COALESCE(?, style_meta_json)
     WHERE id = ?`,
     [
       post.category ?? null,
       post.isPostOfDay !== undefined ? (post.isPostOfDay ? 1 : 0) : null,
       post.title ?? null,
       post.desc ?? null,
-      (post.content || post.postText) ?? null,
-      (post.content || post.postText) ?? null,
+      (post.content !== undefined ? post.content : post.postText) ?? null,
+      (post.postText !== undefined ? post.postText : post.content) ?? null,
       (post.format || post.attachmentType) ?? null,
       post.tag ?? null,
       post.readTime ?? null,
-      (post.image || post.attachmentUrl) ?? null,
+      (post.image !== undefined ? post.image : post.attachmentUrl) ?? null,
       post.videoUrl ?? null,
       albumJson,
       (post.attachmentType || post.format) ?? null,
-      (post.attachmentUrl || post.image) ?? null,
+      (post.attachmentUrl !== undefined ? post.attachmentUrl : post.image) ?? null,
+      attachmentUrlsJson,
+      post.includeTitleInPost !== undefined ? (post.includeTitleInPost === true ? 1 : 0) : null,
+      post.linkPreviewEnabled !== undefined ? (post.linkPreviewEnabled === false ? 0 : 1) : null,
       inlineButtonsJson,
       post.messageFormat ?? null,
+      smFields.style_id ?? null,
+      smFields.style_title ?? null,
+      smFields.style_category ?? null,
+      smFields.structure_id ?? null,
+      smFields.scenario_id ?? null,
+      smFields.image_style_id ?? null,
+      smFields.style_meta_json ?? null,
       id
     ]
   );
 
   savePgDB();
-  return fetchAllBlogPostsFromPg().find((p) => p.id === id);
+  return fetchAllBlogPostsFromPg().find((p) => p.id === id) || null;
 }
 
 export function deleteBlogPostFromPg(id: string): boolean {

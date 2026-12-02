@@ -436,12 +436,18 @@ export function parseV2Blocks(text: string): V2Block[] {
     return stack.length > 0;
   };
 
+  const pushEmpty = () => {
+    if (blocks.length > 0 && blocks[blocks.length - 1].type !== 'empty') {
+      blocks.push({ type: 'empty' });
+    }
+  };
+
   while (i < lines.length) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
 
     if (!trimmed) {
-      blocks.push({ type: 'empty' });
+      pushEmpty();
       i++;
       continue;
     }
@@ -460,9 +466,44 @@ export function parseV2Blocks(text: string): V2Block[] {
       }
     }
 
+    if (/^<pre\b/i.test(trimmed)) {
+      const preLines = [rawLine];
+      if (!/<\/pre\s*>/i.test(trimmed)) {
+        i++;
+        while (i < lines.length) {
+          preLines.push(lines[i]);
+          if (/<\/pre\s*>/i.test(lines[i])) {
+            i++;
+            break;
+          }
+          i++;
+        }
+      } else {
+        i++;
+      }
+      const joinedPre = preLines.join('\n');
+      const preCloseM = joinedPre.match(/<\/pre\s*>/i);
+      const preBodyRaw = preCloseM
+        ? joinedPre.slice(0, preCloseM.index)
+        : joinedPre;
+      const preTrailing = preCloseM
+        ? joinedPre.slice((preCloseM.index || 0) + preCloseM[0].length).trim()
+        : '';
+      const langM = preBodyRaw.match(/<code\b[^>]*class=["'][^"']*language-([a-zA-Z0-9_-]+)[^"']*["'][^>]*>/i);
+      const cleanCode = preBodyRaw
+        .replace(/^[\s\S]*?<pre\b[^>]*>/i, '')
+        .replace(/<\/?code\b[^>]*>/gi, '')
+        .replace(/^\n+|\n+$/g, '');
+      blocks.push({ type: 'codeblock', code: cleanCode, lang: langM?.[1] });
+      if (preTrailing) {
+        lines.splice(i, 0, preTrailing);
+      }
+      continue;
+    }
+
     if (/^<blockquote\b/i.test(trimmed)) {
       const quoteLines = [rawLine];
-      let isExpandable = /expandable/i.test(trimmed);
+      const isExpandable = /expandable/i.test(trimmed);
       if (!/<\/blockquote\s*>/i.test(trimmed)) {
         i++;
         while (i < lines.length) {
@@ -476,14 +517,22 @@ export function parseV2Blocks(text: string): V2Block[] {
       } else {
         i++;
       }
-      const cleanQuote = quoteLines
-        .join('\n')
+      const joinedQuote = quoteLines.join('\n');
+      const closeM = joinedQuote.match(/<\/blockquote\s*>/i);
+      const quoteCore = closeM ? joinedQuote.slice(0, closeM.index) : joinedQuote;
+      const trailingAfterQuote = closeM
+        ? joinedQuote.slice((closeM.index || 0) + closeM[0].length).trim()
+        : '';
+      const cleanQuote = quoteCore
         .replace(/<\/?blockquote[^>]*>/gi, '')
         .trim();
       blocks.push({
         type: isExpandable ? 'expandable_quote' : 'quote',
         content: cleanQuote,
       });
+      if (trailingAfterQuote) {
+        lines.splice(i, 0, trailingAfterQuote);
+      }
       continue;
     }
 
@@ -532,7 +581,7 @@ export function parseV2Blocks(text: string): V2Block[] {
       !lines[i + 1].trim().startsWith('```') &&
       !lines[i + 1].trim().startsWith('>') &&
       !lines[i + 1].trim().startsWith('**>') &&
-      !/^<blockquote\b/i.test(lines[i + 1].trim())
+      !/^<(?:blockquote|pre)\b/i.test(lines[i + 1].trim())
     ) {
       i++;
       combinedLine += '\n' + lines[i];
@@ -540,6 +589,10 @@ export function parseV2Blocks(text: string): V2Block[] {
 
     blocks.push({ type: 'line', content: combinedLine });
     i++;
+  }
+
+  while (blocks.length > 0 && blocks[blocks.length - 1].type === 'empty') {
+    blocks.pop();
   }
 
   return blocks;

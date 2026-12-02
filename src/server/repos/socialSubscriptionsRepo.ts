@@ -1,6 +1,6 @@
 import { getSyncPgDB } from '../pg/cache/pgMemAdapter';
 import { cleanAuthorName, normalizeUserId, savePgDB } from './coreSettingsRepo';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../../constants/proTalkStorage';
 
 export const BANNED_BOT_NAMES = [
   'Дмитрий Performance',
@@ -122,13 +122,16 @@ export function getSubscriptionsFromPg(followerId: string): any[] {
       [String(followerId)]
     );
     if (!res[0]) return [];
-    return res[0].values.map((v: any[]) => ({
-      targetId: v[0],
-      targetName: cleanAuthorName(v[1]),
-      targetUsername: v[2],
-      targetAvatar: v[3],
-      createdAt: v[4]
-    }));
+    return res[0].values.map((v: any[]) => {
+      const rawAvatar = normalizeProTalkMediaUrl(v[3] ? String(v[3]) : '');
+      return {
+        targetId: v[0],
+        targetName: cleanAuthorName(v[1]),
+        targetUsername: v[2],
+        targetAvatar: isDefaultBrandAvatarUrl(rawAvatar) ? '' : rawAvatar,
+        createdAt: v[4]
+      };
+    });
   } catch {
     return [];
   }
@@ -165,15 +168,15 @@ export function searchUsersInPg(query: string): any[] {
         const fullName = cleanAuthorName(`${fn} ${ln}`.trim() || fn || 'Пользователь');
         const rawUsername = v[4] ? String(v[4]) : '';
         const cleanUser = rawUsername.replace(/^@/, '');
+        const rawPhoto = normalizeProTalkMediaUrl(v[6] ? String(v[6]) : '');
+        const cleanPhoto = !isDefaultBrandAvatarUrl(rawPhoto) ? rawPhoto : '';
         return {
           id: String(v[0]),
           telegramId: v[1],
           name: fullName,
           username: cleanUser ? `@${cleanUser}` : `@user_${String(v[0]).slice(-4)}`,
           email: v[5] ? String(v[5]) : '',
-          avatar:
-            normalizeProTalkMediaUrl(v[6] ? String(v[6]) : '') ||
-            (String(v[0]).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.heartAvatar),
+          avatar: cleanPhoto || (String(v[0]).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : ''),
           role: v[7] || 'user'
         };
       });
@@ -202,7 +205,7 @@ export function getAuthorsCatalogFromPg(options: {
     const filter = options.filter || 'all';
 
     const res = dbInstance.exec(`
-      SELECT id, telegram_id, first_name, last_name, username, email, photo_url, role, bio, city, last_seen
+      SELECT id, telegram_id, first_name, last_name, username, email, photo_url, role, bio, city, last_seen, user_avatar
       FROM users
       ORDER BY id ASC
     `);
@@ -257,11 +260,14 @@ export function getAuthorsCatalogFromPg(options: {
         const rawUsername = v[4] ? String(v[4]) : '';
         const cleanUser = rawUsername.replace(/^@/, '');
         const username = cleanUser ? `@${cleanUser}` : `@id${tgStr || idStr}`;
-        const rawAv = normalizeProTalkMediaUrl(v[6] ? String(v[6]) : '');
+        const rawPhoto = normalizeProTalkMediaUrl(v[6] ? String(v[6]) : '');
+        const rawUserAvatar = normalizeProTalkMediaUrl(v[11] ? String(v[11]) : '');
+        const cleanUserAvatar = !isDefaultBrandAvatarUrl(rawUserAvatar) ? rawUserAvatar : '';
+        const cleanPhoto = !isDefaultBrandAvatarUrl(rawPhoto) ? rawPhoto : '';
         const avatar =
-          rawAv && !rawAv.includes('dicebear') && !rawAv.includes('/api/avatar/')
-            ? rawAv
-            : (idStr.startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.heartAvatar);
+          cleanUserAvatar ||
+          cleanPhoto ||
+          (idStr.startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : '');
         const posts = (postCounts[idStr] || 0) + (tgStr ? postCounts[tgStr] || 0 : 0);
         const subs = (subCounts[idStr] || 0) + (tgStr ? subCounts[tgStr] || 0 : 0);
         const isSubscribed = mySubTargets.includes(idStr) || (tgStr ? mySubTargets.includes(tgStr) : false);

@@ -178,6 +178,8 @@ export interface UserAccount {
   profileLink?: string;
   bio?: string;
   isPremium?: boolean;
+  is_premium?: number;
+  tgPhotoUniqueId?: string;
   languageCode?: string;
   phone?: string;
   allowsWriteToPm?: boolean;
@@ -199,6 +201,9 @@ export interface UserAccount {
   referralRewardBalance?: number;
   status?: 'Активный' | 'Блок' | 'Удален';
   timezone?: string;
+  emailMarketingConsent?: boolean;
+  email_marketing_consent?: number;
+  emailUnsubscribeToken?: string;
   balanceRub: number;
   earningsRub: number;
   premiumUntil?: string;
@@ -224,6 +229,8 @@ export interface User {
   profileLink?: string;
   bio?: string;
   isPremium?: boolean;
+  is_premium?: number;
+  tgPhotoUniqueId?: string;
   languageCode?: string;
   phone?: string;
   allowsWriteToPm?: boolean;
@@ -246,6 +253,9 @@ export interface User {
   status?: 'Активный' | 'Блок' | 'Удален';
   tariff?: string;
   timezone?: string;
+  emailMarketingConsent?: boolean;
+  email_marketing_consent?: number;
+  emailUnsubscribeToken?: string;
   lastLogin?: string;
   [key: string]: any;
 }
@@ -316,6 +326,7 @@ export interface Prompt {
   uppercaseHeader?: boolean;
   signature?: string;
   linkPreviewEnabled?: boolean;
+  includeTitleInPost?: boolean;
   attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note';
   attachmentUrl?: string;
   attachmentUrls?: string[];
@@ -343,6 +354,7 @@ export interface Publication {
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html';
   signature?: string;
   uppercaseHeader?: boolean;
+  includeTitleInPost?: boolean;
   publishToSocialFeed?: boolean;
   [key: string]: any;
 }
@@ -364,6 +376,7 @@ export interface DayRequest {
   attachmentType?: string;
   signature?: string;
   linkPreviewEnabled?: boolean;
+  includeTitleInPost?: boolean;
   requestTemplate?: string;
   imagePrompt?: string;
   postText?: string;

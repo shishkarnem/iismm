@@ -37,7 +37,13 @@ export interface PromoFolderRecord {
   repeat_post_text?: string;
   repeat_inline_buttons?: string;
   telegram_folder_link?: string;
-  status: 'recruiting' | 'confirmed' | 'bot_checking' | 'published' | 'completed' | 'cancelled';
+  status: 'recruiting' | 'bot_checking' | 'recruitment_closed' | 'folder_ready' | 'publishing' | 'archived' | 'confirmed' | 'published' | 'completed' | 'cancelled';
+  min_participants?: number;
+  recruitment_deadline_at?: string;
+  recruitment_closed_at?: string;
+  recruitment_closed_notified?: number;
+  last_reschedule_reason?: string;
+  last_reschedule_at?: string;
   reminder_before_minutes?: number;
   bot_check_before_minutes?: number;
   timezone?: string;
@@ -58,7 +64,7 @@ export interface PromoFolderParticipantRecord {
   joined_at: string;
   custom_publish_time?: string;
   custom_repeat_publish_time?: string;
-  status: 'pending' | 'accepted' | 'declined' | 'left';
+  status: 'pending' | 'accepted' | 'declined' | 'left' | 'invited';
   reject_reason?: string;
   is_paid_entry: number;
   bot_verified: number;
@@ -75,12 +81,15 @@ export interface PromoSelectionRecord {
   title: string;
   categories: string; // JSON array
   min_subscribers: number;
+  min_participants?: number;
   max_participants: number;
   scheduled_at: string;
   header_title: string;
   header_subtitle?: string;
   rules?: string;
-  status: 'recruiting' | 'confirmed' | 'bot_checking' | 'published' | 'results' | 'cancelled';
+  status: 'recruiting' | 'bot_checking' | 'publishing' | 'archived' | 'confirmed' | 'published' | 'results' | 'cancelled';
+  last_reschedule_reason?: string;
+  last_reschedule_at?: string;
   invite_code: string;
   results_collected_at?: string;
   created_at: string;

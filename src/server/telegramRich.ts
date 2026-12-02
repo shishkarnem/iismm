@@ -9,7 +9,10 @@ import {
 } from './telegram';
 import { buildTelegramBaseCandidates } from './telegram/apiEndpointFallback';
 import { sendV2TelegramMessage } from './telegramV2';
-import { enforceParagraphsAndRichBlocks } from './formatting/textParagraphFormatter';
+import {
+  enforceParagraphsAndRichBlocks,
+  ensureTitleHeadingInPostText
+} from './formatting/textParagraphFormatter';
 import {
   buildRichAttachmentMarkdownBlock,
   buildRichMultipartFormData,
@@ -242,6 +245,7 @@ export async function sendRichTelegramMessage(
     uppercaseHeader?: boolean;
     signature?: string;
     linkPreviewEnabled?: boolean;
+    includeTitleInPost?: boolean;
     attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note' | 'voice';
     audioFormat?: 'audio' | 'voice';
     audioTitle?: string;
@@ -256,6 +260,9 @@ export async function sendRichTelegramMessage(
     dedupKey?: string;
     isTest?: boolean;
     __internalDedupClaimed?: boolean;
+    botTokenOverride?: string;
+    botApiBaseOverride?: string;
+    botProxyTypeOverride?: string;
   }
 ): Promise<TelegramRichSendResponse> {
   const mergedOptions = { ...options };
@@ -299,16 +306,39 @@ export async function sendRichTelegramMessage(
     isRichCompanionNativeAttachment(effectiveAttachmentType) &&
     Boolean(effectiveImageUrl || effectiveAttachmentUrls.length > 0);
 
-  if (!effectiveContent.trim() && title && title.trim() && !needsCompanionNativeAttachment && !effectiveImageUrl) {
-    effectiveContent = `# ${title.trim()}`;
+  const includeTitleInPost =
+    mergedOptions.includeTitleInPost !== undefined
+      ? mergedOptions.includeTitleInPost === true
+      : dayRequest?.includeTitleInPost === true;
+
+  if (includeTitleInPost && title && title.trim()) {
+    if (!effectiveContent.trim() && !needsCompanionNativeAttachment && !effectiveImageUrl) {
+      const cleanT = title.trim().replace(/^#+\s*/, '').trim();
+      const isGeneric =
+        !cleanT ||
+        /^(?:новый\s+пост(?:\s+без\s+названия)?(?:\s*\(\d+\))?|черновик\s+поста|новая\s+публикация|автопубликация|публикация(?:\s+из\s+(?:бд|базы\s+данных))?|пост(?:\s+из\s+сценария)?|тестовое\s+сообщение|без\s+названия)$/i.test(cleanT);
+      if (!isGeneric) {
+        effectiveContent = `# ${cleanT}`;
+      }
+    } else if (effectiveContent.trim()) {
+      effectiveContent = ensureTitleHeadingInPostText(effectiveContent, title, 'rich');
+    }
   }
 
   const botConfig = await getTelegramBotConfig();
   const settings = DB.getSettings();
-  const token = botConfig.botToken || getBotTokenFromPg() || settings.telegramBotToken || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+  const token =
+    mergedOptions.botTokenOverride?.trim() ||
+    botConfig.botToken ||
+    getBotTokenFromPg() ||
+    settings.telegramBotToken ||
+    '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
 
   // Ordered gateway candidates: respects configured proxyType with automatic fallback
-  const endpointsToTry = buildTelegramBaseCandidates(botConfig.apiBaseUrl, botConfig.proxyType);
+  const endpointsToTry = buildTelegramBaseCandidates(
+    mergedOptions.botApiBaseOverride?.trim() || botConfig.apiBaseUrl,
+    mergedOptions.botProxyTypeOverride?.trim() || botConfig.proxyType
+  );
 
   const defaultFallbackChannel = getDefaultChannelIdentifier();
   const targetChannels = mergedOptions.channels && mergedOptions.channels.length > 0
@@ -513,6 +543,7 @@ export async function sendRichTelegramMessage(
         const companionCaption = effectiveMarkdown ? '' : '';
         const mediaRes = await sendV2TelegramMessage(title, companionCaption, dayRequest, {
           ...mergedOptions,
+          includeTitleInPost: false,
           channels: [channel],
           messageFormat: 'v2',
           signature: '',
@@ -815,7 +846,9 @@ export async function sendTelegramRichMessage(params: {
       telegramId: params.chatId,
       messageFormat: 'rich',
       buttons: params.buttons,
-      inlineButtons: params.replyMarkup?.inline_keyboard || params.reply_markup?.inline_keyboard
+      inlineButtons: params.replyMarkup?.inline_keyboard || params.reply_markup?.inline_keyboard,
+      botTokenOverride: params.botToken,
+      botApiBaseOverride: params.apiBaseUrl
     }
   );
 

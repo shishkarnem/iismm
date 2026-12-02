@@ -10,6 +10,11 @@ import { sendPrivateTelegramNotification } from '../../telegram';
 import { computeSingleNodeExecutionCost } from '../scenarioGraphHelpers';
 import { executeSingleScenarioNode } from '../scenarioGraphRunner';
 import { startSmoothStepTicker } from '../live/liveScenarioRoutes';
+import {
+  isScenarioAbortedError,
+  ScenarioAbortedError,
+  throwIfAborted
+} from '../../protalk/protalkBotTransport';
 
 /**
  * Полный графовый запуск сценария (учитывает ветвление logic_filter Да/Нет, части Rich 1..10,
@@ -20,8 +25,10 @@ export async function runFullScenarioGraphExecution(
   userId?: string,
   telegramId?: number,
   onEvent?: (evt: Record<string, any>) => void,
-  cronMeta?: { scheduledSlotKey?: string; nextRunIsoAfter?: string | null }
+  cronMeta?: { scheduledSlotKey?: string; nextRunIsoAfter?: string | null },
+  signal?: AbortSignal
 ) {
+  throwIfAborted(signal);
   const sqlDb = await getPgDB();
   const dbScen = getScenarioByIdFromDb(sqlDb, scenarioId);
   const memScen = DB.getScenarios().find((s) => s.id === scenarioId);
@@ -44,10 +51,11 @@ export async function runFullScenarioGraphExecution(
     1,
     Number(nodes.find((n) => n.type === 'rich_split_parts')?.config?.partsCount || 1)
   );
+  const scenarioFmt: 'v2' | 'rich' = scenario.messageFormat === 'rich' ? 'rich' : 'v2';
   const estimatedMaxCost = nodes
     .filter((n) => n.enabled !== false && !n.isUnderDevelopment)
     .reduce(
-      (sum, n) => sum + computeSingleNodeExecutionCost(n.type, n.config, settings, estimatedParts),
+      (sum, n) => sum + computeSingleNodeExecutionCost(n.type, n.config, settings, estimatedParts, scenarioFmt),
       0
     );
 
@@ -112,8 +120,17 @@ export async function runFullScenarioGraphExecution(
     pubNodeForCtx?.config?.timezone || trigNodeForCtx?.config?.timezone || 'Europe/Moscow'
   ).trim() || 'Europe/Moscow';
 
+  const topicNodeForCtx = activeNodes.find(
+    (n) =>
+      (n.type === 'ai_generate_topic' || n.type === 'ai_generate_topic_fast') &&
+      String(n.config?.topicCategory || '').trim()
+  );
   const runningContext: Record<string, any> = {
-    category: scenario.topicCategory || scenario.category || 'Технологии и нейросети',
+    category:
+      String(topicNodeForCtx?.config?.topicCategory || '').trim() ||
+      scenario.topicCategory ||
+      scenario.category ||
+      'Технологии и нейросети',
     messageFormat: scenario.messageFormat || 'v2',
     telegramId: telegramId || user?.telegramId,
     targetChannels: initialChannels,
@@ -149,6 +166,7 @@ export async function runFullScenarioGraphExecution(
   });
 
   const runAndRecordNode = async (node: any, stepIdx: number, edgesForStep: any[]) => {
+    throwIfAborted(signal);
     const stepTitle = node.title || 'Шаг сценария';
     onEvent?.({
       type: 'step_start',
@@ -164,6 +182,7 @@ export async function runFullScenarioGraphExecution(
 
     let currentStepPct = 8;
     const emitSubProgress = (frac: number, detail: string) => {
+      if (signal?.aborted) return;
       const clampedFrac = Math.min(0.96, Math.max(0.1, frac));
       currentStepPct = Math.max(currentStepPct, Math.round(clampedFrac * 100));
       onEvent?.({
@@ -192,11 +211,13 @@ export async function runFullScenarioGraphExecution(
         isTestRun: false,
         runStartedAt,
         scenarioMeta: scenario,
-        onSubProgress: emitSubProgress
+        onSubProgress: emitSubProgress,
+        signal
       });
     } finally {
       stopTicker();
     }
+    throwIfAborted(signal);
 
     nodeOutputsMap[node.id] = stepRes.output;
     totalChargedCost += stepRes.actualCost;
@@ -244,107 +265,153 @@ export async function runFullScenarioGraphExecution(
     return stepRes;
   };
 
-  if (validEdges.length === 0) {
-    for (let idx = 0; idx < activeNodes.length; idx++) {
-      const node = activeNodes[idx];
-      const stepRes = await runAndRecordNode(node, idx, []);
-      if (node.type === 'logic_filter' && stepRes.branchTaken === 'no') {
-        const skipMsg = 'Цепочка остановлена блоком условия (ветка «Нет»).';
-        logDetails.push(skipMsg);
-        const skippedIds = activeNodes.slice(idx + 1).map((sn) => sn.id);
-        if (skippedIds.length > 0) {
-          onEvent?.({ type: 'step_skipped', skippedIds, detail: skipMsg });
-        }
-        break;
-      }
-    }
-  } else {
-    const incomingByNode = new Map<string, any[]>();
-    const outgoingByNode = new Map<string, any[]>();
-    activeNodes.forEach((n) => {
-      incomingByNode.set(n.id, []);
-      outgoingByNode.set(n.id, []);
-    });
-    validEdges.forEach((e) => {
-      incomingByNode.get(e.targetNodeId)?.push(e);
-      outgoingByNode.get(e.sourceNodeId)?.push(e);
-    });
-
-    const edgeStatus = new Map<string, 'pending' | 'active' | 'skipped'>();
-    validEdges.forEach((e) => edgeStatus.set(e.id, 'pending'));
-    const processedNodes = new Set<string>();
-
-    const propagateSkippedFrom = (skippedEdgeId: string) => {
-      const newlySkipped: string[] = [];
-      const queue = [skippedEdgeId];
-      while (queue.length > 0) {
-        const eid = queue.shift()!;
-        const edgeObj = validEdges.find((x) => x.id === eid);
-        if (!edgeObj) continue;
-        const targetId = edgeObj.targetNodeId;
-        const inc = incomingByNode.get(targetId) || [];
-        if (
-          !processedNodes.has(targetId) &&
-          inc.length > 0 &&
-          inc.every((ie) => edgeStatus.get(ie.id) === 'skipped')
-        ) {
-          processedNodes.add(targetId);
-          newlySkipped.push(targetId);
-          completedOrSkippedCount += 1;
-          (outgoingByNode.get(targetId) || []).forEach((oe) => {
-            if (edgeStatus.get(oe.id) === 'pending') {
-              edgeStatus.set(oe.id, 'skipped');
-              queue.push(oe.id);
-            }
-          });
+  try {
+    if (validEdges.length === 0) {
+      for (let idx = 0; idx < activeNodes.length; idx++) {
+        throwIfAborted(signal);
+        const node = activeNodes[idx];
+        const stepRes = await runAndRecordNode(node, idx, []);
+        if (node.type === 'logic_filter' && stepRes.branchTaken === 'no') {
+          const skipMsg = 'Цепочка остановлена блоком условия (ветка «Нет»).';
+          logDetails.push(skipMsg);
+          const skippedIds = activeNodes.slice(idx + 1).map((sn) => sn.id);
+          if (skippedIds.length > 0) {
+            onEvent?.({ type: 'step_skipped', skippedIds, detail: skipMsg });
+          }
+          break;
         }
       }
-      if (newlySkipped.length > 0) {
-        onEvent?.({
-          type: 'step_skipped',
-          skippedIds: newlySkipped,
-          detail: 'Пропущено по неактивной ветке условия'
-        });
-      }
-    };
-
-    let stepCounter = 0;
-    let progress = true;
-    while (progress) {
-      progress = false;
-      const readyNodes = activeNodes.filter((n) => {
-        if (processedNodes.has(n.id)) return false;
-        const inc = incomingByNode.get(n.id) || [];
-        if (inc.length === 0) return true;
-        const allResolved = inc.every((ie) => edgeStatus.get(ie.id) !== 'pending');
-        const atLeastOneActive = inc.some((ie) => edgeStatus.get(ie.id) === 'active');
-        return allResolved && atLeastOneActive;
+    } else {
+      const incomingByNode = new Map<string, any[]>();
+      const outgoingByNode = new Map<string, any[]>();
+      activeNodes.forEach((n) => {
+        incomingByNode.set(n.id, []);
+        outgoingByNode.set(n.id, []);
+      });
+      validEdges.forEach((e) => {
+        incomingByNode.get(e.targetNodeId)?.push(e);
+        outgoingByNode.get(e.sourceNodeId)?.push(e);
       });
 
-      if (readyNodes.length === 0) break;
-      const currentNode = readyNodes[0];
-      processedNodes.add(currentNode.id);
-      progress = true;
+      const edgeStatus = new Map<string, 'pending' | 'active' | 'skipped'>();
+      validEdges.forEach((e) => edgeStatus.set(e.id, 'pending'));
+      const processedNodes = new Set<string>();
 
-      const stepRes = await runAndRecordNode(currentNode, stepCounter, validEdges);
-      stepCounter += 1;
-
-      const outEdges = outgoingByNode.get(currentNode.id) || [];
-      if (currentNode.type === 'logic_filter') {
-        const chosenBranch = stepRes.branchTaken || 'yes';
-        outEdges.forEach((oe) => {
-          const edgeBranch = oe.branch === 'no' || oe.sourceHandle === 'no' ? 'no' : 'yes';
-          if (edgeBranch === chosenBranch) {
-            edgeStatus.set(oe.id, 'active');
-          } else {
-            edgeStatus.set(oe.id, 'skipped');
-            propagateSkippedFrom(oe.id);
+      const propagateSkippedFrom = (skippedEdgeId: string) => {
+        const newlySkipped: string[] = [];
+        const queue = [skippedEdgeId];
+        while (queue.length > 0) {
+          const eid = queue.shift()!;
+          const edgeObj = validEdges.find((x) => x.id === eid);
+          if (!edgeObj) continue;
+          const targetId = edgeObj.targetNodeId;
+          const inc = incomingByNode.get(targetId) || [];
+          if (
+            !processedNodes.has(targetId) &&
+            inc.length > 0 &&
+            inc.every((ie) => edgeStatus.get(ie.id) === 'skipped')
+          ) {
+            processedNodes.add(targetId);
+            newlySkipped.push(targetId);
+            completedOrSkippedCount += 1;
+            (outgoingByNode.get(targetId) || []).forEach((oe) => {
+              if (edgeStatus.get(oe.id) === 'pending') {
+                edgeStatus.set(oe.id, 'skipped');
+                queue.push(oe.id);
+              }
+            });
           }
+        }
+        if (newlySkipped.length > 0) {
+          onEvent?.({
+            type: 'step_skipped',
+            skippedIds: newlySkipped,
+            detail: 'Пропущено по неактивной ветке условия'
+          });
+        }
+      };
+
+      let stepCounter = 0;
+      let progress = true;
+      while (progress) {
+        throwIfAborted(signal);
+        progress = false;
+        const readyNodes = activeNodes.filter((n) => {
+          if (processedNodes.has(n.id)) return false;
+          const inc = incomingByNode.get(n.id) || [];
+          if (inc.length === 0) return true;
+          const allResolved = inc.every((ie) => edgeStatus.get(ie.id) !== 'pending');
+          const atLeastOneActive = inc.some((ie) => edgeStatus.get(ie.id) === 'active');
+          return allResolved && atLeastOneActive;
         });
-      } else {
-        outEdges.forEach((oe) => edgeStatus.set(oe.id, 'active'));
+
+        if (readyNodes.length === 0) break;
+        const currentNode = readyNodes[0];
+        processedNodes.add(currentNode.id);
+        progress = true;
+
+        const stepRes = await runAndRecordNode(currentNode, stepCounter, validEdges);
+        stepCounter += 1;
+
+        const outEdges = outgoingByNode.get(currentNode.id) || [];
+        if (currentNode.type === 'logic_filter') {
+          const chosenBranch = stepRes.branchTaken || 'yes';
+          outEdges.forEach((oe) => {
+            const edgeBranch = oe.branch === 'no' || oe.sourceHandle === 'no' ? 'no' : 'yes';
+            if (edgeBranch === chosenBranch) {
+              edgeStatus.set(oe.id, 'active');
+            } else {
+              edgeStatus.set(oe.id, 'skipped');
+              propagateSkippedFrom(oe.id);
+            }
+          });
+        } else {
+          outEdges.forEach((oe) => edgeStatus.set(oe.id, 'active'));
+        }
       }
     }
+  } catch (chainErr: any) {
+    const aborted = isScenarioAbortedError(chainErr) || Boolean(signal?.aborted);
+    const reasonMsg = aborted
+      ? chainErr?.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+      : chainErr?.message || 'Ошибка выполнения шага сценария. Иирки не списаны.';
+
+    DB.addScenarioLog({
+      scenarioId: scenario.id,
+      scenarioName: scenario.name,
+      status: 'failed',
+      details: `${logDetails.join('\n')}\nПрервано: ${reasonMsg}`.trim(),
+      cost: 0
+    });
+    upsertScenarioInDb(sqlDb, {
+      ...scenario,
+      lastStatus: 'failed',
+      lastError: reasonMsg,
+      lastRunAt: new Date().toISOString()
+    });
+    savePgDB();
+    try {
+      DB.updateScenario(scenario.id, {
+        lastStatus: 'failed',
+        lastError: reasonMsg,
+        lastRunAt: new Date().toISOString()
+      });
+    } catch {}
+
+    if (aborted) {
+      const stopErr = isScenarioAbortedError(chainErr)
+        ? chainErr
+        : new ScenarioAbortedError(reasonMsg);
+      onEvent?.({
+        type: 'stopped',
+        message: stopErr.message,
+        cost: 0,
+        noCharge: true
+      });
+      throw stopErr;
+    }
+
+    throw chainErr;
   }
 
   let newBalance = user?.balance;
@@ -517,6 +584,7 @@ export async function runFullScenarioGraphExecution(
       '',
     inlineButtons: runningContext.inlineButtons || [],
     messageFormat: (runningContext.messageFormat || scenario.messageFormat || 'v2') as 'v2' | 'rich',
+    includeTitleInPost: false,
     targetChannels: runningContext.targetChannels || scenario.targetChannels || [],
     published: isActuallyPublished,
     scheduled: isActuallyScheduled,

@@ -9,6 +9,11 @@ import {
   getRequiredScenarioPrompt,
   renderPromptTemplate
 } from '../scenarios/prompts/scenarioPromptsRepo';
+import {
+  isProTalkBotError,
+  isScenarioAbortedError,
+  throwIfAborted
+} from '../protalk/protalkBotTransport';
 
 export type CascadingCarouselMode = 'func_791' | 'func_784';
 export type CascadingReferenceMode = 'first_slide_anchor' | 'custom_ref';
@@ -116,7 +121,9 @@ export async function planCascadingCarouselPrompts(params: {
   storyPrompt: string;
   slideCount: number;
   userId?: string;
+  signal?: AbortSignal;
 }): Promise<{ prompts: string[]; source: 'ai' | 'template' }> {
+  throwIfAborted(params.signal);
   const slideCount = clampCarouselSlideCount(params.slideCount);
   const storyPrompt = String(params.storyPrompt || '').trim();
   if (!storyPrompt) {
@@ -131,7 +138,13 @@ export async function planCascadingCarouselPrompts(params: {
   const plannerPrompt = combineSystemAndUserPrompt(dbPrompt.system_prompt, renderedUser);
 
   try {
-    const raw = await callProTalkBotApi(plannerPrompt, undefined, undefined, params.userId || '16926299042');
+    const raw = await callProTalkBotApi(
+      plannerPrompt,
+      undefined,
+      undefined,
+      params.userId || '16926299042',
+      { signal: params.signal }
+    );
     const parsed = parsePlannedPrompts(raw, slideCount);
     if (parsed.length >= slideCount) {
       return { prompts: parsed.slice(0, slideCount), source: 'ai' };
@@ -144,6 +157,9 @@ export async function planCascadingCarouselPrompts(params: {
       };
     }
   } catch (err: any) {
+    if (isScenarioAbortedError(err) || isProTalkBotError(err)) {
+      throw err;
+    }
     console.warn('[CascadingCarousel] Prompt planner fallback triggered:', err?.message || err);
   }
 
@@ -207,6 +223,7 @@ export async function executeCascadingCarouselGeneration(params: {
   userId?: string;
   hostProtocol?: { host: string; protocol: string };
   onProgress?: (ev: CascadingProgressEvent) => void;
+  signal?: AbortSignal;
 }): Promise<{
   ok: boolean;
   status?: number;
@@ -225,8 +242,10 @@ export async function executeCascadingCarouselGeneration(params: {
     slidePrompts,
     userId = '16926299042',
     hostProtocol,
-    onProgress
+    onProgress,
+    signal
   } = params;
+  throwIfAborted(signal);
 
   if (!isAllowedCascadingModel(functionMode)) {
     return {
@@ -294,7 +313,7 @@ export async function executeCascadingCarouselGeneration(params: {
   if (providedClean.length >= targetCount) {
     plannedPrompts = providedClean.slice(0, targetCount);
   } else if (providedClean.length > 0) {
-    const generated = await planCascadingCarouselPrompts({ storyPrompt, slideCount: targetCount, userId });
+    const generated = await planCascadingCarouselPrompts({ storyPrompt, slideCount: targetCount, userId, signal });
     plannedPrompts = [...providedClean, ...generated.prompts.slice(providedClean.length)].slice(0, targetCount);
   } else {
     if (!String(storyPrompt || '').trim()) {
@@ -307,7 +326,7 @@ export async function executeCascadingCarouselGeneration(params: {
         plannedPrompts: []
       };
     }
-    const generated = await planCascadingCarouselPrompts({ storyPrompt, slideCount: targetCount, userId });
+    const generated = await planCascadingCarouselPrompts({ storyPrompt, slideCount: targetCount, userId, signal });
     plannedPrompts = generated.prompts;
   }
 
@@ -324,6 +343,7 @@ export async function executeCascadingCarouselGeneration(params: {
   let totalCost = 0;
 
   for (let i = 0; i < plannedPrompts.length; i++) {
+    throwIfAborted(signal);
     const rawSlidePrompt = plannedPrompts[i];
     const slideNumber = i + 1;
 
@@ -356,7 +376,8 @@ export async function executeCascadingCarouselGeneration(params: {
       referenceUrl: activeRefs[0],
       images_urls: activeRefs.join(','),
       userId,
-      hostProtocol
+      hostProtocol,
+      signal
     });
 
     if (!genRes.ok || !genRes.imageUrl) {

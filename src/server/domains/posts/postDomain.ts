@@ -1,4 +1,5 @@
 import { DayRequest, Publication, buildDayRequestSqlFields, detectMessageFormat } from './postTypes';
+import { buildStyleMetaPgFields, extractStyleMetaFromPayload } from '../../templates/postStyleMetaHelper';
 import {
   fetchAllPostsFromPg,
   getSyncPgDB,
@@ -85,9 +86,24 @@ export class PostDomain {
         });
       }
 
+      // Deduplicate linked blog_<x> twins when req_<x> already exists, inheriting slug onto req_<x>
+      const reqBaseSlugMap = new Map<string, string>();
+      const reqBaseSet = new Set<string>();
+      for (const row of filteredRows) {
+        const cid = String(row.id || '').trim();
+        if (cid.startsWith('req_')) {
+          reqBaseSet.add(cid.slice(4));
+        } else if (cid.startsWith('blog_') && row.slug) {
+          reqBaseSlugMap.set(cid.slice(5), String(row.slug));
+        }
+      }
+
       const seenIds = new Set<string>();
       filteredRows = filteredRows.filter((row) => {
         const cid = String(row.id || '').trim();
+        if (cid.startsWith('blog_') && reqBaseSet.has(cid.slice(5))) {
+          return false;
+        }
         if (seenIds.has(cid)) return false;
         seenIds.add(cid);
         return true;
@@ -104,7 +120,12 @@ export class PostDomain {
 
       const mapped = filteredRows.map((row) => {
         const ownerUid = row.user_id ? normalizeUserId(row.user_id) : (normUser || '16926299042');
-        return this.mapSinglePgRowToDayRequest(row, ownerUid, getAllowedCached(ownerUid));
+        const item = this.mapSinglePgRowToDayRequest(row, ownerUid, getAllowedCached(ownerUid));
+        if (item.id.startsWith('req_') && !item.slug) {
+          const linkedSlug = reqBaseSlugMap.get(item.id.slice(4));
+          if (linkedSlug) (item as any).slug = linkedSlug;
+        }
+        return item;
       });
 
       mapped.sort((a, b) => {
@@ -175,19 +196,33 @@ export class PostDomain {
     );
 
     let attachmentUrls: string[] = [];
-    if (row.attachment_urls) {
+    const rawAttachmentUrls = row.attachment_urls || row.attachment_urls_json;
+    if (rawAttachmentUrls) {
       try {
         const parsed =
-          typeof row.attachment_urls === 'string'
-            ? JSON.parse(row.attachment_urls)
-            : row.attachment_urls;
+          typeof rawAttachmentUrls === 'string'
+            ? JSON.parse(rawAttachmentUrls)
+            : rawAttachmentUrls;
         if (Array.isArray(parsed)) attachmentUrls = parsed;
+      } catch {
+        attachmentUrls = [];
+      }
+    } else if (row.album_json) {
+      try {
+        const parsedAlbum =
+          typeof row.album_json === 'string' ? JSON.parse(row.album_json) : row.album_json;
+        if (Array.isArray(parsedAlbum)) {
+          attachmentUrls = parsedAlbum.map((item: any) => String(item?.url || item || '').trim()).filter(Boolean);
+        }
       } catch {
         attachmentUrls = [];
       }
     }
 
-    const triggerSchedule = parseTriggerScheduleSafe(row.trigger_schedule);
+    const rawTriggerSchedule = row.trigger_schedule;
+    const triggerSchedule = rawTriggerSchedule
+      ? parseTriggerScheduleSafe(rawTriggerSchedule)
+      : { enabled: false };
     const publishToSocialFeed =
       triggerSchedule.publishToSocialFeed !== undefined
         ? Boolean(triggerSchedule.publishToSocialFeed)
@@ -209,6 +244,7 @@ export class PostDomain {
       } catch {}
     }
 
+    const styleMeta = extractStyleMetaFromPayload(row);
     return {
       id: String(row.id || ''),
       userId: ownerUid,
@@ -230,12 +266,25 @@ export class PostDomain {
       audioPerformer: row.audio_performer || '',
       protectContent: Boolean(row.protect_content),
       linkPreviewEnabled: row.link_preview_enabled !== 0 && row.link_preview_enabled !== false,
+      includeTitleInPost: row.include_title_in_post === 1 || row.include_title_in_post === true,
       publishToSocialFeed,
       inlineButtons,
       uniquenessMemoryCount: 0,
       triggerSchedule: triggerSchedule as any,
       scheduledTime: resolvedSchedTime,
       status: resolvedStatus,
+      slug: row.slug || undefined,
+      ...(styleMeta
+        ? {
+            styleMeta,
+            styleId: styleMeta.styleId,
+            styleTitle: styleMeta.styleTitle,
+            styleCategory: styleMeta.styleCategory,
+            structureId: styleMeta.structureId,
+            scenarioId: styleMeta.scenarioId,
+            imageStyleId: styleMeta.imageStyleId
+          }
+        : {}),
       createdAt: row.created_at || new Date().toISOString(),
       publishedAt: row.published_at || null
     } as DayRequest;
@@ -328,11 +377,13 @@ export class PostDomain {
       audio_performer: (newReq as any).audioPerformer || '',
       protect_content: (newReq as any).protectContent ? 1 : 0,
       link_preview_enabled: newReq.linkPreviewEnabled === false ? 0 : 1,
+      include_title_in_post: newReq.includeTitleInPost === true ? 1 : 0,
       inline_buttons_json: newReq.inlineButtons ? JSON.stringify(newReq.inlineButtons) : '[]',
       status: resolvedStatus,
       trigger_schedule: JSON.stringify(schedulePayload),
       published_at: newReq.publishedAt !== undefined ? newReq.publishedAt : null,
-      created_at: newReq.createdAt || new Date().toISOString()
+      created_at: newReq.createdAt || new Date().toISOString(),
+      ...buildStyleMetaPgFields(newReq)
     };
   }
 
@@ -357,7 +408,7 @@ export class PostDomain {
     const effectiveUserId = normalizeUserId(req.userId || '16926299042');
     const assignedId = incomingId || 'req_' + Math.random().toString(36).substring(2, 10);
     const rawTitle = req.title || 'Новый пост без названия';
-    const uniqueTitle = this.ensureUniquePostTitle(rawTitle, assignedId);
+    const uniqueTitle = String(rawTitle).trim() || 'Новый пост без названия';
     const allowedUserChannels = getUserAllowedChannelsFromDb(effectiveUserId) as Channel[];
     const cleanedChannels = filterDraftChannelsToAllowed(
       Array.isArray(req.channels) ? req.channels : undefined,
@@ -455,20 +506,28 @@ export class PostDomain {
     updated: Partial<DayRequest>
   ): { resultReq: DayRequest; sqlFields: Record<string, any> } {
     const cleanId = String(id || '').trim();
-    const strippedId = cleanId.replace(/^(req_|pub_|pos_|p_|np_|imp_|post-)/, '');
+    const strippedId = cleanId.replace(/^(req_|pub_|pos_|p_|np_|imp_|post-|blog_)/, '');
 
     let existingSqlTitle = '';
     let existingSqlId = '';
+    let existingSqlRow: Record<string, any> | null = null;
     try {
       const pgDb = getSyncPgDB();
       if (pgDb) {
-        const res = pgDb.exec('SELECT id, title FROM posts WHERE id = ? OR id = ? LIMIT 1', [
+        const res = pgDb.exec('SELECT * FROM posts WHERE id = ? OR id = ? OR id = ? LIMIT 1', [
           cleanId,
-          'req_' + strippedId
+          'req_' + strippedId,
+          'blog_' + strippedId
         ]);
         if (res[0]?.values?.[0]) {
-          existingSqlId = String(res[0].values[0][0] || '');
-          existingSqlTitle = String(res[0].values[0][1] || '').trim();
+          const cols = res[0].columns;
+          const rowObj: Record<string, any> = {};
+          cols.forEach((c: string, idx: number) => {
+            rowObj[c] = res[0].values[0][idx];
+          });
+          existingSqlRow = rowObj;
+          existingSqlId = String(rowObj.id || '');
+          existingSqlTitle = String(rowObj.title || '').trim();
         }
       }
     } catch (e) {}
@@ -480,7 +539,7 @@ export class PostDomain {
         rid === existingSqlId ||
         rid === strippedId ||
         'req_' + rid === cleanId ||
-        rid.replace(/^(req_|pub_|pos_|p_|np_|imp_|post-)/, '') === strippedId
+        rid.replace(/^(req_|pub_|pos_|p_|np_|imp_|post-|blog_)/, '') === strippedId
       );
     });
 
@@ -490,19 +549,29 @@ export class PostDomain {
     ).trim();
 
     if (updated.title && updated.title.trim()) {
-      const candidate = updated.title.trim();
-      if (currentTitle && currentTitle.toLowerCase() === candidate.toLowerCase()) {
-        updated.title = candidate;
-      } else {
-        updated.title = this.ensureUniquePostTitle(candidate, existingSqlId || cleanId);
-      }
+      updated.title = updated.title.trim();
     }
 
     let resultReq: DayRequest;
     if (index !== -1) {
-      dayRequestsCache[index] = { ...dayRequestsCache[index], ...updated, id: existingSqlId || dayRequestsCache[index].id };
+      dayRequestsCache[index] = {
+        ...dayRequestsCache[index],
+        ...updated,
+        id: existingSqlId || dayRequestsCache[index].id
+      };
       resultReq = dayRequestsCache[index];
     } else {
+      const mappedExisting = existingSqlRow
+        ? this.mapSinglePgRowToDayRequest(
+            existingSqlRow,
+            existingSqlRow.user_id
+              ? normalizeUserId(existingSqlRow.user_id)
+              : updated.userId
+              ? normalizeUserId(updated.userId)
+              : '16926299042',
+            []
+          )
+        : null;
       const newReq: DayRequest = {
         dayOfWeek: updated.dayOfWeek || 'Сегодня',
         category: updated.category || 'Общее',
@@ -510,10 +579,14 @@ export class PostDomain {
         channel: updated.channel || '',
         title: updated.title || currentTitle || 'Новый пост',
         signature: updated.signature || '',
+        ...(mappedExisting || {}),
         ...updated,
         id: existingSqlId || cleanId
       };
-      dayRequestsCache.push(newReq);
+      const isFeedOrSystemRow = existingSqlRow ? isNonDraftSystemPostRow(existingSqlRow) : false;
+      if (!isFeedOrSystemRow) {
+        dayRequestsCache.push(newReq);
+      }
       resultReq = newReq;
     }
 
@@ -567,15 +640,22 @@ export class PostDomain {
 
   public static deleteDayRequest(id: string): void {
     const cleanId = String(id || '').trim();
-    const strippedId = cleanId.replace(/^req_/, '');
+    const strippedId = cleanId.replace(/^(req_|blog_)/, '');
 
     void deleteRow('posts', cleanId).catch(() => null);
+    void deleteRow('posts', `blog_${strippedId}`).catch(() => null);
+    void deleteRow('posts', `req_${strippedId}`).catch(() => null);
     void deleteRow('prompts', cleanId).catch(() => null);
 
     try {
       const pgDb = getSyncPgDB();
       if (pgDb) {
-        pgDb.run('DELETE FROM posts WHERE id = ? OR id = ?', [cleanId, strippedId]);
+        pgDb.run('DELETE FROM posts WHERE id = ? OR id = ? OR id = ? OR id = ?', [
+          cleanId,
+          strippedId,
+          `blog_${strippedId}`,
+          `req_${strippedId}`
+        ]);
       }
     } catch (e) {}
 
@@ -585,7 +665,7 @@ export class PostDomain {
         rid !== cleanId &&
         rid !== strippedId &&
         'req_' + rid !== cleanId &&
-        rid.replace(/^req_/, '') !== strippedId
+        rid.replace(/^(req_|blog_)/, '') !== strippedId
       );
     });
 
@@ -737,6 +817,7 @@ export class PostDomain {
                 audioPerformer: row.audio_performer || '',
                 protectContent: Boolean(row.protect_content),
                 linkPreviewEnabled: row.link_preview_enabled !== 0 && row.link_preview_enabled !== false,
+                includeTitleInPost: row.include_title_in_post === 1 || row.include_title_in_post === true,
                 messageFormat: row.message_format || 'rich'
               };
             });
@@ -785,12 +866,7 @@ export class PostDomain {
       'pub_' + Math.random().toString(36).substring(2, 11);
 
     const rawTitle = pub.promptTitle || 'Без названия';
-    const uniqueTitle = isDmTest
-      ? rawTitle
-      : existingPostRow &&
-        String(existingPostRow.title || '').trim().toLowerCase() === rawTitle.trim().toLowerCase()
-      ? rawTitle.trim()
-      : this.ensureUniquePostTitle(rawTitle, targetId);
+    const uniqueTitle = String(rawTitle).trim() || 'Без названия';
 
     const newPub: Publication = {
       text,
@@ -892,8 +968,10 @@ export class PostDomain {
           audio_performer: (newPub as any).audioPerformer || existingPostRow?.audio_performer || '',
           protect_content: (newPub as any).protectContent !== undefined ? ((newPub as any).protectContent ? 1 : 0) : (existingPostRow?.protect_content || 0),
           link_preview_enabled: (newPub as any).linkPreviewEnabled !== undefined ? ((newPub as any).linkPreviewEnabled === false ? 0 : 1) : (existingPostRow?.link_preview_enabled ?? 1),
+          include_title_in_post: (newPub as any).includeTitleInPost !== undefined ? ((newPub as any).includeTitleInPost === true ? 1 : 0) : (existingPostRow?.include_title_in_post ?? 0),
           inline_buttons_json: btnsJson,
-          signature: newPub.signature || existingPostRow?.signature || ''
+          signature: newPub.signature || existingPostRow?.signature || '',
+          ...buildStyleMetaPgFields(extractStyleMetaFromPayload(newPub) ? newPub : existingPostRow || {})
         }).catch(() => null);
       } catch (e) {
         console.warn('[PostDomain] Error inserting publication into posts table:', e);

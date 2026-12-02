@@ -387,6 +387,7 @@ async function processDuePostTask(cronRow: any, db: any) {
           uppercaseHeader: post.uppercaseHeader !== false,
           signature: post.signature || '',
           linkPreviewEnabled: post.linkPreviewEnabled !== false,
+          includeTitleInPost: post.includeTitleInPost === true,
           protectContent: Boolean((post as any).protectContent),
           attachmentType: (post.attachmentType as any) || 'none',
           audioFormat: (post as any).audioFormat || (post.attachmentType === 'voice' ? 'voice' : 'audio'),
@@ -461,6 +462,7 @@ async function processDuePostTask(cronRow: any, db: any) {
       audioPerformer: (post as any).audioPerformer,
       protectContent: Boolean((post as any).protectContent),
       linkPreviewEnabled: post.linkPreviewEnabled !== false,
+      includeTitleInPost: post.includeTitleInPost === true,
       attachmentUrl: post.attachmentUrl,
       attachmentUrls: post.attachmentUrls,
       inlineButtons: post.inlineButtons,
@@ -485,7 +487,8 @@ async function processDuePostTask(cronRow: any, db: any) {
         messageFormat: format,
         category: post.category || 'news',
         channel: channels[0] || 'Telegram',
-        prompt: post.requestTemplate || title
+        prompt: post.requestTemplate || title,
+        includeTitleInPost: post.includeTitleInPost === true
       });
     }
 
@@ -686,6 +689,7 @@ async function processDueScheduledPublications() {
               uppercaseHeader: fresh.uppercaseHeader,
               signature: fresh.signature,
               linkPreviewEnabled: fresh.parentPost?.linkPreviewEnabled ?? (pub as any).linkPreviewEnabled ?? true,
+              includeTitleInPost: fresh.includeTitleInPost === true,
               protectContent: Boolean((fresh.parentPost as any)?.protectContent ?? (pub as any).protectContent),
               attachmentType: fresh.attachmentType as any,
               audioFormat: fresh.audioFormat,
@@ -746,7 +750,8 @@ async function processDueScheduledPublications() {
             messageFormat: format,
             category: fresh.parentPost?.category || (pub as any).category || 'Сценарии',
             channel: fresh.targetChannels[0] || 'Telegram',
-            prompt: fresh.parentPost?.requestTemplate || fresh.title
+            prompt: fresh.parentPost?.requestTemplate || fresh.title,
+            includeTitleInPost: fresh.includeTitleInPost === true
           });
         }
       } finally {

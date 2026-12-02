@@ -1,6 +1,8 @@
 import { DB } from '../db';
-import { createBlogPostInPg, savePgDB } from '../db/postgres';
+import { createBlogPostInPg, savePgDB, updateBlogPostInPg } from '../db/postgres';
+import { getSyncPgDB } from '../pg/cache/pgMemAdapter';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { extractStyleMetaFromPayload, PostStyleMetaPayload } from '../templates/postStyleMetaHelper';
 
 export interface SyncToPlatformBlogParams {
   sourcePostId?: string;
@@ -17,6 +19,15 @@ export interface SyncToPlatformBlogParams {
   category?: string;
   channel?: string;
   prompt?: string;
+  includeTitleInPost?: boolean;
+  linkPreviewEnabled?: boolean;
+  styleMeta?: PostStyleMetaPayload | any;
+  styleId?: string;
+  styleTitle?: string;
+  styleCategory?: string;
+  structureId?: string;
+  scenarioId?: string;
+  imageStyleId?: string;
 }
 
 /**
@@ -50,8 +61,61 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
       ? params.attachmentUrls.map((u) => String(u || '').trim()).filter(Boolean)
       : [];
     const primaryImage = String(params.attachmentUrl || cleanUrls[0] || '').trim();
+    const formatStr =
+      params.attachmentType === 'video'
+        ? 'video'
+        : params.attachmentType === 'album' || cleanUrls.length > 1
+        ? 'gallery'
+        : params.attachmentType === 'photo' || Boolean(primaryImage)
+        ? 'photo'
+        : 'article';
+    const albumData =
+      cleanUrls.length > 1
+        ? cleanUrls.map((url, idx) => ({ id: `img_${idx}`, url, caption: '' }))
+        : undefined;
+
+    const rawSource = params.sourcePostId ? String(params.sourcePostId).trim() : '';
+    const candidateBlogId = rawSource
+      ? rawSource.startsWith('blog_') || /^\d{12,}$/.test(rawSource)
+        ? rawSource
+        : `blog_${rawSource.replace(/^req_/, '')}`
+      : '';
+
+    const resolvedStyleMeta = extractStyleMetaFromPayload(params);
+
+    if (candidateBlogId) {
+      const dbInstance = getSyncPgDB();
+      const existsRes = dbInstance
+        ? dbInstance.exec('SELECT id FROM posts WHERE id = ? LIMIT 1', [candidateBlogId])
+        : null;
+      if (existsRes?.[0]?.values?.length) {
+        const updated = updateBlogPostInPg(candidateBlogId, {
+          title: (params.title || '').trim() || 'Новая публикация',
+          desc:
+            params.prompt ||
+            (params.content ? String(params.content).replace(/\s+/g, ' ').slice(0, 160) : ''),
+          content: params.content || '',
+          postText: params.content || '',
+          category: params.category || 'news',
+          format: formatStr,
+          attachmentType: params.attachmentType || (primaryImage ? 'photo' : 'none'),
+          attachmentUrl: primaryImage || '',
+          attachmentUrls: cleanUrls,
+          inlineButtons: params.inlineButtons || [],
+          messageFormat: params.messageFormat === 'rich' ? 'rich' : 'v2',
+          includeTitleInPost: params.includeTitleInPost,
+          linkPreviewEnabled: params.linkPreviewEnabled,
+          image: primaryImage || '',
+          album: albumData,
+          ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
+        });
+        savePgDB();
+        return updated;
+      }
+    }
 
     const created = createBlogPostInPg({
+      id: candidateBlogId || undefined,
       sourcePostId: params.sourcePostId,
       userId: cleanUid || undefined,
       title: (params.title || '').trim() || 'Новая публикация',
@@ -60,19 +124,14 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
         (params.content ? String(params.content).replace(/\s+/g, ' ').slice(0, 160) : ''),
       content: params.content || '',
       category: params.category || 'news',
-      format:
-        params.attachmentType === 'video'
-          ? 'video'
-          : params.attachmentType === 'album' || cleanUrls.length > 1
-          ? 'gallery'
-          : params.attachmentType === 'photo' || Boolean(primaryImage)
-          ? 'photo'
-          : 'article',
+      format: formatStr,
       attachmentType: params.attachmentType || (primaryImage ? 'photo' : 'none'),
       attachmentUrl: primaryImage || undefined,
       attachmentUrls: cleanUrls.length > 0 ? cleanUrls : undefined,
       inlineButtons: params.inlineButtons,
       messageFormat: params.messageFormat === 'rich' ? 'rich' : 'v2',
+      includeTitleInPost: params.includeTitleInPost,
+      linkPreviewEnabled: params.linkPreviewEnabled,
       tag: params.channel ? `Канал ${params.channel}` : 'Telegram',
       dateStr: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
       author: {
@@ -81,10 +140,8 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
         role: authorRole
       },
       image: primaryImage || undefined,
-      album:
-        cleanUrls.length > 1
-          ? cleanUrls.map((url, idx) => ({ id: `img_${idx}`, url, caption: '' }))
-          : undefined
+      album: albumData,
+      ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
     });
 
     savePgDB();

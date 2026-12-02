@@ -4,7 +4,8 @@ import {
   getPgDB,
   savePgDB,
   fetchAllUsersFromPg,
-  getBotDetailsFromPg
+  getBotDetailsFromPg,
+  updateRow
 } from '../db/postgres';
 import { getTelegramBotConfig } from '../telegram';
 import {
@@ -14,9 +15,11 @@ import {
 } from '../telegram/apiEndpointFallback';
 import {
   ensureUserTelegramAvatarInGallery,
-  isFullGalleryDirectUrl,
+  isRealNonDefaultGalleryUrl,
+  isUserCustomManualAvatar,
   expandShortGalleryUrlToFull
 } from '../channelAvatarService';
+import { isDefaultBrandAvatarUrl, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 
 async function resolveActiveBotApiAndToken(): Promise<{
   apiBaseUrl: string;
@@ -62,8 +65,9 @@ function computeUsersStatsFromRows(rows: any[]) {
     else if (r.status === 'Блок') blocked += 1;
     else if (r.status === 'Удален') deleted += 1;
     if (r.role === 'admin') admins += 1;
-    const pUrl = String(r.photo_url || r.user_avatar || '');
-    if (isFullGalleryDirectUrl(pUrl)) fullGalleryPhotos += 1;
+    if (isRealNonDefaultGalleryUrl(r.user_avatar) || isRealNonDefaultGalleryUrl(r.photo_url)) {
+      fullGalleryPhotos += 1;
+    }
   }
 
   return {
@@ -103,7 +107,8 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
 
   /**
    * 2. Пакетная каскадная проверка пользователей Telegram (по 8 записей за шаг)
-   * Проверяет статус диалога, обновляет имя/username/описание и загружает полные фото в галерею
+   * Проверяет статус диалога, обновляет имя/username/описание и каскадно обновляет фото Telegram
+   * для всех пользователей со статусом Активный (сохраняя загруженные вручную кастомные аватарки).
    */
   app.post('/api/admin/tg-users-sync/batch', async (req: Request, res: Response) => {
     try {
@@ -143,19 +148,24 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
           const displayLabel =
             row.username || row.first_name || row.email || `Пользователь ${userId}`;
 
+          const hasManualCustom = isUserCustomManualAvatar(db, row.user_avatar, row.photo_url);
+          const expandedUserAvatar =
+            expandShortGalleryUrlToFull(db, row.user_avatar) || normalizeProTalkMediaUrl(row.user_avatar);
+          const cleanUserAvatar = hasManualCustom ? expandedUserAvatar : '';
+
           if (!tgNum || tgNum <= 0) {
-            // Email-only account without Telegram ID: normalize shortened avatar if present
-            const currentPhoto = expandShortGalleryUrlToFull(
-              db,
-              String(row.photo_url || row.user_avatar || '')
-            );
-            if (currentPhoto && currentPhoto !== row.photo_url) {
+            const expandedPhoto =
+              expandShortGalleryUrlToFull(db, row.photo_url) || normalizeProTalkMediaUrl(row.photo_url);
+            const cleanPhoto = isDefaultBrandAvatarUrl(expandedPhoto) ? '' : expandedPhoto;
+            if (cleanPhoto !== String(row.photo_url || '') || cleanUserAvatar !== String(row.user_avatar || '')) {
               try {
                 db.run('UPDATE users SET photo_url = ?, user_avatar = ? WHERE id = ?', [
-                  currentPhoto,
-                  currentPhoto,
+                  cleanPhoto,
+                  cleanUserAvatar,
                   userId
                 ]);
+                DB.updateUser(userId, { photoUrl: cleanPhoto, userAvatar: cleanUserAvatar });
+                updateRow('users', userId, { photo_url: cleanPhoto, user_avatar: cleanUserAvatar }).catch(() => null);
               } catch {}
             }
             return {
@@ -194,7 +204,7 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
               }
             }
           } catch {
-            // Network hiccup — preserve existing status if known, otherwise check getChat
+            // Network hiccup — preserve existing status if known
             if (row.status === 'Активный' || row.status === 'Блок') {
               nextStatus = row.status;
             }
@@ -221,26 +231,40 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
             }
           } catch {}
 
-          // 3) Ensure full direct gallery avatar URL (upload missing or expand shortened)
-          let currentPhoto = expandShortGalleryUrlToFull(
-            db,
-            String(row.photo_url || row.user_avatar || '')
-          );
+          // 3) Resolve current photo (scrubbing heartAvatar) and cascade Telegram photo sync
+          const expandedPhoto =
+            expandShortGalleryUrlToFull(db, row.photo_url) || normalizeProTalkMediaUrl(row.photo_url);
+          let currentPhoto = isDefaultBrandAvatarUrl(expandedPhoto) ? '' : expandedPhoto;
           let photoUpdated = false;
 
-          if (syncPhotos && !isFullGalleryDirectUrl(currentPhoto)) {
-            try {
-              const uploadedFull = await ensureUserTelegramAvatarInGallery(
-                tgNum,
-                userId,
-                currentPhoto || undefined,
-                true
-              );
-              if (uploadedFull && isFullGalleryDirectUrl(uploadedFull)) {
-                currentPhoto = uploadedFull;
-                photoUpdated = true;
-              }
-            } catch {}
+          if (syncPhotos && (nextStatus === 'Активный' || (!currentPhoto && parsedUsername))) {
+            if (!hasManualCustom) {
+              try {
+                const uploadedFull = await ensureUserTelegramAvatarInGallery(
+                  tgNum,
+                  userId,
+                  currentPhoto || undefined,
+                  true
+                );
+                if (uploadedFull && isRealNonDefaultGalleryUrl(uploadedFull)) {
+                  photoUpdated = uploadedFull !== currentPhoto;
+                  currentPhoto = uploadedFull;
+                }
+              } catch {}
+            } else if (!isRealNonDefaultGalleryUrl(currentPhoto)) {
+              // Keep manual custom avatar untouched, just ensure photo_url is clean/fresh if missing
+              try {
+                const uploadedFull = await ensureUserTelegramAvatarInGallery(
+                  tgNum,
+                  userId,
+                  undefined,
+                  true
+                );
+                if (uploadedFull && isRealNonDefaultGalleryUrl(uploadedFull)) {
+                  currentPhoto = uploadedFull;
+                }
+              } catch {}
+            }
           }
 
           try {
@@ -251,8 +275,8 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
                    last_name = ?,
                    username = ?,
                    bio = ?,
-                   photo_url = CASE WHEN ? != '' THEN ? ELSE photo_url END,
-                   user_avatar = CASE WHEN ? != '' THEN ? ELSE user_avatar END
+                   photo_url = ?,
+                   user_avatar = ?
                WHERE id = ? OR telegram_id = ?`,
               [
                 nextStatus,
@@ -261,9 +285,7 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
                 parsedUsername,
                 parsedBio,
                 currentPhoto,
-                currentPhoto,
-                currentPhoto,
-                currentPhoto,
+                cleanUserAvatar,
                 userId,
                 tgNum
               ]
@@ -275,9 +297,20 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
               firstName: parsedFirst,
               lastName: parsedLast,
               username: parsedUsername,
-              ...(currentPhoto ? { photoUrl: currentPhoto, userAvatar: currentPhoto } : {})
+              photoUrl: currentPhoto,
+              userAvatar: cleanUserAvatar
             });
           } catch {}
+
+          updateRow('users', userId, {
+            status: nextStatus,
+            first_name: parsedFirst,
+            last_name: parsedLast,
+            username: parsedUsername,
+            bio: parsedBio,
+            photo_url: currentPhoto,
+            user_avatar: cleanUserAvatar
+          }).catch(() => null);
 
           return {
             userId,
@@ -285,8 +318,10 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
             label: parsedUsername || parsedFirst || displayLabel,
             status: nextStatus,
             photoUpdated,
-            note: photoUpdated
-              ? `${nextStatus} • фото загружено в галерею`
+            note: hasManualCustom
+              ? `${nextStatus} • своя аватарка сохранена`
+              : photoUpdated
+              ? `${nextStatus} • фото Telegram обновлено`
               : nextStatus
           };
         })

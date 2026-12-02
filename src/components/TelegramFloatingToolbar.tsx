@@ -21,12 +21,15 @@ import {
   MousePointerClick
 } from 'lucide-react';
 import { ActiveSelectionStyles, getStyleDescription } from './PostTelegramEditor';
+import { getActiveUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 
 export interface TelegramFloatingToolbarProps {
   toolbarRef: React.RefObject<HTMLDivElement>;
   toolbarPos: { top: number; left: number; arrow?: 'top' | 'bottom'; arrowLeft?: number } | null;
   selectedText: string;
   messageFormat: 'rich' | 'markdown_v2' | 'html';
+  isTelegramPremium?: boolean;
+  customEmojiMode?: 'standard_and_custom' | 'custom_only';
   activeStyles: ActiveSelectionStyles;
   onApplyFormat: (formatType: string) => void;
   onOpenLinkModal: () => void;
@@ -37,7 +40,7 @@ export interface TelegramFloatingToolbarProps {
   onOpenCollageModal?: () => void;
   onOpenFormulaModal: () => void;
   onOpenQuoteModal: () => void;
-  onOpenEmojiTimeModal: (tab?: 'emoji' | 'time' | 'latex') => void;
+  onOpenEmojiTimeModal: (tab?: 'emoji' | 'custom_emoji' | 'time' | 'latex') => void;
   onOpenAnchorModal: (tab?: 'create' | 'link' | 'tg_ref' | 'footnote') => void;
   onClose: () => void;
   isFixed?: boolean;
@@ -64,6 +67,8 @@ export const TelegramFloatingToolbar: React.FC<TelegramFloatingToolbarProps> = (
   toolbarPos,
   selectedText,
   messageFormat,
+  isTelegramPremium,
+  customEmojiMode = 'standard_and_custom',
   activeStyles,
   onApplyFormat,
   onOpenLinkModal,
@@ -83,6 +88,7 @@ export const TelegramFloatingToolbar: React.FC<TelegramFloatingToolbarProps> = (
   onCopy
 }) => {
   const isRich = messageFormat === 'rich';
+  const resolvedIsPremium = Boolean(isTelegramPremium ?? getActiveUserTelegramPremium());
   const [activeCategory, setActiveCategory] = useState<ToolbarCategory>('text');
   const [copied, setCopied] = useState<boolean>(false);
 
@@ -860,16 +866,45 @@ export const TelegramFloatingToolbar: React.FC<TelegramFloatingToolbarProps> = (
         {/* CATEGORY: EMOJI & TIME */}
         {activeCategory === 'emoji_time' && (
           <>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => { e.preventDefault(); onOpenEmojiTimeModal('emoji'); }}
-              className="px-3 py-1 bg-white/90 hover:bg-pink-50 rounded-xl text-[14px] font-bold border border-pink-300 text-slate-900 cursor-pointer shadow-2xs transition-all flex items-center space-x-1.5"
-              title="Открыть эмодзи и время"
-            >
-              <Sparkles size={14} className="text-pink-600" />
-              <span>эмодзи</span>
-            </button>
+            {customEmojiMode === 'custom_only' ? (
+              resolvedIsPremium && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => { e.preventDefault(); onOpenEmojiTimeModal('emoji'); }}
+                  className="px-3 py-1 bg-white/90 hover:bg-pink-50 rounded-xl text-[14px] font-bold border border-pink-300 text-slate-900 cursor-pointer shadow-2xs transition-all flex items-center space-x-1.5"
+                  title="Вставить премиум эмодзи Telegram (доступно с Telegram Premium)"
+                >
+                  <Sparkles size={14} className="text-pink-600" />
+                  <span>премиум эмодзи</span>
+                </button>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => { e.preventDefault(); onOpenEmojiTimeModal('emoji'); }}
+                  className="px-3 py-1 bg-white/90 hover:bg-pink-50 rounded-xl text-[14px] font-bold border border-pink-300 text-slate-900 cursor-pointer shadow-2xs transition-all flex items-center space-x-1.5"
+                  title="Открыть набор эмодзи"
+                >
+                  <Sparkles size={14} className="text-pink-600" />
+                  <span>эмодзи</span>
+                </button>
+                {resolvedIsPremium && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => { e.preventDefault(); onOpenEmojiTimeModal('custom_emoji'); }}
+                    className="px-3 py-1 bg-white/90 hover:bg-pink-50 rounded-xl text-[14px] font-bold border border-pink-300 text-slate-900 cursor-pointer shadow-2xs transition-all flex items-center space-x-1.5"
+                    title="Вставить кастомный эмодзи Telegram (доступно с Telegram Premium)"
+                  >
+                    <Sparkles size={14} className="text-pink-600" />
+                    <span>✨ премиум эмодзи</span>
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}

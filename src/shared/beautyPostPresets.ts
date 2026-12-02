@@ -1,11 +1,10 @@
-export interface BeautyLayoutPreset {
-  id: string;
-  format: 'v2' | 'rich';
-  title: string;
-  shortHint: string;
-  rules: string[];
-  fontsUsed: string[];
-}
+import {
+  RICH_LAYOUT_PRESETS_HUMAN,
+  V2_LAYOUT_PRESETS_HUMAN,
+  type HumanBeautyLayoutPreset
+} from './humanPrompts/postAndStructureTemplates';
+
+export type BeautyLayoutPreset = HumanBeautyLayoutPreset;
 
 export interface FontTagReference {
   syntax: string;
@@ -23,136 +22,30 @@ export const HEADING_DECOR_OPTIONS = [
   {
     value: 'pin',
     label: '📌 Навигационный маркер перед темой',
-    hint: 'Подходит для гайдов, памяток, чек-листов и подборок'
+    hint: 'Подходит для личных разборов, памяток и подборок находок'
   },
   {
     value: 'editorial',
-    label: 'Газетная шапка с линией под заголовком',
+    label: 'Журнальная шапка с линией под заголовком',
     hint: 'Выделяет тему поста сверху тонким визуальным разделителем'
   },
   {
     value: 'clean',
     label: 'Чистый жирный заголовок без значков',
-    hint: 'Лаконичная деловая и минималистичная подача темы'
+    hint: 'Лаконичная и естественная подача темы'
   }
 ];
 
-export const V2_LAYOUT_PRESETS: BeautyLayoutPreset[] = [
-  {
-    id: 'magazine_v2',
-    format: 'v2',
-    title: 'Журнальная подача v2',
-    shortHint: 'Жирный заголовок темы <b>, курсивный лид <i>, абзацы по 2–3 строки и цитата',
-    rules: [
-      'Сверху жирный заголовок со сгенерированной темой через <b>...</b> (без решеток #)',
-      'Второй абзац — вовлекающая курсивная подводка через <i>...</i>',
-      'Короткие воздушные абзацы по 2–3 предложения с пустой строкой между ними',
-      'Ключевые мысли в пунктах с жирным началом и финальная мысль в <blockquote>'
-    ],
-    fontsUsed: ['<b>жирный</b>', '<i>курсив</i>', '<blockquote>цитата</blockquote>']
-  },
-  {
-    id: 'expert_cards_v2',
-    format: 'v2',
-    title: 'Экспертный разбор по карточкам v2',
-    shortHint: 'Тезисы с цифрами, моноширинные метрики и четкий практический вывод',
-    rules: [
-      'Точный экспертный заголовок по сгенерированной теме в <b>...</b> (без #)',
-      'Структурные карточки: 1️⃣, 2️⃣, 3️⃣ с жирным названием каждого тезиса <b>...</b>',
-      'Цифры, сервисы, промокоды и формулы выделяются шрифтом <code>...</code>',
-      'В конце — прикладной вывод для быстрого сохранения в избранное'
-    ],
-    fontsUsed: ['<b>жирный</b>', '<code>моноширинный</code>', '<u>подчеркнутый</u>']
-  },
-  {
-    id: 'concise_digest_v2',
-    format: 'v2',
-    title: 'Лаконичный дайджест v2',
-    shortHint: 'Быстрое чтение за 20 секунд: главное сверху, маркированный список, интрига',
-    rules: [
-      'Жирный заголовок <b>...</b> со сгенерированной темой первой строкой без лишней воды',
-      'Сразу 3–5 емких пунктов с буллитами и жирными ключевыми словами',
-      'Секретный инсайт или бонус в конце внутри тега <tg-spoiler>...</tg-spoiler>',
-      'Строго компактный объем до 1 024 символов при наличии фото или альбома'
-    ],
-    fontsUsed: ['<b>жирный</b>', '<i>курсив</i>', '<tg-spoiler>спойлер</tg-spoiler>']
-  },
-  {
-    id: 'story_emotion_v2',
-    format: 'v2',
-    title: 'Живая авторская история v2',
-    shortHint: 'Личный тон, контрастные переходы, прямая речь в цитате и вопрос читателям',
-    rules: [
-      'Интригующий жирный заголовок <b>...</b> по сгенерированной теме в начале поста',
-      'Короткая завязка курсивом <i>...</i> и живой ритм коротких и средних фраз',
-      'Прямая речь или переломный момент вынесены в <blockquote>...</blockquote>',
-      'Открытый вопрос аудитории в финальной строке для роста комментариев'
-    ],
-    fontsUsed: ['<b>жирный</b>', '<i>курсив</i>', '<blockquote>цитата</blockquote>']
-  }
-];
+export const V2_LAYOUT_PRESETS: BeautyLayoutPreset[] = V2_LAYOUT_PRESETS_HUMAN;
 
-export const RICH_LAYOUT_PRESETS: BeautyLayoutPreset[] = [
-  {
-    id: 'editorial_longread',
-    format: 'rich',
-    title: 'Журнальный лонгрид Rich',
-    shortHint: 'Главный заголовок # Тема, главы ##, врезки-цитаты и разделители',
-    rules: [
-      'Первая строка — главный заголовок статьи # со сгенерированной темой',
-      'Курсивный лид-абзац, раскрывающий ценность материала для читателя',
-      'Логические главы с подзаголовками ## и тонкими линиями --- между разделами',
-      'Выделение ключевых идей жирным **...**, врезки > цитата и сильное резюме'
-    ],
-    fontsUsed: ['# Заголовок', '## Глава', '**жирный**', '*курсив*', '> цитата', '---']
-  },
-  {
-    id: 'step_by_step_guide',
-    format: 'rich',
-    title: 'Пошаговый практикум и чек-лист Rich',
-    shortHint: 'Пошаговые этапы, моноширинные команды и интерактивные чекбоксы [x]',
-    rules: [
-      'Главный заголовок # со сгенерированной темой практикума',
-      'Каждый шаг оформлен подзаголовком ## Шаг 1, ## Шаг 2 с примером применения',
-      'Настройки и термины выделены моноширинным шрифтом `...`',
-      'Финальный блок самопроверки в виде интерактивного чек-листа - [x] и - [ ]'
-    ],
-    fontsUsed: ['# Заголовок', '## Шаг', '`моноширинный`', '- [x] чекбокс', '**жирный**']
-  },
-  {
-    id: 'analytical_review',
-    format: 'rich',
-    title: 'Аналитический обзор с таблицей Rich',
-    shortHint: 'Глубокий разбор, сравнительная таблица показателей и блок выводов',
-    rules: [
-      'Аналитический заголовок # по сгенерированной теме исследования',
-      'Разделение на предпосылки, аргументы и практические сценарии через ##',
-      'Наглядная markdown-таблица сравнения параметров и результатов',
-      'Ключевой вывод аналитика в блоке цитаты > в завершении статьи'
-    ],
-    fontsUsed: ['# Заголовок', '## Раздел', '| Таблица |', '`цифры`', '> вывод']
-  },
-  {
-    id: 'visual_story_rich',
-    format: 'rich',
-    title: 'Визуальный репортаж по главам Rich',
-    shortHint: 'Воздушная верстка под иллюстрации, слайдеры и коллажи в каждой главе',
-    rules: [
-      'Образный главный заголовок # со сгенерированной темой истории',
-      'Короткие ритмичные главы ##, удобные для вставки иллюстраций и коллажей',
-      'Контраст жирных смысловых акцентов **...** и мягких курсивных ремарок *...*',
-      'Чистые разделители --- для комфортного чтения с экрана телефона'
-    ],
-    fontsUsed: ['# Заголовок', '## Сцена', '**акцент**', '*ремарка*', '---']
-  }
-];
+export const RICH_LAYOUT_PRESETS: BeautyLayoutPreset[] = RICH_LAYOUT_PRESETS_HUMAN;
 
 export const V2_FONT_GUIDE: FontTagReference[] = [
   { syntax: '<b>Текст</b>', label: 'Полужирный шрифт', sample: 'Главный тезис и заголовок темы', purpose: 'Заголовок и ключевые смыслы (вместо #)' },
-  { syntax: '<i>Текст</i>', label: 'Курсивное начертание', sample: 'Мягкая подводка и авторский тон', purpose: 'Лид-абзац, нюансы и эмоции' },
-  { syntax: '<code>Текст</code>', label: 'Моноширинный шрифт', sample: '920 симв. · +38% охват', purpose: 'Цифры, метрики, команды, коды' },
+  { syntax: '<i>Текст</i>', label: 'Курсивное начертание', sample: 'Мягкая подводка и авторский тон', purpose: 'Лид-абзац, нюансы и живая интонация' },
+  { syntax: '<code>Текст</code>', label: 'Моноширинный шрифт', sample: '920 симв. · +38% охват', purpose: 'Цифры, метрики, команды, названия' },
   { syntax: '<u>Текст</u>', label: 'Подчеркнутый шрифт', sample: 'Важная деталь условия', purpose: 'Точечный фокус внимания' },
-  { syntax: '<blockquote>...</blockquote>', label: 'Блок цитаты Telegram', sample: 'Сильная мысль или инсайт автора', purpose: 'Выделение главной идеи рамкой' },
+  { syntax: '<blockquote>...</blockquote>', label: 'Блок цитаты Telegram', sample: 'Живая мысль или вывод автора', purpose: 'Выделение главной идеи рамкой' },
   { syntax: '<tg-spoiler>...</tg-spoiler>', label: 'Скрытый спойлер', sample: 'Нажмите, чтобы открыть вывод', purpose: 'Интрига и вовлечение читателя' }
 ];
 
@@ -162,17 +55,40 @@ export const RICH_FONT_GUIDE: FontTagReference[] = [
   { syntax: '**Текст** и *текст*', label: 'Жирный и курсив', sample: 'Смысловой акцент и интонация', purpose: 'Ритм чтения внутри абзацев' },
   { syntax: '`метрика`', label: 'Моноширинный акцент', sample: '15 минут · 3 шага', purpose: 'Точные данные и параметры' },
   { syntax: '- [x] Пункт', label: 'Список чекбоксов', sample: 'Готовый шаг проверки', purpose: 'Наглядные чек-листы в Rich' },
-  { syntax: '| Колонка | Значение |', label: 'Таблица показателей', sample: 'Сравнение параметров по строкам', purpose: 'Структурная аналитика в Rich' }
+  { syntax: '| Колонка | Значение |', label: 'Таблица показателей', sample: 'Сравнение подходов по строкам', purpose: 'Структурное сравнение в Rich' }
 ];
+
+export function hasConfiguredV2BeautyStep(config?: Record<string, any> | null): boolean {
+  if (!config || typeof config !== 'object') return false;
+  if (config.v2BeautyEnabled === false) return false;
+  if (config.v2BeautyEnabled === true) return true;
+  const preset = String(config.v2LayoutPreset || '').trim();
+  if (preset && preset !== 'none') return true;
+  const example = String(config.formatExampleV2 || config.formatExample || '').trim();
+  if (example.length > 0) return true;
+  const notes = String(config.customFormatNotes || '').trim();
+  if (notes.length > 0) return true;
+  return false;
+}
 
 export function resolveBeautyLayoutPreset(
   format: 'v2' | 'rich',
   presetId?: string
 ): BeautyLayoutPreset {
   if (format === 'rich') {
-    return RICH_LAYOUT_PRESETS.find((p) => p.id === presetId) || RICH_LAYOUT_PRESETS[0];
+    if (presetId === 'none') return RICH_LAYOUT_PRESETS[0];
+    return (
+      RICH_LAYOUT_PRESETS.find((p) => p.id === presetId) ||
+      RICH_LAYOUT_PRESETS.find((p) => p.id === 'editorial_longread') ||
+      RICH_LAYOUT_PRESETS[1] ||
+      RICH_LAYOUT_PRESETS[0]
+    );
   }
-  return V2_LAYOUT_PRESETS.find((p) => p.id === presetId) || V2_LAYOUT_PRESETS[0];
+  if (!presetId || presetId === 'none') return V2_LAYOUT_PRESETS[0];
+  return (
+    V2_LAYOUT_PRESETS.find((p) => p.id === presetId) ||
+    V2_LAYOUT_PRESETS[0]
+  );
 }
 
 export interface BeautyPostLivePreviewData {
@@ -195,7 +111,7 @@ export function buildBeautyPostLivePreview(
   sampleTopic: string,
   styleTitle: string
 ): BeautyPostLivePreviewData {
-  const cleanTopic = (sampleTopic || 'Как нейросети экономят 5 часов в неделю на контенте').trim();
+  const cleanTopic = (sampleTopic || 'Как я перестал тратить по 5 часов в неделю на пустые черновики').trim();
   const template = String(config?.topicHeadingTemplate || '{{topic}}').trim() || '{{topic}}';
   const filledTopic = template
     .replace(/\{\{\s*topic\s*\}\}/gi, cleanTopic)
@@ -208,12 +124,12 @@ export function buildBeautyPostLivePreview(
   const showEditorialRule = includeHeading && decor === 'editorial';
 
   if (format === 'v2') {
-    const presetId = String(config?.v2LayoutPreset || 'magazine_v2');
-    const preset = V2_LAYOUT_PRESETS.find((p) => p.id === presetId) || V2_LAYOUT_PRESETS[0];
+    const presetId = String(config?.v2LayoutPreset || 'none');
+    const preset = resolveBeautyLayoutPreset('v2', presetId);
     const useItalic = config?.v2UseItalicLead !== false;
     const useCode = config?.v2UseMonospace !== false;
     const useQuote = config?.v2UseBlockquote !== false;
-    const useSpoiler = Boolean(config?.v2UseSpoiler || presetId === 'concise_digest_v2');
+    const useSpoiler = Boolean(config?.v2UseSpoiler || presetId === 'concise_digest_v2' || presetId === 'fact_shock_v2');
     const useEmoji = config?.v2UseEmojiBullets !== false;
 
     const rawLines: string[] = [];
@@ -222,21 +138,21 @@ export function buildBeautyPostLivePreview(
       if (showEditorialRule) rawLines.push('⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯');
     }
     if (useItalic) {
-      rawLines.push(`<i>Короткий разбор в стиле «${styleTitle}»: только проверенные шаги без воды.</i>`);
+      rawLines.push(`<i>Личный разбор в подаче «${styleTitle}» — делюсь тем, что реально сработало у меня.</i>`);
     }
     rawLines.push(
-      `${useEmoji ? '🔹 ' : '• '}<b>Четкая система:</b> планирование рубрик заранее экономит ${
+      `${useEmoji ? '🔹 ' : '• '}<b>Что я поменял первым:</b> перестал писать с пустого экрана и сохранил себе ${
         useCode ? '<code>3.5 часа</code>' : '3.5 часа'
-      } каждую неделю.`
+      } на неделе.`
     );
     rawLines.push(
-      `${useEmoji ? '🔹 ' : '• '}<b>Единый голос канала:</b> читатели сразу узнают вашу подачу с первых строк.`
+      `${useEmoji ? '🔹 ' : '• '}<b>Живой голос вместо шаблонов:</b> когда рассказываешь о реальном опыте, люди отвечают сразу.`
     );
     if (useQuote) {
-      rawLines.push('<blockquote>Сильное оформление удерживает внимание до последней строчки поста.</blockquote>');
+      rawLines.push('<blockquote>Самый сильный пост — тот, который звучит как искренний разговор со знакомым.</blockquote>');
     }
     if (useSpoiler) {
-      rawLines.push('Секретный прием: <tg-spoiler>объединяйте генерацию темы и верстку в одну цепочку</tg-spoiler>');
+      rawLines.push('Мой личный приём: <tg-spoiler>начинай с одной конкретной сцены из сегодняшнего дня</tg-spoiler>');
     }
 
     return {
@@ -245,51 +161,51 @@ export function buildBeautyPostLivePreview(
       headingLine,
       showEditorialRule,
       leadLine: useItalic
-        ? `Короткий разбор в стиле «${styleTitle}»: только проверенные шаги без воды.`
+        ? `Личный разбор в подаче «${styleTitle}» — делюсь тем, что реально сработало у меня.`
         : '',
       bodyBullets: [
         {
           prefix: useEmoji ? '🔹' : '•',
-          boldPart: 'Четкая система:',
-          restPart: 'планирование рубрик заранее экономит',
+          boldPart: 'Что я поменял первым:',
+          restPart: 'перестал писать с пустого экрана и сохранил себе',
           codeChip: useCode ? '3.5 часа' : undefined
         },
         {
           prefix: useEmoji ? '🔹' : '•',
-          boldPart: 'Единый голос канала:',
-          restPart: 'читатели узнают вашу подачу с первых строк.'
+          boldPart: 'Живой голос вместо шаблонов:',
+          restPart: 'когда рассказываешь о реальном опыте, люди отвечают сразу.'
         }
       ],
       quoteText: useQuote
-        ? 'Сильное оформление удерживает внимание до последней строчки поста.'
+        ? 'Самый сильный пост — тот, который звучит как искренний разговор со знакомым.'
         : undefined,
       spoilerText: useSpoiler
-        ? 'объединяйте генерацию темы и верстку в одну цепочку'
+        ? 'начинай с одной конкретной сцены из сегодняшнего дня'
         : undefined,
-      rawSample: rawLines.join('\n\n')
+      rawSample: rawLines.join('\n')
     };
   }
 
   const presetId = String(config?.richLayoutPreset || 'editorial_longread');
-  const preset = RICH_LAYOUT_PRESETS.find((p) => p.id === presetId) || RICH_LAYOUT_PRESETS[0];
+  const preset = resolveBeautyLayoutPreset('rich', presetId);
   const useQuote = config?.richUseBlockquote !== false;
   const useChecklist = config?.richUseChecklist !== false;
-  const useTable = Boolean(config?.richUseTable || presetId === 'analytical_review');
+  const useTable = Boolean(config?.richUseTable || presetId === 'analytical_review' || presetId === 'forecast_essay_rich');
   const useDividers = config?.richUseDividers !== false;
 
   const rawRich: string[] = [];
   if (includeHeading) {
     rawRich.push(`# ${prefix}${filledTopic}`);
   }
-  rawRich.push(`*Материал оформлен в стиле «${styleTitle}» с разбивкой по главам Rich.*`);
+  rawRich.push(`*Живой рассказ от первого лица в стиле «${styleTitle}» с разбивкой по главам Rich.*`);
   if (useDividers) rawRich.push('---');
-  rawRich.push('## Ключевые ориентиры внедрения');
-  rawRich.push('Переход на системную верстку повышает дочитываемость длинных публикаций на `42%`.');
+  rawRich.push('## Как я проверял это на практике');
+  rawRich.push('После трёх недель тестов дочитывания длинных историй у меня выросли на `42%`.');
   if (useChecklist) {
-    rawRich.push('- [x] Сгенерировать свежую тему выпуска\n- [x] Оформить заголовок и акценты\n- [ ] Проверить отложенное время выхода');
+    rawRich.push('- [x] Выбрал живую историю из практики\n- [x] Убрал сухие канцеляризмы\n- [ ] Запланировал выпуск на утро');
   }
   if (useQuote) {
-    rawRich.push('> Читабельная структура превращает сложный материал в понятный маршрут.');
+    rawRich.push('> Читабельная история и честный опыт всегда сильнее любого пересказа учебника.');
   }
 
   return {
@@ -297,31 +213,31 @@ export function buildBeautyPostLivePreview(
     presetTitle: preset.title,
     headingLine,
     showEditorialRule,
-    leadLine: `Материал оформлен в стиле «${styleTitle}» с наглядной структурой разделов.`,
+    leadLine: `Живой рассказ от первого лица в стиле «${styleTitle}» с наглядной структурой разделов.`,
     bodyBullets: [
       {
         prefix: '##',
-        boldPart: 'Ключевые ориентиры внедрения',
-        restPart: 'Переход на системную верстку повышает дочитываемость на',
+        boldPart: 'Как я проверял это на практике',
+        restPart: 'После трёх недель тестов дочитывания длинных историй выросли на',
         codeChip: '42%'
       }
     ],
     checklistItems: useChecklist
       ? [
-          { checked: true, text: 'Сгенерировать свежую тему выпуска' },
-          { checked: true, text: 'Вынести тему в главный заголовок статьи' },
-          { checked: false, text: 'Запланировать выход в целевой канал' }
+          { checked: true, text: 'Выбрал живую историю из практики' },
+          { checked: true, text: 'Убрал сухие канцеляризмы и штампы' },
+          { checked: false, text: 'Запланировал выпуск на утро' }
         ]
       : undefined,
     tableRows: useTable
       ? [
-          ['Параметр', 'Эффект в канале'],
-          ['Заголовок с темой', 'Быстрый захват внимания'],
-          ['Разбивка по главам', 'Глубокое дочитывание']
+          ['Подход', 'Реакция читателей'],
+          ['Живой личный рассказ', 'Комментарии и пересылки'],
+          ['Сухой пересказ фактов', 'Пролистывание в ленте']
         ]
       : undefined,
     quoteText: useQuote
-      ? 'Читабельная структура превращает сложный материал в понятный маршрут.'
+      ? 'Читабельная история и честный опыт всегда сильнее любого пересказа учебника.'
       : undefined,
     rawSample: rawRich.join('\n\n')
   };

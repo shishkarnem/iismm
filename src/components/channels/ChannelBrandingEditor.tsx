@@ -5,6 +5,8 @@ import { ChannelAvatarUploader } from '../selections/ChannelAvatarUploader';
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { usePricingConfig } from '../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../shared/pricingConfig';
+import { TemplateTilePicker } from '../templates/TemplateTilePicker';
+import type { GenerationTemplateItem } from '../templates/useTemplatesCatalog';
 
 export interface ChannelBrandingEditorProps {
   channel: Channel;
@@ -34,6 +36,7 @@ export const ChannelBrandingEditor: React.FC<ChannelBrandingEditorProps> = ({
   const [subscribersCount, setSubscribersCount] = useState<number>(channel.subscribersCount || 0);
   const [isActive, setIsActive] = useState<boolean>(channel.isActive !== false);
   const [topicHint, setTopicHint] = useState('');
+  const [selectedToneStyle, setSelectedToneStyle] = useState<GenerationTemplateItem | null>(null);
   const [syncToTelegram, setSyncToTelegram] = useState(true);
 
   const [isGeneratingDesc, setIsGeneratingDesc] = useState(false);
@@ -66,7 +69,12 @@ export const ChannelBrandingEditor: React.FC<ChannelBrandingEditorProps> = ({
           userId,
           channelName: name || channel.name,
           channelUsername: username || channel.username,
-          topicHint,
+          topicHint: [
+            topicHint.trim(),
+            selectedToneStyle ? `Тон канала: ${selectedToneStyle.title} (${selectedToneStyle.prompt})` : ''
+          ]
+            .filter(Boolean)
+            .join('\n'),
           currentDescription: description
         })
       });
@@ -233,6 +241,18 @@ export const ChannelBrandingEditor: React.FC<ChannelBrandingEditorProps> = ({
 
         {/* Channel Description + 1 Iirka AI Generator */}
         <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-50/80 via-pink-50/80 via-orange-50/80 via-pink-50/80 to-sky-50/80 border border-pink-300 space-y-3 min-w-0">
+          <TemplateTilePicker
+            category="post_style"
+            userId={userId}
+            selectedId={selectedToneStyle?.id || 'none'}
+            columns={2}
+            collapsible={true}
+            defaultExpanded={false}
+            noneOptionLabel="Стандартный живой тон автора"
+            title="Голос и стиль канала (опционально для описания)"
+            subtitle="Выберите характер канала, чтобы описание звучало как живой авторский дневник, а не сухая визитка."
+            onSelect={setSelectedToneStyle}
+          />
           <div className="flex flex-col sm:flex-row sm:items-end gap-2.5 min-w-0">
             <div className="flex-1 min-w-0">
               <label className="block text-[14px] font-extrabold text-slate-800 mb-1">

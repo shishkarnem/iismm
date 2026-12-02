@@ -27,8 +27,14 @@ export function MarkdownRenderer({
     );
   }
 
-  const hasRichFeatures = /(?:^|\n)\s*#{1,6}\s+|<details|<tg-collage|<tg-slideshow|<tg-button|<tg-document|<video|<audio|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|\|:?---|-(?:\s*\[[ xX]\])|<table\b|<blockquote>|<spoiler>|<\/tg-/i.test(content || '');
-  const resolvedFormat: 'v2' | 'rich' = (format === 'rich' || hasRichFeatures) ? 'rich' : 'v2';
+  const hasStrictRichFeatures = /<details|<tg-collage|<tg-slideshow|<tg-button|<tg-document|<video|<audio|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|<table\b|<\/tg-(?:collage|slideshow|button|document)/i.test(content || '');
+  const hasAutoRichFeatures = hasStrictRichFeatures || /(?:^|\n)\s*#{1,6}\s+[^\s#]|\|:?---|(?:^|\n)\s*[-*]\s*\[[ xX]\]/i.test(content || '');
+  const resolvedFormat: 'v2' | 'rich' =
+    format === 'rich'
+      ? 'rich'
+      : format === 'v2' || format === 'html' || format === 'markdown'
+      ? (hasStrictRichFeatures ? 'rich' : 'v2')
+      : (hasAutoRichFeatures ? 'rich' : 'v2');
 
   let rawText = content || '';
 
@@ -43,11 +49,11 @@ export function MarkdownRenderer({
       {renderMediaAttachment(attachmentType, mediaList, isCompact)}
 
       {rawCleanText && (
-        <div className={`${isCompact && maxLines && !hasImageOrMedia ? `line-clamp-${maxLines}` : ''} space-y-2`}>
+        <div className={`${resolvedFormat === 'rich' && isCompact && maxLines && !hasImageOrMedia ? `line-clamp-${maxLines}` : ''} space-y-2`}>
           {resolvedFormat === 'rich' ? (
             renderRichMode(rawText, slideshowIdxs, (bIdx, nIdx) => setSlideshowIdxs(prev => ({ ...prev, [bIdx]: nIdx })), isCompact)
           ) : (
-            renderV2Mode(rawText, isCompact)
+            renderV2Mode(rawText, isCompact, maxLines)
           )}
         </div>
       )}

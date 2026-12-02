@@ -14,6 +14,8 @@ export interface AvailableChannelOption {
 export interface EditorBasicParamsSectionProps {
   title: string;
   onChangeTitle: (val: string) => void;
+  includeTitleInPost: boolean;
+  onChangeIncludeTitleInPost: (val: boolean) => void;
   topic: string;
   onChangeTopic: (val: string) => void;
   existingTopics: string[];
@@ -28,6 +30,8 @@ export interface EditorBasicParamsSectionProps {
 export const EditorBasicParamsSection: React.FC<EditorBasicParamsSectionProps> = ({
   title,
   onChangeTitle,
+  includeTitleInPost,
+  onChangeIncludeTitleInPost,
   topic,
   onChangeTopic,
   existingTopics,
@@ -94,7 +98,7 @@ export const EditorBasicParamsSection: React.FC<EditorBasicParamsSectionProps> =
 
           <div className="space-y-1.5 min-w-0">
             <label className="block text-[14px] font-bold text-slate-800 px-0.5">
-              Тема или рубрика (до 15 симв.)
+              Тема или рубрика поста
             </label>
             <div className="relative">
               <Hash
@@ -103,11 +107,11 @@ export const EditorBasicParamsSection: React.FC<EditorBasicParamsSectionProps> =
               />
               <input
                 type="text"
-                maxLength={15}
+                maxLength={80}
                 list="editor-topics-datalist"
                 value={topic}
-                onChange={(e) => onChangeTopic(e.target.value.slice(0, 15))}
-                placeholder="Например: новости"
+                onChange={(e) => onChangeTopic(e.target.value)}
+                placeholder="Например: Промпты или Нейросети"
                 className="w-full pl-9 pr-3.5 py-2.5 rounded-2xl text-[14px] font-medium text-slate-900 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300/80 focus:outline-none focus:ring-2 focus:ring-pink-400"
               />
               <datalist id="editor-topics-datalist">
@@ -136,6 +140,29 @@ export const EditorBasicParamsSection: React.FC<EditorBasicParamsSectionProps> =
             placeholder="Введите заголовок публикации..."
             className="w-full px-3.5 py-2.5 rounded-2xl text-[14px] font-semibold text-slate-900 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300/80 focus:outline-none focus:ring-2 focus:ring-pink-400"
           />
+          <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/80 cursor-pointer select-none min-w-0">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="text-[14px] font-bold text-slate-900 break-words">
+                Вставлять заголовок в текст поста
+              </div>
+              <div className="text-[14px] text-slate-700 leading-snug break-words">
+                {includeTitleInPost
+                  ? 'Заголовок показывается в предпросмотре и отправляется в Telegram'
+                  : 'Заголовок скрыт в предпросмотре и не отправляется в Telegram (только название в списке)'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[14px] font-bold text-slate-800">
+                {includeTitleInPost ? 'Включен' : 'Выключен'}
+              </span>
+              <input
+                type="checkbox"
+                checked={includeTitleInPost}
+                onChange={(e) => onChangeIncludeTitleInPost(e.target.checked)}
+                className="w-5 h-5 accent-pink-600 rounded cursor-pointer shrink-0"
+              />
+            </div>
+          </label>
         </div>
 
         <div className="space-y-2.5 min-w-0">

@@ -6,6 +6,7 @@ import {
   upsertUserPostStyleInDb,
   deleteUserPostStyleFromDb
 } from '../styling/postStylesDb';
+import { abortScenarioRuns } from './runCancellationRegistry';
 
 export interface LiveScenarioStepStatus {
   nodeId: string;
@@ -116,12 +117,38 @@ export function applyEventToLiveScenarioRun(scenarioId: string, evt: Record<stri
       prev.stepRecords = { ...prev.stepRecords, ...evt.result.testResults };
     }
     prev.updatedAt = nowIso;
+  } else if (evt.type === 'stopped') {
+    prev.isRunning = false;
+    prev.statusText = evt.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.';
+    prev.steps = prev.steps.map((s) =>
+      s.status === 'running' ? { ...s, status: 'skipped', message: 'Остановлено пользователем' } : s
+    );
+    prev.updatedAt = nowIso;
   } else if (evt.type === 'error') {
     prev.isRunning = false;
     prev.error = evt.error || 'Ошибка выполнения';
     prev.statusText = prev.error;
+    prev.steps = prev.steps.map((s) =>
+      s.status === 'running' ? { ...s, status: 'error', message: prev.error } : s
+    );
     prev.updatedAt = nowIso;
   }
+}
+
+export function markLiveScenarioStopped(
+  scenarioId: string,
+  reason = 'Запуск сценария остановлен пользователем. Иирки не списаны.'
+) {
+  const cleanId = String(scenarioId || '').trim();
+  if (!cleanId) return;
+  const prev = liveRunsMap.get(cleanId);
+  if (!prev) return;
+  prev.isRunning = false;
+  prev.statusText = reason;
+  prev.steps = prev.steps.map((s) =>
+    s.status === 'running' ? { ...s, status: 'skipped', message: 'Остановлено пользователем' } : s
+  );
+  prev.updatedAt = new Date().toISOString();
 }
 
 /**
@@ -211,6 +238,27 @@ export function registerScenarioLiveAndStylesRoutes(app: Express) {
     }
   });
 
+  app.post('/api/scenarios/:id/stop', (req: Request, res: Response) => {
+    try {
+      const scenarioId = String(req.params.id || '').trim();
+      const reason =
+        typeof req.body?.reason === 'string' && req.body.reason.trim()
+          ? req.body.reason.trim()
+          : 'Запуск сценария остановлен пользователем. Иирки не списаны.';
+      const stoppedCount = abortScenarioRuns(scenarioId, reason);
+      markLiveScenarioStopped(scenarioId, reason);
+      res.json({
+        success: true,
+        scenarioId,
+        stoppedCount,
+        noCharge: true,
+        message: reason
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Ошибка остановки сценария' });
+    }
+  });
+
   // PostgreSQL-backed Custom Post & Channel Styles API (shared between Post Constructor and Scenarios)
   app.get('/api/post-styles', async (req: Request, res: Response) => {
     try {
@@ -224,7 +272,7 @@ export function registerScenarioLiveAndStylesRoutes(app: Express) {
 
   app.post('/api/post-styles', async (req: Request, res: Response) => {
     try {
-      const { id, userId, title, desc, prompt } = req.body || {};
+      const { id, userId, title, desc, prompt, isPublic, exampleText, exampleMediaUrls, channelId } = req.body || {};
       if (!prompt || !String(prompt).trim()) {
         res.status(400).json({ error: 'Текст правил стиля не может быть пустым' });
         return;
@@ -234,7 +282,11 @@ export function registerScenarioLiveAndStylesRoutes(app: Express) {
         userId: String(userId || req.headers['x-user-id'] || 'global'),
         title: String(title || 'Фирменный стиль'),
         desc: String(desc || 'Авторский стиль оформления постов'),
-        prompt: String(prompt)
+        prompt: String(prompt),
+        isPublic: isPublic !== false,
+        exampleText: typeof exampleText === 'string' ? exampleText : undefined,
+        exampleMediaUrls: Array.isArray(exampleMediaUrls) ? exampleMediaUrls : undefined,
+        channelId: channelId ? String(channelId) : undefined
       });
       res.json({ success: true, style: saved });
     } catch (err: any) {
