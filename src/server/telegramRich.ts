@@ -56,6 +56,39 @@ function normalizeProTalkRichMediaUrl(rawUrl: string): string {
   return toCanonicalRichMediaUrl(rawUrl);
 }
 
+async function postRichMessageWithRateLimit(
+  url: string,
+  channelKey: string,
+  buildInit: () => RequestInit,
+  timeoutMs: number
+): Promise<any> {
+  const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
+    './scheduler/concurrencyPools'
+  );
+  return telegramSendSemaphore.run(async () => {
+    await telegramRateGuard.waitTurn(channelKey);
+    const res = await fetch(url, {
+      ...buildInit(),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let data = await res.json().catch(() => null as any);
+    const retrySec =
+      res.status === 429 || data?.error_code === 429 ? extractTelegramRetryAfterSec(data) : null;
+    if (retrySec) {
+      telegramRateGuard.recordRetryAfter(channelKey, retrySec);
+      if (retrySec <= 15) {
+        await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
+        const retryRes = await fetch(url, {
+          ...buildInit(),
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        data = await retryRes.json().catch(() => null as any);
+      }
+    }
+    return data;
+  });
+}
+
 export function prepareRichMarkdownWithMedia(
   value: string,
   options?: {
@@ -511,13 +544,16 @@ export async function sendRichTelegramMessage(
             const epBase = endpointsToTry[epIdx];
             const attemptTimeout = epIdx < endpointsToTry.length - 1 ? 15000 : 28000;
             try {
-              const richRes = await fetch(`${epBase}/bot${token}/sendRichMessage`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(textPayload),
-                signal: AbortSignal.timeout(attemptTimeout)
-              });
-              resultData = await richRes.json();
+              resultData = await postRichMessageWithRateLimit(
+                `${epBase}/bot${token}/sendRichMessage`,
+                String(channel),
+                () => ({
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(textPayload)
+                }),
+                attemptTimeout
+              );
               if (resultData?.ok) break;
             } catch {}
           }
@@ -596,13 +632,16 @@ export async function sendRichTelegramMessage(
         const epBase = endpointsToTry[epIdx];
         const attemptTimeout = endpointsToTry.length === 1 ? 45000 : (epIdx < endpointsToTry.length - 1 ? 30000 : 45000);
         try {
-          const richRes = await fetch(`${epBase}/bot${token}/sendRichMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(attemptTimeout)
-          });
-          resultData = await richRes.json();
+          resultData = await postRichMessageWithRateLimit(
+            `${epBase}/bot${token}/sendRichMessage`,
+            String(channel),
+            () => ({
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            }),
+            attemptTimeout
+          );
           if (resultData?.ok) break;
         } catch (err: any) {
           const msg = String(err?.message || err || '');
@@ -643,12 +682,15 @@ export async function sendRichTelegramMessage(
               const epBase = endpointsToTry[epIdx];
               const attemptTimeout = endpointsToTry.length === 1 ? 45000 : (epIdx < endpointsToTry.length - 1 ? 30000 : 45000);
               try {
-                const mpRes = await fetch(`${epBase}/bot${token}/sendRichMessage`, {
-                  method: 'POST',
-                  body: mp.formData,
-                  signal: AbortSignal.timeout(attemptTimeout)
-                });
-                const mpJson = await mpRes.json();
+                const mpJson = await postRichMessageWithRateLimit(
+                  `${epBase}/bot${token}/sendRichMessage`,
+                  String(channel),
+                  () => ({
+                    method: 'POST',
+                    body: mp.formData
+                  }),
+                  attemptTimeout
+                );
                 if (mpJson?.ok) {
                   resultData = mpJson;
                   break;
@@ -679,13 +721,16 @@ export async function sendRichTelegramMessage(
           const epBase = endpointsToTry[epIdx];
           const attemptTimeout = 30000;
           try {
-            const retryRes = await fetch(`${epBase}/bot${token}/sendRichMessage`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-              signal: AbortSignal.timeout(attemptTimeout)
-            });
-            resultData = await retryRes.json();
+            resultData = await postRichMessageWithRateLimit(
+              `${epBase}/bot${token}/sendRichMessage`,
+              String(channel),
+              () => ({
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              }),
+              attemptTimeout
+            );
             if (resultData?.ok) break;
           } catch (btnErr: any) {
             if (btnErr?.name === 'TimeoutError' || btnErr?.name === 'AbortError') {

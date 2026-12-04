@@ -757,7 +757,7 @@ export interface Scenario {
   lastRunSlot?: string;
   isSent?: boolean;
   runsCount?: number;
-  lastStatus?: 'success' | 'failed' | 'running' | 'completed';
+  lastStatus?: 'success' | 'failed' | 'running' | 'completed' | 'queued';
   lastError?: string;
   createdAt: string;
   generatedTopic?: string;

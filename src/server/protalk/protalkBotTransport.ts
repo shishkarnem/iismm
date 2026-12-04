@@ -477,14 +477,20 @@ export async function executeProTalkBotCall(params: {
   const numericBotId = isNaN(Number(botId)) ? botId : Number(botId);
   const chatId = resolveProTalkChatId(userChatId, !preserveChatSession);
 
+  const { llmTextSemaphore } = await import('../scheduler/concurrencyPools');
+
   try {
-    return await runSingleProTalkAttempt({
-      promptText,
-      numericBotId,
-      token: botToken,
-      chatId,
+    return await llmTextSemaphore.run(
+      () =>
+        runSingleProTalkAttempt({
+          promptText,
+          numericBotId,
+          token: botToken,
+          chatId,
+          signal
+        }),
       signal
-    });
+    );
   } catch (firstErr: any) {
     if (isScenarioAbortedError(firstErr) || signal?.aborted) {
       throwIfAborted(signal);
@@ -514,14 +520,18 @@ export async function executeProTalkBotCall(params: {
     const staleBaseline = postRestartBaseline || (typeof firstErr?.rawError === 'string' ? firstErr.rawError : '');
 
     try {
-      return await runSingleProTalkAttempt({
-        promptText,
-        numericBotId,
-        token: botToken,
-        chatId,
-        signal,
-        staleBaselineReply: staleBaseline
-      });
+      return await llmTextSemaphore.run(
+        () =>
+          runSingleProTalkAttempt({
+            promptText,
+            numericBotId,
+            token: botToken,
+            chatId,
+            signal,
+            staleBaselineReply: staleBaseline
+          }),
+        signal
+      );
     } catch (retryErr: any) {
       if (isScenarioAbortedError(retryErr) || signal?.aborted) {
         throwIfAborted(signal);

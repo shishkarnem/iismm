@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { DB } from '../../db';
 import { getPgDB, savePgDB } from '../../db/postgres';
 import { addTransactionWithBalanceUpdate } from '../../db/transactionsTable';
@@ -8,6 +9,12 @@ import {
   saveScenarioTestResultsInDb,
   ScenarioNodeTestRecord
 } from '../../db/sceneriesTable';
+import {
+  reserveIirkyHold,
+  settleIirkyHold,
+  releaseIirkyHold,
+  ReserveHoldResult
+} from '../../billing/atomicIirkyLedger';
 import { sendPrivateTelegramNotification } from '../../telegram';
 import { computeSingleNodeExecutionCost } from '../scenarioGraphHelpers';
 import { executeSingleScenarioNode } from '../scenarioGraphRunner';
@@ -27,7 +34,7 @@ export async function runFullScenarioGraphExecution(
   userId?: string,
   telegramId?: number,
   onEvent?: (evt: Record<string, any>) => void,
-  cronMeta?: { scheduledSlotKey?: string; nextRunIsoAfter?: string | null },
+  cronMeta?: { scheduledSlotKey?: string; nextRunIsoAfter?: string | null; runId?: string; jobId?: string },
   signal?: AbortSignal
 ) {
   throwIfAborted(signal);
@@ -41,6 +48,9 @@ export async function runFullScenarioGraphExecution(
 
   const runStartedAt = new Date();
   const cleanUserId = String(userId || scenario.userId || '16926299042');
+  const effectiveRunId =
+    String(cronMeta?.runId || '').trim() ||
+    `manual_${scenarioId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const settings = DB.getSettings();
   const nodes: any[] = Array.isArray(scenario.nodes) ? scenario.nodes : [];
   const edges: any[] = Array.isArray(scenario.edges) ? scenario.edges : [];
@@ -49,7 +59,8 @@ export async function runFullScenarioGraphExecution(
     DB.getUsers().find((u) => u.id === cleanUserId) ||
     DB.getUsers().find((u) => u.role === 'admin');
   const dbUser = getUserByIdFromDb(sqlDb, String(user?.id || cleanUserId));
-  const liveUserBalance = dbUser
+  const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+  const localFallbackBalance = dbUser
     ? Math.max(
         0,
         Number(dbUser.balance_pay || 0) +
@@ -72,8 +83,31 @@ export async function runFullScenarioGraphExecution(
       0
     );
 
-  if ((dbUser || user) && estimatedMaxCost > 0 && liveUserBalance < estimatedMaxCost) {
-    const errorMsg = `Недостаточно Иирок для запуска сценария «${scenario.name}». Требуется до ${estimatedMaxCost} Иирок, ваш баланс: ${liveUserBalance} Иирок.`;
+  // Atomic balance check & hold reservation in Cloud PostgreSQL (serializes concurrent runs for same user)
+  let holdRes: ReserveHoldResult | null = null;
+  if (dbUser || user || targetUid) {
+    holdRes = await reserveIirkyHold({
+      idempotencyKey: effectiveRunId,
+      userId: targetUid,
+      entityType: 'scenario',
+      entityId: scenario.id,
+      amount: estimatedMaxCost,
+      description: `Резерв ИИрок для сценария «${scenario.name}»`
+    });
+  }
+
+  const liveUserBalance =
+    holdRes && !holdRes.userNotFound && holdRes.availableBalance !== undefined
+      ? holdRes.availableBalance
+      : localFallbackBalance;
+
+  const isInsufficientFunds =
+    (holdRes?.insufficientBalance === true) ||
+    (holdRes?.userNotFound && (dbUser || user) && estimatedMaxCost > 0 && localFallbackBalance < estimatedMaxCost);
+
+  if (isInsufficientFunds) {
+    const shownBalance = holdRes?.insufficientBalance ? (holdRes.availableBalance ?? 0) : localFallbackBalance;
+    const errorMsg = `Недостаточно Иирок для запуска сценария «${scenario.name}». Требуется до ${estimatedMaxCost} Иирок, ваш баланс: ${shownBalance} Иирок.`;
     DB.addScenarioLog({
       scenarioId: scenario.id,
       scenarioName: scenario.name,
@@ -95,7 +129,7 @@ export async function runFullScenarioGraphExecution(
         lastRunAt: runStartedAt.toISOString()
       });
     } catch {}
-    const notifyTgId = telegramId || user.telegramId;
+    const notifyTgId = telegramId || user?.telegramId;
     if (notifyTgId) {
       await sendPrivateTelegramNotification(
         notifyTgId,
@@ -106,6 +140,22 @@ export async function runFullScenarioGraphExecution(
     err.statusCode = 402;
     throw err;
   }
+
+  // Mark scenario as running right after atomic hold succeeds
+  try {
+    upsertScenarioInDb(sqlDb, {
+      ...scenario,
+      lastStatus: 'running',
+      lastError: null,
+      lastRunAt: runStartedAt.toISOString()
+    });
+    DB.updateScenario(scenario.id, {
+      lastStatus: 'running',
+      lastError: undefined,
+      lastRunAt: runStartedAt.toISOString()
+    });
+    savePgDB();
+  } catch {}
 
   const activeNodes = [...nodes]
     .filter((n) => n.enabled !== false)
@@ -382,6 +432,13 @@ export async function runFullScenarioGraphExecution(
       }
     }
   } catch (chainErr: any) {
+    // Release any pre-reserved Iirky hold so failed or aborted runs never lose funds
+    if (holdRes?.holdId && !String(holdRes.holdId).startsWith('hold_zero_')) {
+      await releaseIirkyHold(holdRes.holdId, targetUid).catch((relErr) => {
+        console.warn(`[ScenarioRunner] Failed releasing hold ${holdRes?.holdId}:`, relErr);
+      });
+    }
+
     const aborted = isScenarioAbortedError(chainErr) || Boolean(signal?.aborted);
     const reasonMsg = aborted
       ? chainErr?.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
@@ -426,8 +483,22 @@ export async function runFullScenarioGraphExecution(
   }
 
   let newBalance = liveUserBalance;
-  if ((dbUser || user) && totalChargedCost > 0) {
-    const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+  if (holdRes && !holdRes.userNotFound) {
+    if (totalChargedCost > 0 || (holdRes.heldAmount || 0) > 0) {
+      const settleRes = await settleIirkyHold({
+        holdId: holdRes.holdId,
+        idempotencyKey: effectiveRunId,
+        userId: targetUid,
+        actualCost: totalChargedCost,
+        description: `Запуск сценария «${scenario.name}»`,
+        comment: `Выполнено шагов: ${completedOrSkippedCount}`,
+        notify: true
+      });
+      if (settleRes.balances) {
+        newBalance = settleRes.balances.balance;
+      }
+    }
+  } else if ((dbUser || user) && totalChargedCost > 0) {
     const txRes = addTransactionWithBalanceUpdate(sqlDb, {
       userId: targetUid,
       type: 'cost',
@@ -435,8 +506,8 @@ export async function runFullScenarioGraphExecution(
       amount: totalChargedCost,
       description: `Запуск сценария «${scenario.name}»`,
       status: 'completed',
-      createdAt: runStartedAt.toISOString(),
-      txId: `tx_scen_${Date.now()}`
+      createdAt: new Date().toISOString(),
+      txId: `tx_scen_${effectiveRunId}`
     });
     newBalance = txRes.newBalances.balance;
     savePgDB();

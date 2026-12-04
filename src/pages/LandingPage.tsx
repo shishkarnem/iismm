@@ -600,7 +600,7 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
   const [customUsername, setCustomUsername] = useState('@IIrkiBot');
 
   // E-mail Auth & SMTP Password Reset states
-  const [authTab, setAuthTab] = useState<'email_register' | 'email_login' | 'telegram' | 'forgot_password'>('email_register');
+  const [authTab, setAuthTab] = useState<'email_login' | 'email_register' | 'telegram' | 'forgot_password'>('email_login');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');

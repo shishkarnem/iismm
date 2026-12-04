@@ -766,58 +766,62 @@ export async function handleUnifiedImageGeneration(
       : 787;
 
   try {
-    if (normalizedMode === 'func_791') {
-      const merged791Refs = Array.from(
-        new Set(
-          [images_urls, images, images_url, referenceUrl]
-            .flatMap((v) => String(v || '').split(','))
-            .map((s) => s.trim())
-            .filter(Boolean)
+    const { imageGenSemaphore } = await import('./scheduler/concurrencyPools');
+    genResult = await imageGenSemaphore.run(async () => {
+      if (normalizedMode === 'func_791') {
+        const merged791Refs = Array.from(
+          new Set(
+            [images_urls, images, images_url, referenceUrl]
+              .flatMap((v) => String(v || '').split(','))
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
         )
-      )
-        .slice(0, 16)
-        .join(',');
-      genResult = await callProTalkFunction791({
-        prompt: prompt.trim().slice(0, 5000),
-        aspect_ratio: aspectRatio || 'auto',
-        images_urls: merged791Refs,
-        debug: Boolean(debug),
-        userId,
-        logChatId: formatImageLogChatId(791, userId),
-        signal
-      });
-    } else if (normalizedMode === 'func_784') {
-      const merged784Refs = Array.from(
-        new Set(
-          [images_urls, images, images_url, referenceUrl]
-            .flatMap((v) => String(v || '').split(','))
-            .map((s) => s.trim())
-            .filter(Boolean)
+          .slice(0, 16)
+          .join(',');
+        return await callProTalkFunction791({
+          prompt: prompt.trim().slice(0, 5000),
+          aspect_ratio: aspectRatio || 'auto',
+          images_urls: merged791Refs,
+          debug: Boolean(debug),
+          userId,
+          logChatId: formatImageLogChatId(791, userId),
+          signal
+        });
+      }
+      if (normalizedMode === 'func_784') {
+        const merged784Refs = Array.from(
+          new Set(
+            [images_urls, images, images_url, referenceUrl]
+              .flatMap((v) => String(v || '').split(','))
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
         )
-      )
-        .slice(0, 4)
-        .join(',');
-      genResult = await callProTalkFunction784({
-        prompt: prompt.trim(),
-        aspectRatio,
-        filesUrl: merged784Refs || undefined,
-        resolution: '1K',
-        userId,
-        logChatId: formatImageLogChatId(784, userId),
-        signal
-      });
-    } else if (normalizedMode === 'func_621') {
-      genResult = await callProTalkFunction621({
-        prompt: prompt.trim(),
-        aspectRatio,
-        userId,
-        logChatId: formatImageLogChatId(621, userId),
-        skipGallerySave: true,
-        skipHiddenRule: Boolean(params.skipHiddenRule),
-        hostProtocol,
-        signal
-      });
-    } else {
+          .slice(0, 4)
+          .join(',');
+        return await callProTalkFunction784({
+          prompt: prompt.trim(),
+          aspectRatio,
+          filesUrl: merged784Refs || undefined,
+          resolution: '1K',
+          userId,
+          logChatId: formatImageLogChatId(784, userId),
+          signal
+        });
+      }
+      if (normalizedMode === 'func_621') {
+        return await callProTalkFunction621({
+          prompt: prompt.trim(),
+          aspectRatio,
+          userId,
+          logChatId: formatImageLogChatId(621, userId),
+          skipGallerySave: true,
+          skipHiddenRule: Boolean(params.skipHiddenRule),
+          hostProtocol,
+          signal
+        });
+      }
       let effectiveSize = size || '1024x1024';
       if (!size && aspectRatio) {
         if (aspectRatio === '16:9') effectiveSize = '1792x1024';
@@ -825,7 +829,7 @@ export async function handleUnifiedImageGeneration(
         else effectiveSize = '1024x1024';
       }
 
-      genResult = await callProTalkFunction787({
+      return await callProTalkFunction787({
         prompt: prompt.trim(),
         ai_model: 'am/flux.2-klein-4b',
         size: effectiveSize,
@@ -841,7 +845,7 @@ export async function handleUnifiedImageGeneration(
         logChatId: formatImageLogChatId(787, userId),
         signal
       });
-    }
+    }, signal);
   } catch (genErr: any) {
     const cleanMsg = String(genErr?.message || 'Ошибка генерации изображения нейросетью. Попробуйте еще раз.');
     console.warn(`[ImageBuilder] Generation warning for mode ${normalizedMode}: ${cleanMsg}`);

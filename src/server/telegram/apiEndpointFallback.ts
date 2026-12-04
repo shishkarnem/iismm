@@ -56,6 +56,19 @@ export function buildTelegramBaseCandidates(
   return candidates;
 }
 
+function extractTargetRateKey(explicitKey: string | undefined, init: RequestInit): string {
+  if (explicitKey && explicitKey.trim()) return explicitKey.trim().toLowerCase();
+  if (typeof init?.body === 'string') {
+    try {
+      const parsed = JSON.parse(init.body);
+      if (parsed?.chat_id !== undefined && parsed?.chat_id !== null) {
+        return String(parsed.chat_id).trim().toLowerCase();
+      }
+    } catch {}
+  }
+  return 'global_send';
+}
+
 export async function fetchTelegramBotApi(params: {
   primaryBase?: string;
   proxyType?: string;
@@ -63,61 +76,110 @@ export async function fetchTelegramBotApi(params: {
   endpoint: string;
   buildInit?: () => RequestInit;
   timeoutMs?: number;
+  rateLimitKey?: string;
 }): Promise<any> {
-  const { primaryBase, proxyType, token, endpoint, buildInit, timeoutMs = 25000 } = params;
+  const { primaryBase, proxyType, token, endpoint, buildInit, timeoutMs = 25000, rateLimitKey } = params;
   const candidates = buildTelegramBaseCandidates(primaryBase, proxyType);
-  let lastError: any = null;
+  const cleanEp = String(endpoint || '').replace(/^\/+/, '');
+  const isMutatingSend = /^send/i.test(cleanEp);
 
-  for (let idx = 0; idx < candidates.length; idx++) {
-    const base = candidates[idx];
-    const hasMoreFallbacks = idx < candidates.length - 1;
-    const attemptTimeout = hasMoreFallbacks ? Math.min(timeoutMs, 14000) : timeoutMs;
-    const cleanEp = String(endpoint || '').replace(/^\/+/, '');
-    const url = `${base}/bot${token}/${cleanEp}`;
+  const executeAttempt = async (): Promise<any> => {
+    let lastError: any = null;
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const base = candidates[idx];
+      const hasMoreFallbacks = idx < candidates.length - 1;
+      const attemptTimeout = hasMoreFallbacks ? Math.min(timeoutMs, 14000) : timeoutMs;
+      const url = `${base}/bot${token}/${cleanEp}`;
 
-    const init = buildInit ? buildInit() : { method: 'GET' };
-    const isMutatingPost = String(init?.method || 'GET').toUpperCase() === 'POST' && /^send/i.test(cleanEp);
+      const init = buildInit ? buildInit() : { method: 'GET' };
+      const isMutatingPost = String(init?.method || 'GET').toUpperCase() === 'POST' && isMutatingSend;
 
-    try {
-      const res = await fetch(url, {
-        ...init,
-        signal: AbortSignal.timeout(attemptTimeout)
-      });
-      const text = await res.text();
-      let parsed: any = null;
-      try {
-        parsed = text ? JSON.parse(text) : null;
-      } catch {
-        parsed = null;
-      }
-
-      if (parsed && typeof parsed.ok === 'boolean') {
-        if (parsed.ok || res.status < 500) {
-          return parsed;
+      const performFetch = async () => {
+        const res = await fetch(url, {
+          ...init,
+          signal: AbortSignal.timeout(attemptTimeout)
+        });
+        const text = await res.text();
+        let parsed: any = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch {
+          parsed = null;
         }
-        lastError = new Error(parsed.description || `HTTP ${res.status}`);
-      } else if (!res.ok) {
-        lastError = new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
-      } else {
-        return { ok: false, description: 'Пустой или некорректный ответ от Telegram API' };
+        return { res, text, parsed };
+      };
+
+      try {
+        let out: { res: Response; text: string; parsed: any };
+        if (isMutatingPost) {
+          const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
+            '../scheduler/concurrencyPools'
+          );
+          const targetKey = extractTargetRateKey(rateLimitKey, init);
+          out = await telegramSendSemaphore.run(async () => {
+            await telegramRateGuard.waitTurn(targetKey);
+            let resPack = await performFetch();
+            const retrySec =
+              resPack.res.status === 429 || resPack.parsed?.error_code === 429
+                ? extractTelegramRetryAfterSec(resPack.parsed || resPack.text)
+                : null;
+            if (retrySec) {
+              telegramRateGuard.recordRetryAfter(targetKey, retrySec);
+              if (retrySec <= 15) {
+                await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
+                const retryInit = buildInit ? buildInit() : { method: 'GET' };
+                const retryRes = await fetch(url, {
+                  ...retryInit,
+                  signal: AbortSignal.timeout(attemptTimeout)
+                });
+                const retryText = await retryRes.text();
+                let retryParsed: any = null;
+                try {
+                  retryParsed = retryText ? JSON.parse(retryText) : null;
+                } catch {}
+                resPack = { res: retryRes, text: retryText, parsed: retryParsed };
+              }
+            }
+            return resPack;
+          });
+        } else {
+          out = await performFetch();
+        }
+
+        const { res, text, parsed } = out;
+        if (parsed && typeof parsed.ok === 'boolean') {
+          if (parsed.ok || res.status < 500) {
+            return parsed;
+          }
+          lastError = new Error(parsed.description || `HTTP ${res.status}`);
+        } else if (!res.ok) {
+          lastError = new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
+        } else {
+          return { ok: false, description: 'Пустой или некорректный ответ от Telegram API' };
+        }
+      } catch (err: any) {
+        lastError = err;
+        const isTimeoutErr =
+          err?.name === 'TimeoutError' ||
+          err?.name === 'AbortError' ||
+          /timeout|timed out|abort/i.test(String(err?.message || ''));
+        if (isMutatingPost && isTimeoutErr) {
+          throw err;
+        }
       }
-    } catch (err: any) {
-      lastError = err;
-      const isTimeoutErr = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|timed out|abort/i.test(String(err?.message || ''));
-      if (isMutatingPost && isTimeoutErr) {
-        throw err;
+
+      if (hasMoreFallbacks) {
+        console.warn(
+          `[telegramApi] Endpoint failed (${base}/${cleanEp}), switching to fallback:`,
+          lastError?.message || lastError
+        );
       }
     }
 
-    if (hasMoreFallbacks) {
-      console.warn(
-        `[telegramApi] Endpoint failed (${base}/${cleanEp}), switching to fallback:`,
-        lastError?.message || lastError
-      );
-    }
-  }
+    throw lastError || new Error('Ошибка сети Telegram API');
+  };
 
-  throw lastError || new Error('Ошибка сети Telegram API');
+  return executeAttempt();
 }
 
 export async function fetchTelegramBotFileBuffer(params: {

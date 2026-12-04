@@ -984,7 +984,7 @@ async function bootstrap() {
       console.log("[PostgreSQL ProTalk iismm2] Initialized and verified on startup.");
       await syncSmtpEnvSecretsToDb().catch((e) => console.warn("[SMTP DB] Env sync warning:", e));
       await normalizeStoredGalleryAvatarUrlsInDb();
-      startCentralizedCronWorker(30000);
+      startCentralizedCronWorker(15000);
     } catch (err) {
       console.error("[PostgreSQL ProTalk iismm2] Startup initialization error:", err);
     }

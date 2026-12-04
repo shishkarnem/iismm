@@ -18,7 +18,7 @@ export default function AuthModal({
   isOpen,
   onClose,
   onSuccess,
-  initialTab = 'email_register',
+  initialTab = 'email_login',
   actionReason
 }: AuthModalProps) {
   const [authTab, setAuthTab] = useState<'email_login' | 'email_register' | 'telegram' | 'forgot_password'>(initialTab);
@@ -434,18 +434,6 @@ export default function AuthModal({
         <div className="px-0 sm:px-4 pt-2.5 sm:pt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
           <button
             type="button"
-            id="auth-tab-register"
-            onClick={() => { setAuthTab('email_register'); setAuthError(''); setAuthSuccessMsg(''); }}
-            className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-colors cursor-pointer text-center ${
-              authTab === 'email_register'
-                ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
-                : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
-            }`}
-          >
-            📝 Регистрация
-          </button>
-          <button
-            type="button"
             id="auth-tab-login"
             onClick={() => { setAuthTab('email_login'); setAuthError(''); setAuthSuccessMsg(''); }}
             className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-colors cursor-pointer text-center ${
@@ -455,6 +443,18 @@ export default function AuthModal({
             }`}
           >
             ✉️ Вход через e-mail
+          </button>
+          <button
+            type="button"
+            id="auth-tab-register"
+            onClick={() => { setAuthTab('email_register'); setAuthError(''); setAuthSuccessMsg(''); }}
+            className={`px-[2vw] sm:px-4 py-2.5 text-[14px] font-bold rounded-xl transition-colors cursor-pointer text-center ${
+              authTab === 'email_register'
+                ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs font-extrabold'
+                : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 text-slate-800 border border-pink-300 hover:opacity-95'
+            }`}
+          >
+            📝 Регистрация
           </button>
         </div>
 

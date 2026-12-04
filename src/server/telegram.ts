@@ -1466,32 +1466,54 @@ export async function sendTelegramMessage(options: {
     payload.reply_markup = options.replyMarkup;
   }
 
-  let lastErrMsg = 'Telegram network error';
-  for (let i = 0; i < candidates.length; i++) {
-    const base = candidates[i];
-    const url = `${base}/bot${token}/sendMessage`;
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs)
-      });
-      const data = await res.json();
-      if (res.ok && data?.ok) {
-        return { ok: true, result: data.result, usedFallback: i > 0 };
-      }
-      if (data && typeof data.ok === 'boolean' && res.status < 500) {
-        return { ok: false, error: data.description || `HTTP ${res.status}` };
-      }
-      lastErrMsg = data?.description || `HTTP ${res.status}`;
-    } catch (err: any) {
-      lastErrMsg = err?.message || String(err);
-      console.warn(`[Telegram] sendMessage failed (${base}):`, lastErrMsg);
-    }
-  }
+  const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
+    './scheduler/concurrencyPools'
+  );
+  const targetKey = String(options.chatId || 'global_send').toLowerCase();
 
-  return { ok: false, error: lastErrMsg };
+  let lastErrMsg = 'Telegram network error';
+  return await telegramSendSemaphore.run(async () => {
+    for (let i = 0; i < candidates.length; i++) {
+      const base = candidates[i];
+      const url = `${base}/bot${token}/sendMessage`;
+      try {
+        await telegramRateGuard.waitTurn(targetKey);
+        const doPost = async () =>
+          fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+
+        let res = await doPost();
+        let data = await res.json().catch(() => null as any);
+        const retrySec =
+          res.status === 429 || data?.error_code === 429 ? extractTelegramRetryAfterSec(data) : null;
+        if (retrySec) {
+          telegramRateGuard.recordRetryAfter(targetKey, retrySec);
+          if (retrySec <= 15) {
+            await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
+            res = await doPost();
+            data = await res.json().catch(() => null as any);
+          }
+        }
+
+        if (res.ok && data?.ok) {
+          return { ok: true, result: data.result, usedFallback: i > 0 };
+        }
+        if (data && typeof data.ok === 'boolean' && res.status < 500) {
+          return { ok: false, error: data.description || `HTTP ${res.status}` };
+        }
+        lastErrMsg = data?.description || `HTTP ${res.status}`;
+      } catch (err: any) {
+        lastErrMsg = err?.message || String(err);
+        console.warn(`[Telegram] sendMessage failed (${base}):`, lastErrMsg);
+      }
+    }
+
+    return { ok: false, error: lastErrMsg };
+  });
 }
 
 // 4. Отправка файлов / бэкапов (sendDocument)
@@ -1532,28 +1554,50 @@ export async function sendTelegramDocument(options: {
             : 'application/octet-stream';
   form.append('document', buf, { filename: options.filename, contentType: detectedMime });
 
+  const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
+    './scheduler/concurrencyPools'
+  );
+  const targetKey = String(options.chatId || 'global_send').toLowerCase();
+
   let lastErrMsg = 'Telegram sendDocument error';
-  for (const base of candidates) {
-    const url = `${base}/bot${token}/sendDocument`;
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: form.getHeaders(),
-        body: form.getBuffer(),
-        signal: AbortSignal.timeout(timeoutMs)
-      });
-      const data = await res.json();
-      if (res.ok && data?.ok) return { ok: true, result: data.result };
-      if (data && typeof data.ok === 'boolean' && res.status < 500) {
-        return { ok: false, error: data.description || `HTTP ${res.status}` };
+  return await telegramSendSemaphore.run(async () => {
+    for (const base of candidates) {
+      const url = `${base}/bot${token}/sendDocument`;
+      try {
+        await telegramRateGuard.waitTurn(targetKey);
+        const doPost = async () =>
+          fetch(url, {
+            method: 'POST',
+            headers: form.getHeaders(),
+            body: form.getBuffer(),
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+
+        let res = await doPost();
+        let data = await res.json().catch(() => null as any);
+        const retrySec =
+          res.status === 429 || data?.error_code === 429 ? extractTelegramRetryAfterSec(data) : null;
+        if (retrySec) {
+          telegramRateGuard.recordRetryAfter(targetKey, retrySec);
+          if (retrySec <= 15) {
+            await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
+            res = await doPost();
+            data = await res.json().catch(() => null as any);
+          }
+        }
+
+        if (res.ok && data?.ok) return { ok: true, result: data.result };
+        if (data && typeof data.ok === 'boolean' && res.status < 500) {
+          return { ok: false, error: data.description || `HTTP ${res.status}` };
+        }
+        lastErrMsg = data?.description || `HTTP ${res.status}`;
+      } catch (err: any) {
+        lastErrMsg = err?.message || String(err);
+        console.warn(`[Telegram] sendDocument failed (${base}):`, lastErrMsg);
       }
-      lastErrMsg = data?.description || `HTTP ${res.status}`;
-    } catch (err: any) {
-      lastErrMsg = err?.message || String(err);
-      console.warn(`[Telegram] sendDocument failed (${base}):`, lastErrMsg);
     }
-  }
-  return { ok: false, error: lastErrMsg };
+    return { ok: false, error: lastErrMsg };
+  });
 }
 
 export async function sendPrivateTelegramNotification(

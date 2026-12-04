@@ -356,7 +356,7 @@ export default function App() {
       isOpen={isAuthModalOpen}
       onClose={() => setIsAuthModalOpen(false)}
       actionReason={authModalReason}
-      initialTab="email_register"
+      initialTab="email_login"
       onSuccess={handleGlobalAuthSuccess}
     />
   );

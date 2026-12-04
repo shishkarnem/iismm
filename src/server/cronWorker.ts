@@ -1,12 +1,11 @@
-import { flushPendingPgWrites, getPgDB, pgQuery, savePgDB } from './db/postgres';
+import { getPgDB, savePgDB } from './db/postgres';
 import { DB, DayRequest, detectMessageFormat, getDefaultChannelIdentifier } from './db';
-import { sendPromptToTelegram, sendPrivateTelegramNotification, buildReplyMarkup } from './telegram';
-import { syncScheduledPublicationsForPost, generateScheduleSlotsForPost, renewAllActiveSchedules } from './scheduleGenerator';
+import { sendPromptToTelegram, sendPrivateTelegramNotification } from './telegram';
+import { renewAllActiveSchedules } from './scheduleGenerator';
 import { executeDatabaseBackup } from './backup';
 import { getNextMsk0600Iso } from './db/cronTable';
 import { processDuePromoFoldersAndSelections } from './promoCron';
 import {
-  processDueScenarioCronTask,
   resolveFreshScheduledPublicationPayload,
   sharedScheduledPubLock
 } from './scenarios/scenarioCronSync';
@@ -25,17 +24,40 @@ import {
   isDefiniteClientFailure,
   isPostRecentlyPublished
 } from './telegram/publishDedupGuard';
+import { ensureQueueAndBillingSchema } from './scheduler/queueSchema';
+import { recoverStaleRunningJobs, ScheduledJobRow } from './scheduler/jobQueueRepo';
+import { dispatchDueCronAndPostsToQueue } from './scheduler/queueDispatcher';
+import {
+  registerPostDeliveryExecutor,
+  startQueueWorkerPools,
+  triggerWorkersWake
+} from './scheduler/queueWorkers';
+import { releaseStaleOrphanedHolds } from './billing/atomicIirkyLedger';
 
-const WORKER_BOOT_TIMESTAMP_MS = Date.now();
 let lastScheduleHorizonRenewalMs = 0;
 let isWorkerRunning = false;
 let workerInterval: NodeJS.Timeout | null = null;
+let queueInitialized = false;
 const inProgressPostCronIds = new Set<string>();
+const inProgressPubIds = new Set<string>();
+
+function parseJobPayload(raw: any): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Calculates the next run ISO timestamp for a cron schedule
  */
-export function computeNextRunTimestamp(schedule: any, userTimezone: string = 'Europe/Moscow'): { nextRunIso: string; isCompleted: boolean } {
+export function computeNextRunTimestamp(
+  schedule: any,
+  userTimezone: string = 'Europe/Moscow'
+): { nextRunIso: string; isCompleted: boolean } {
   const now = new Date();
   if (!schedule || schedule.enabled === false) {
     return { nextRunIso: now.toISOString(), isCompleted: true };
@@ -156,13 +178,12 @@ async function processDueBackupTask(cronRow: any, db: any) {
       );
       savePgDB();
       console.log(`[Centralized Cron Worker] Skipped overdue backup outside 06:00 MSK window; rescheduled to ${nextRunIso}`);
-    } catch (e) {}
+    } catch {}
     return;
   }
 
   try {
     console.log(`[Centralized Cron Worker] Executing scheduled daily 06:00 MSK Telegram database backup (ID: ${cronId})...`);
-    // Persist next_run BEFORE awaiting network upload so no concurrent tick or restart can double-fire
     const startedIso = now.toISOString();
     db.run(
       "UPDATE cron SET status = 'active', next_run = ? WHERE id = ?",
@@ -188,7 +209,7 @@ async function processDueBackupTask(cronRow: any, db: any) {
         [nextRunIso, cronId]
       );
       savePgDB();
-    } catch (e) {}
+    } catch {}
   }
 }
 
@@ -230,36 +251,27 @@ export async function processDueTariffsTask(cronRow?: any) {
 }
 
 /**
- * Executes a single due post publication task
+ * Independent worker executor for queued post delivery jobs (cron_post_*)
  */
-async function processDuePostTask(cronRow: any, db: any) {
-  const cronId = String(cronRow.id || '');
-  const postId = String(cronRow.item_id || '').trim();
+async function executeQueuedPostJob(
+  job: ScheduledJobRow
+): Promise<{ ok: boolean; error?: string; targetChannel?: string }> {
+  const postId = String(job.entity_id || '').trim();
+  const cronId = String(job.cron_id || `cron_post_${postId}`);
+  const payload = parseJobPayload(job.payload_json);
 
-  if (
-    !postId ||
-    postId.startsWith('pub_cron_') ||
-    postId.startsWith('pub_') ||
-    postId.startsWith('sched_') ||
-    postId.startsWith('blog_') ||
-    /^\d{12,}$/.test(postId)
-  ) {
-    try {
-      db.run('DELETE FROM cron WHERE id = ?', [cronId]);
-      savePgDB();
-    } catch {}
-    return;
+  if (inProgressPostCronIds.has(postId)) {
+    return { ok: true };
   }
-
-  if (inProgressPostCronIds.has(postId)) return;
   inProgressPostCronIds.add(postId);
 
   try {
-    const post = DB.getDayRequests().find(p => String(p.id) === postId);
+    const db = await getPgDB();
+    const post = DB.getDayRequests().find((p) => String(p.id) === postId);
     if (!post) {
       db.run("UPDATE cron SET status = 'error_not_found' WHERE id = ?", [cronId]);
       savePgDB();
-      return;
+      return { ok: false, error: 'Пост не найден' };
     }
 
     const schedule: any = post.triggerSchedule || {};
@@ -273,77 +285,16 @@ async function processDuePostTask(cronRow: any, db: any) {
     if (schedule.enabled !== true || alreadyFinishedOneOff) {
       db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
       savePgDB();
-      return;
+      return { ok: true };
     }
 
-    const { nextRunIso, isCompleted } = computeNextRunTimestamp(schedule, (schedule as any).timezone || 'Europe/Moscow');
-    const newStatus = isCompleted ? 'completed' : 'active';
-
-    const rawSched = cronRow.next_run ? String(cronRow.next_run) : '';
-    const schedMs = rawSched ? Date.parse(rawSched.includes('T') ? rawSched : `${rawSched.replace(' ', 'T')}Z`) : 0;
-    const lateByMs = Date.now() - schedMs;
-    const isRecurringPreBoot = !isCompleted && schedMs < (WORKER_BOOT_TIMESTAMP_MS - 2 * 60 * 1000);
-    const isStalePreBoot = !schedMs || Number.isNaN(schedMs) || isRecurringPreBoot || lateByMs > 15 * 60 * 1000;
-
-    if (isStalePreBoot) {
-      if (isCompleted) {
-        db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
-      } else {
-        db.run('UPDATE cron SET next_run = ?, status = ? WHERE id = ?', [nextRunIso, newStatus, cronId]);
-      }
-      savePgDB();
-      return;
-    }
-
-    if (isCompleted && (await isPostRecentlyPublished(postId, 15 * 60 * 1000))) {
-      db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
-      savePgDB();
-      console.log(`[Cron Worker] One-off post ${postId} already published recently; skipping duplicate execution.`);
-      return;
-    }
-
-    // Fail-closed PostgreSQL cron claim
-    let pgClaimVerified = false;
-    try {
-      if (isCompleted) {
-        const postPg = await pgQuery<{ status: string }>(
-          'SELECT status FROM posts WHERE id = $1 LIMIT 1',
-          [postId],
-          { safeMode: false, retries: 1 }
-        );
-        const pgSt = String(postPg.rows[0]?.status || '').toLowerCase().trim();
-        if (pgSt && (isPublishedPostStatus(pgSt) || pgSt === 'ошибка' || pgSt === 'failed')) {
-          db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
-          savePgDB();
-          return;
-        }
-      }
-      const claimRes = await pgQuery<{ id: string }>(
-        `UPDATE cron SET status = 'processing', last_run = $1 WHERE id = $2 AND status = 'active' RETURNING id`,
-        [new Date().toISOString(), cronId],
-        { safeMode: false, retries: 1 }
-      );
-      if (claimRes.rows.length === 0) {
-        const existsRes = await pgQuery<{ id: string }>('SELECT id FROM cron WHERE id = $1 LIMIT 1', [cronId], {
-          safeMode: false,
-          retries: 1
-        });
-        if (existsRes.rows.length > 0) {
-          db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
-          savePgDB();
-          console.log(`[Cron Worker] Post task ${cronId} already claimed in PostgreSQL; skipping duplicate send.`);
-          return;
-        }
-      }
-      pgClaimVerified = true;
-    } catch (claimErr: any) {
-      console.warn(`[Cron Worker] PG claim check failed (${cronId}):`, claimErr?.message);
-    }
-
-    const channels = (post.channels && post.channels.length > 0) ? post.channels : [post.channel || '@SAV_AI'];
+    const schedMs = Number(payload.schedMs || Date.parse(job.scheduled_for) || Date.now());
+    const isCompleted = Boolean(payload.isCompleted ?? isOneOffScheduleFrequency(schedule.frequency));
+    const channels = post.channels && post.channels.length > 0 ? post.channels : [post.channel || '@SAV_AI'];
     const canonicalChannelList = channels.map((c) => canonicalizeTelegramTarget(c)).sort().join(',');
-    const slotStamp = Math.floor((schedMs || Date.now()) / 60000);
+    const slotStamp = Math.floor(schedMs / 60000);
     const entitySlotKey = isCompleted ? `post_once:${postId}` : `post_slot:${postId}:${slotStamp}`;
+
     const entitySlot = await acquireEntityPublishSlot({
       slotKey: entitySlotKey,
       entityType: 'post',
@@ -355,26 +306,14 @@ async function processDuePostTask(cronRow: any, db: any) {
         db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
         savePgDB();
       }
-      console.warn(`[Cron Worker] Entity slot blocked for post ${postId} (${entitySlot.reason}); skipping duplicate send.`);
-      return;
+      return { ok: true };
     }
-    if (!pgClaimVerified) {
-      console.log(`[Cron Worker] Proceeding with persistent dedup slot lock ${entitySlot.dedupKey} for post ${postId}.`);
-    }
-
-    // Persist next_run/completed BEFORE awaiting Telegram delivery so concurrent ticks/restarts never duplicate
-    db.run(
-      "UPDATE cron SET last_run = datetime('now'), next_run = ?, status = ? WHERE id = ?",
-      [nextRunIso, newStatus, cronId]
-    );
-    savePgDB();
-    await flushPendingPgWrites(5000);
 
     const text = post.postText || post.requestTemplate || '';
     const title = post.title || 'Автопубликация';
     const format = detectMessageFormat(text, post.messageFormat);
 
-    console.log(`[Centralized Cron Worker] Executing auto-publish for post "${title}" (ID: ${postId}) to [${channels.join(', ')}]...`);
+    console.log(`[PostWorker] Executing post "${title}" (ID: ${postId}) -> [${channels.join(', ')}]`);
 
     let pubResult: any = { ok: false, error: 'Не удалось выполнить отправку' };
     try {
@@ -412,17 +351,11 @@ async function processDuePostTask(cronRow: any, db: any) {
 
     const nowIso = new Date().toISOString();
 
-    // For completed one-off schedules, explicitly set enabled: false so syncPostCronTask never reactivates the cron task
     await DB.updateDayRequestAsync(postId, {
       status: pubResult.ok ? (isCompleted ? 'опубликован' : 'запланирован') : (isCompleted ? 'ошибка' : 'запланирован'),
       publishedAt: pubResult.ok ? nowIso : undefined,
       triggerSchedule: isCompleted ? { ...schedule, enabled: false } : schedule
     });
-
-    db.run(
-      'UPDATE cron SET status = ?, next_run = ? WHERE id = ?',
-      [newStatus, nextRunIso, cronId]
-    );
 
     if (isCompleted) {
       try {
@@ -440,10 +373,8 @@ async function processDuePostTask(cronRow: any, db: any) {
       } catch {}
     }
 
-    // Record execution in publication history with disabled triggerSchedule (never loops back into cron)
-    const newPubId = `pub_cron_${postId}_${Date.now()}`;
-    const pubEntry = {
-      id: newPubId,
+    DB.addPublication({
+      id: `pub_cron_${postId}_${Date.now()}`,
       userId: post.userId || '',
       promptId: postId,
       promptTitle: title,
@@ -470,9 +401,7 @@ async function processDuePostTask(cronRow: any, db: any) {
       uppercaseHeader: post.uppercaseHeader !== false,
       triggerSchedule: { enabled: false },
       publishToSocialFeed: post.publishToSocialFeed
-    };
-
-    DB.addPublication(pubEntry);
+    });
 
     if (pubResult.ok && post.publishToSocialFeed !== false) {
       syncPublishedPostToPlatformBlog({
@@ -509,12 +438,12 @@ async function processDuePostTask(cronRow: any, db: any) {
     }
 
     if ((schedule as any).notifyUser && post.userId) {
-      const user = DB.getUsers().find(u => u.id === post.userId);
+      const user = DB.getUsers().find((u) => u.id === post.userId);
       const tgId = user?.telegramId;
       if (tgId) {
         sendPrivateTelegramNotification(
           tgId,
-          `🤖 <b>Автопубликация выполнена!</b>\n\nПост: «${title}»\nКаналы: ${channels.join(', ')}\nФормат: ${format === 'rich' ? 'Rich HTML' : 'Markdown V2'}\nСтатус: ${pubResult.ok ? 'Успешно' : 'Ошибка'}`,
+          `<b>Автопубликация выполнена</b>\n\nПост: «${title}»\nКаналы: ${channels.join(', ')}\nФормат: ${format === 'rich' ? 'Rich HTML' : 'Markdown v2'}\nСтатус: ${pubResult.ok ? 'Успешно' : 'Ошибка'}`,
           undefined,
           { userId: String(post.userId), category: 'publish', title: 'Автопубликация' }
         ).catch(() => null);
@@ -522,306 +451,229 @@ async function processDuePostTask(cronRow: any, db: any) {
     }
 
     savePgDB();
-  } catch (err: any) {
-    console.error(`[Centralized Cron Worker] Error processing post task ${cronId}:`, err);
+    return {
+      ok: Boolean(pubResult?.ok),
+      error: pubResult?.error,
+      targetChannel: channels[0]
+    };
   } finally {
     inProgressPostCronIds.delete(postId);
   }
 }
 
-// Concurrency guard to prevent parallel overlapping runs of identical publications
-const inProgressPubIds = new Set<string>();
-
 /**
- * Checks and executes any individual scheduled publications (from Calendar queue)
+ * Independent worker executor for queued scheduled publications (Calendar / delayed scenario posts)
  */
-async function processDueScheduledPublications() {
-  try {
-    const allPubs = DB.getPublications();
-    const now = new Date();
+async function executeQueuedPubJob(
+  job: ScheduledJobRow
+): Promise<{ ok: boolean; error?: string; targetChannel?: string }> {
+  const pubId = String(job.entity_id || '').trim();
+  const pub = DB.getPublications().find((p) => String(p.id) === pubId);
+  if (!pub || pub.statusType !== 'scheduled') {
+    return { ok: true };
+  }
 
-    const duePubs = allPubs.filter(p => {
-      if (p.statusType !== 'scheduled') return false;
-      if (
-        String(p.id).startsWith('folder_') ||
-        String(p.id).startsWith('sel_') ||
-        String(p.promptId).startsWith('folder_') ||
-        String(p.promptId).startsWith('sel_') ||
-        p.category === 'Подборки' ||
-        p.category === 'Папки'
-      ) {
-        return false;
-      }
-      if (inProgressPubIds.has(p.id) || sharedScheduledPubLock.has(p.id)) {
-        return false;
-      }
-      const schedTime = new Date(p.scheduledFor || p.publishedAt);
-      return schedTime.getTime() <= now.getTime();
+  if (inProgressPubIds.has(pub.id) || sharedScheduledPubLock.has(pub.id)) {
+    return { ok: true };
+  }
+
+  const candidatePostId = pub.promptId || pub.id;
+  if (candidatePostId && (await isPostRecentlyPublished(String(candidatePostId), 15 * 60 * 1000))) {
+    DB.updatePublication(pub.id, {
+      status: false,
+      statusType: 'cancelled',
+      response: 'Дубликат: пост уже недавно опубликован'
     });
+    return { ok: true };
+  }
 
-    if (duePubs.length === 0) return;
+  const pubSlot = await acquireEntityPublishSlot({
+    slotKey: `pub_exec:${pub.id}`,
+    entityType: 'pub',
+    entityId: String(candidatePostId || pub.id),
+    channelKey: String(pub.channel || '')
+  });
+  if (!pubSlot.claimed) {
+    DB.updatePublication(pub.id, {
+      status: false,
+      statusType: 'cancelled',
+      response: 'Дубликат публикации заблокирован защитой'
+    });
+    return { ok: true };
+  }
 
-    const dbPg = await getPgDB();
-    for (const pub of duePubs) {
-      if (inProgressPubIds.has(pub.id) || sharedScheduledPubLock.has(pub.id)) continue;
+  inProgressPubIds.add(pub.id);
+  sharedScheduledPubLock.add(pub.id);
 
-      // Never double-execute if cron_post_<promptId> owns this post OR if it was already published recently
-      const candidatePostId = pub.promptId || pub.id;
-      if (candidatePostId) {
-        try {
-          const ownCheck = dbPg.exec('SELECT status FROM cron WHERE id = ? LIMIT 1', [`cron_post_${candidatePostId}`]);
-          const ownStatus = ownCheck?.[0]?.values?.[0]?.[0]
-            ? String(ownCheck[0].values[0][0]).toLowerCase()
-            : '';
-          if (String(pub.id).startsWith('sched_') && ownCheck.length > 0 && ownCheck[0].values.length > 0) {
-            DB.updatePublication(pub.id, {
-              status: false,
-              statusType: 'cancelled',
-              response: 'Управляется основным расписанием поста'
-            });
-            continue;
-          }
-          if (ownStatus === 'active' || ownStatus === 'processing' || ownStatus === 'completed') {
-            DB.updatePublication(pub.id, {
-              status: false,
-              statusType: 'cancelled',
-              response: 'Управляется основным расписанием поста'
-            });
-            continue;
-          }
-        } catch {}
-
-        if (await isPostRecentlyPublished(String(candidatePostId), 15 * 60 * 1000)) {
-          DB.updatePublication(pub.id, {
-            status: false,
-            statusType: 'cancelled',
-            response: 'Дубликат: пост уже недавно опубликован'
-          });
-          continue;
-        }
-      }
-
-      try {
-        const pubClaim = await pgQuery<{ id: string }>(
-          `UPDATE publications SET status_type = 'processing' WHERE id = $1 AND status_type = 'scheduled' RETURNING id`,
-          [pub.id],
-          { safeMode: false, retries: 1 }
-        );
-        if (pubClaim.rows.length === 0) {
-          const pubExists = await pgQuery<{ id: string }>('SELECT id FROM publications WHERE id = $1 LIMIT 1', [pub.id], {
-            safeMode: false,
-            retries: 1
-          });
-          if (pubExists.rows.length > 0) {
-            DB.updatePublication(pub.id, { status: false, statusType: 'cancelled', response: 'Обработано другим инстансом' });
-            continue;
-          }
-        }
-      } catch (pgErr: any) {
-        if (/duplicate|conflict|constraint/i.test(String(pgErr?.message || ''))) {
-          continue;
-        }
-      }
-
-      const pubSlot = await acquireEntityPublishSlot({
-        slotKey: `pub_exec:${pub.id}`,
-        entityType: 'pub',
-        entityId: String(candidatePostId || pub.id),
-        channelKey: String(pub.channel || '')
+  try {
+    const fresh = resolveFreshScheduledPublicationPayload(pub);
+    if (fresh.cancelled) {
+      await finalizePublishDedup([pubSlot.dedupKey], 'definite_failure');
+      DB.updatePublication(pub.id, {
+        status: false,
+        statusType: 'cancelled',
+        response: fresh.cancelReason || 'Отменено автором'
       });
-      if (!pubSlot.claimed) {
-        DB.updatePublication(pub.id, {
-          status: false,
-          statusType: 'cancelled',
-          response: 'Дубликат публикации заблокирован защитой'
-        });
-        continue;
-      }
+      return { ok: true };
+    }
 
-      inProgressPubIds.add(pub.id);
-      sharedScheduledPubLock.add(pub.id);
+    if (!fresh.text.trim() && !fresh.attachmentUrl.trim() && fresh.attachmentUrls.length === 0) {
+      await finalizePublishDedup([pubSlot.dedupKey], 'definite_failure');
+      DB.updatePublication(pub.id, {
+        status: false,
+        statusType: 'cancelled',
+        response: 'Текст и вложения публикации пусты'
+      });
+      return { ok: true };
+    }
 
-      try {
-        const fresh = resolveFreshScheduledPublicationPayload(pub);
-        if (fresh.cancelled) {
-          await finalizePublishDedup([pubSlot.dedupKey], 'definite_failure');
-          DB.updatePublication(pub.id, {
-            status: false,
-            statusType: 'cancelled',
-            response: fresh.cancelReason || 'Отменено автором'
-          });
-          continue;
-        }
+    const format = detectMessageFormat(fresh.text, fresh.messageFormat);
+    console.log(`[PostWorker] Publishing queued item "${fresh.title}" (ID: ${pub.id}) -> [${fresh.targetChannels.join(', ')}]`);
 
-        if (!fresh.text.trim() && !fresh.attachmentUrl.trim() && fresh.attachmentUrls.length === 0) {
-          await finalizePublishDedup([pubSlot.dedupKey], 'definite_failure');
-          DB.updatePublication(pub.id, {
-            status: false,
-            statusType: 'cancelled',
-            response: 'Текст и вложения публикации пусты'
-          });
-          continue;
-        }
+    const effectiveReq: DayRequest = fresh.parentPost || {
+      id: pub.promptId || pub.id,
+      title: fresh.title,
+      category: (pub as any).category || 'автопостинг',
+      dayOfWeek: 'Сегодня',
+      requestTemplate: fresh.text,
+      channel: fresh.targetChannels[0] || getDefaultChannelIdentifier(),
+      channels: fresh.targetChannels,
+      messageFormat: format,
+      signature: fresh.signature
+    };
 
-        const format = detectMessageFormat(fresh.text, fresh.messageFormat);
-        console.log(`[Centralized Cron Worker] Publishing due scheduled queue item "${fresh.title}" (ID: ${pub.id}) to [${fresh.targetChannels.join(', ')}]...`);
-
-        const effectiveReq: DayRequest = fresh.parentPost || {
-          id: pub.promptId || pub.id,
-          title: fresh.title,
-          category: (pub as any).category || 'автопостинг',
-          dayOfWeek: 'Сегодня',
-          requestTemplate: fresh.text,
-          channel: fresh.targetChannels[0] || getDefaultChannelIdentifier(),
-          channels: fresh.targetChannels,
+    let res: any = { ok: false, error: 'Не удалось отправить' };
+    try {
+      res = await sendPromptToTelegram(
+        fresh.title,
+        fresh.text,
+        effectiveReq,
+        {
           messageFormat: format,
-          signature: fresh.signature
-        };
-
-        let res: any = { ok: false, error: 'Не удалось отправить' };
-        try {
-          res = await sendPromptToTelegram(
-            fresh.title,
-            fresh.text,
-            effectiveReq,
-            {
-              messageFormat: format,
-              uppercaseHeader: fresh.uppercaseHeader,
-              signature: fresh.signature,
-              linkPreviewEnabled: fresh.parentPost?.linkPreviewEnabled ?? (pub as any).linkPreviewEnabled ?? true,
-              includeTitleInPost: fresh.includeTitleInPost === true,
-              protectContent: Boolean((fresh.parentPost as any)?.protectContent ?? (pub as any).protectContent),
-              attachmentType: fresh.attachmentType as any,
-              audioFormat: fresh.audioFormat,
-              audioTitle: (fresh.parentPost as any)?.audioTitle ?? (pub as any).audioTitle,
-              audioPerformer: (fresh.parentPost as any)?.audioPerformer ?? (pub as any).audioPerformer,
-              attachmentUrl: fresh.attachmentUrl,
-              attachmentUrls: fresh.attachmentUrls,
-              inlineButtons: fresh.inlineButtons,
-              channels: fresh.targetChannels
-            }
-          );
-        } finally {
-          await finalizePublishDedup(
-            [pubSlot.dedupKey],
-            res?.ok ? 'sent' : 'ambiguous_timeout',
-            res?.messageId
-          );
-        }
-
-        const nowIso = new Date().toISOString();
-        DB.updatePublication(pub.id, {
-          promptTitle: fresh.title,
-          text: fresh.text,
-          channel: fresh.targetChannels.join(', '),
-          status: res.ok,
-          statusType: res.ok ? 'published' : 'failed',
-          publishedAt: nowIso,
-          messageId: res.messageId,
-          response: res.ok ? 'Успешно отправлено по расписанию' : (res.error || 'Ошибка отправки'),
-          messageFormat: format,
+          uppercaseHeader: fresh.uppercaseHeader,
+          signature: fresh.signature,
+          linkPreviewEnabled: fresh.parentPost?.linkPreviewEnabled ?? (pub as any).linkPreviewEnabled ?? true,
+          includeTitleInPost: fresh.includeTitleInPost === true,
+          protectContent: Boolean((fresh.parentPost as any)?.protectContent ?? (pub as any).protectContent),
           attachmentType: fresh.attachmentType as any,
           audioFormat: fresh.audioFormat,
+          audioTitle: (fresh.parentPost as any)?.audioTitle ?? (pub as any).audioTitle,
+          audioPerformer: (fresh.parentPost as any)?.audioPerformer ?? (pub as any).audioPerformer,
           attachmentUrl: fresh.attachmentUrl,
           attachmentUrls: fresh.attachmentUrls,
           inlineButtons: fresh.inlineButtons,
-          signature: fresh.signature
-        });
-
-        if (res.ok && fresh.parentPost) {
-          const parentFreq = fresh.parentPost.triggerSchedule?.frequency;
-          const parentOneOff = !parentFreq || isOneOffScheduleFrequency(parentFreq);
-          await DB.updateDayRequestAsync(fresh.parentPost.id, {
-            publishedAt: nowIso,
-            status: parentOneOff ? 'опубликован' : 'запланирован'
-          });
+          channels: fresh.targetChannels
         }
-
-        if (res.ok && fresh.publishToSocialFeed !== false) {
-          syncPublishedPostToPlatformBlog({
-            sourcePostId: fresh.parentPost?.id || pub.promptId || pub.id,
-            userId: fresh.parentPost?.userId || pub.userId,
-            title: fresh.title,
-            content: fresh.text,
-            attachmentType: fresh.attachmentType,
-            attachmentUrl: fresh.attachmentUrl,
-            attachmentUrls: fresh.attachmentUrls,
-            inlineButtons: fresh.inlineButtons,
-            messageFormat: format,
-            category: fresh.parentPost?.category || (pub as any).category || 'Сценарии',
-            channel: fresh.targetChannels[0] || 'Telegram',
-            prompt: fresh.parentPost?.requestTemplate || fresh.title,
-            includeTitleInPost: fresh.includeTitleInPost === true
-          });
-        }
-      } finally {
-        inProgressPubIds.delete(pub.id);
-        sharedScheduledPubLock.delete(pub.id);
-      }
+      );
+    } finally {
+      await finalizePublishDedup(
+        [pubSlot.dedupKey],
+        res?.ok ? 'sent' : 'ambiguous_timeout',
+        res?.messageId
+      );
     }
-  } catch (err) {
-    console.error('[Centralized Cron Worker] Error in processDueScheduledPublications:', err);
+
+    const nowIso = new Date().toISOString();
+    DB.updatePublication(pub.id, {
+      promptTitle: fresh.title,
+      text: fresh.text,
+      channel: fresh.targetChannels.join(', '),
+      status: res.ok,
+      statusType: res.ok ? 'published' : 'failed',
+      publishedAt: nowIso,
+      messageId: res.messageId,
+      response: res.ok ? 'Успешно отправлено по расписанию' : (res.error || 'Ошибка отправки'),
+      messageFormat: format,
+      attachmentType: fresh.attachmentType as any,
+      audioFormat: fresh.audioFormat,
+      attachmentUrl: fresh.attachmentUrl,
+      attachmentUrls: fresh.attachmentUrls,
+      inlineButtons: fresh.inlineButtons,
+      signature: fresh.signature
+    });
+
+    if (res.ok && fresh.parentPost) {
+      const parentFreq = fresh.parentPost.triggerSchedule?.frequency;
+      const parentOneOff = !parentFreq || isOneOffScheduleFrequency(parentFreq);
+      await DB.updateDayRequestAsync(fresh.parentPost.id, {
+        publishedAt: nowIso,
+        status: parentOneOff ? 'опубликован' : 'запланирован'
+      });
+    }
+
+    if (res.ok && fresh.publishToSocialFeed !== false) {
+      syncPublishedPostToPlatformBlog({
+        sourcePostId: fresh.parentPost?.id || pub.promptId || pub.id,
+        userId: fresh.parentPost?.userId || pub.userId,
+        title: fresh.title,
+        content: fresh.text,
+        attachmentType: fresh.attachmentType,
+        attachmentUrl: fresh.attachmentUrl,
+        attachmentUrls: fresh.attachmentUrls,
+        inlineButtons: fresh.inlineButtons,
+        messageFormat: format,
+        category: fresh.parentPost?.category || (pub as any).category || 'Сценарии',
+        channel: fresh.targetChannels[0] || 'Telegram',
+        prompt: fresh.parentPost?.requestTemplate || fresh.title,
+        includeTitleInPost: fresh.includeTitleInPost === true
+      });
+    }
+
+    savePgDB();
+    return {
+      ok: Boolean(res?.ok),
+      error: res?.error,
+      targetChannel: fresh.targetChannels[0]
+    };
+  } finally {
+    inProgressPubIds.delete(pub.id);
+    sharedScheduledPubLock.delete(pub.id);
   }
 }
 
+async function ensureQueueSystemReady(): Promise<void> {
+  if (queueInitialized) return;
+  queueInitialized = true;
+  await ensureQueueAndBillingSchema();
+  await recoverStaleRunningJobs().catch(() => 0);
+  await releaseStaleOrphanedHolds().catch(() => 0);
+  registerPostDeliveryExecutor({
+    executePostJob: executeQueuedPostJob,
+    executePubJob: executeQueuedPubJob
+  });
+  startQueueWorkerPools();
+}
+
 /**
- * Main Centralized Cron Worker Heartbeat Tick
+ * Main Centralized Cron Dispatcher Heartbeat Tick:
+ * - Enqueues due cron tasks & delayed posts without blocking on execution.
+ * - Immediately wakes independent post & fair Round-Robin scenario worker pools.
  */
 export async function tickCentralizedCronWorker() {
   if (isWorkerRunning) return;
   isWorkerRunning = true;
 
   try {
+    await ensureQueueSystemReady();
     const db = await getPgDB();
 
-    // 1. Fetch due active cron tasks from PostgreSQL in a single batched query
-    const res = db.exec(`
-      SELECT * FROM cron 
-      WHERE status = 'active' 
-        AND next_run IS NOT NULL 
-        AND (next_run <= datetime('now') OR next_run <= '${new Date().toISOString()}')
-      ORDER BY next_run ASC
-      LIMIT 25
-    `);
+    const summary = await dispatchDueCronAndPostsToQueue({
+      runBackupTask: processDueBackupTask,
+      runTariffsTask: processDueTariffsTask
+    });
 
-    if (res.length > 0 && res[0].values.length > 0) {
-      const columns = res[0].columns;
-      const rows = res[0].values.map((vArr: any[]) => {
-        const obj: Record<string, any> = {};
-        columns.forEach((c: string, i: number) => { obj[c] = vArr[i]; });
-        return obj;
-      });
+    triggerWorkersWake(summary);
 
-      for (const task of rows) {
-        if (task.item_type === 'post') {
-          await processDuePostTask(task, db);
-        } else if (task.item_type === 'backup' || task.id === 'cron_backup_daily_0600_msk') {
-          await processDueBackupTask(task, db);
-        } else if (task.item_type === 'tariffs' || task.id === 'cron_tariffs_checker') {
-          await processDueTariffsTask(task);
-        } else if (task.item_type === 'scenery') {
-          await processDueScenarioCronTask(task, db);
-        } else if (task.item_type === 'autopost' || task.id === 'cron_autopost_dispatcher') {
-          try {
-            db.run("UPDATE cron SET last_run = datetime('now'), next_run = datetime('now', '+1 minute') WHERE id = ?", [task.id]);
-            savePgDB();
-          } catch (e) {}
-          await processDueScheduledPublications();
-        }
-      }
-    }
-
-    // 2. Auto-renew 30-day schedule horizon every 30 minutes (unified single scheduler)
+    // Auto-renew 30-day schedule horizon every 30 minutes
     if (Date.now() - lastScheduleHorizonRenewalMs > 30 * 60 * 1000) {
       lastScheduleHorizonRenewalMs = Date.now();
       try {
         renewAllActiveSchedules();
-      } catch (e) {}
+      } catch {}
     }
 
-    // 3. Process Promo Folders & Selections (1-hour bot checks, publish, 72h results)
+    // Process Promo Folders & Selections
     await processDuePromoFoldersAndSelections(db);
-
   } catch (err) {
     console.error('[Centralized Cron Worker] Heartbeat tick error:', err);
   } finally {
@@ -830,21 +682,28 @@ export async function tickCentralizedCronWorker() {
 }
 
 /**
- * Initializes the unified central cron heartbeat in the Node.js process
+ * Initializes the unified central cron dispatcher and independent worker pools
  */
-export function startCentralizedCronWorker(intervalMs: number = 30000) {
+export function startCentralizedCronWorker(intervalMs: number = 15000) {
   if (workerInterval) {
     clearInterval(workerInterval);
   }
 
-  console.log(`[Centralized Cron Worker] Started! Single heartbeat running every ${intervalMs / 1000}s for all users and posts.`);
+  registerPostDeliveryExecutor({
+    executePostJob: executeQueuedPostJob,
+    executePubJob: executeQueuedPubJob
+  });
 
-  // Initial tick after 3 seconds
+  console.log(`[Centralized Cron Worker] Started! Dispatcher running every ${intervalMs / 1000}s with independent fair worker pools.`);
+
+  // Prepare queue tables, release any crashed server holds, and launch worker pools immediately
   setTimeout(() => {
-    tickCentralizedCronWorker().catch(() => null);
-  }, 3000);
+    ensureQueueSystemReady()
+      .then(() => tickCentralizedCronWorker())
+      .catch((err) => console.warn('[Centralized Cron Worker] Initial startup tick warning:', err));
+  }, 2500);
 
-  // Recurring tick
+  // Recurring lightweight enqueue tick
   workerInterval = setInterval(() => {
     tickCentralizedCronWorker().catch(() => null);
   }, intervalMs);

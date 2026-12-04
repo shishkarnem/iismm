@@ -832,5 +832,67 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       `CREATE INDEX IF NOT EXISTS idx_gen_tpl_user ON generation_templates(user_id);`,
       `CREATE INDEX IF NOT EXISTS idx_gen_tpl_public ON generation_templates(is_public);`
     ]
+  },
+  {
+    name: 'scheduled_jobs',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      id TEXT PRIMARY KEY,
+      job_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      cron_id TEXT DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      slot_key TEXT NOT NULL DEFAULT '',
+      run_id TEXT NOT NULL UNIQUE,
+      scheduled_for TEXT NOT NULL,
+      enqueued_at TEXT NOT NULL,
+      available_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      priority INT4 NOT NULL DEFAULT 10,
+      attempts INT4 NOT NULL DEFAULT 0,
+      max_attempts INT4 NOT NULL DEFAULT 2,
+      locked_by TEXT DEFAULT '',
+      locked_until TEXT DEFAULT '',
+      last_heartbeat_at TEXT DEFAULT '',
+      payload_json TEXT DEFAULT '{}',
+      error_text TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT DEFAULT ''
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_sched_jobs_status_avail ON scheduled_jobs(status, priority DESC, available_at ASC);`,
+      `CREATE INDEX IF NOT EXISTS idx_sched_jobs_type_status ON scheduled_jobs(job_type, status, available_at ASC);`,
+      `CREATE INDEX IF NOT EXISTS idx_sched_jobs_user_status ON scheduled_jobs(user_id, status);`,
+      `CREATE INDEX IF NOT EXISTS idx_sched_jobs_entity ON scheduled_jobs(entity_id, slot_key);`
+    ]
+  },
+  {
+    name: 'balance_holds',
+    pk: ['hold_id'],
+    ddl: `CREATE TABLE IF NOT EXISTS balance_holds (
+      hold_id TEXT PRIMARY KEY,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL,
+      entity_type TEXT NOT NULL DEFAULT 'scenario',
+      entity_id TEXT NOT NULL DEFAULT '',
+      held_amount INT8 NOT NULL DEFAULT 0,
+      actual_amount INT8 NOT NULL DEFAULT 0,
+      held_tarif INT8 NOT NULL DEFAULT 0,
+      held_start INT8 NOT NULL DEFAULT 0,
+      held_ref INT8 NOT NULL DEFAULT 0,
+      held_admin INT8 NOT NULL DEFAULT 0,
+      held_pay INT8 NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'held',
+      description TEXT DEFAULT '',
+      tx_id TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      settled_at TEXT DEFAULT ''
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_balance_holds_user_status ON balance_holds(user_id, status);`,
+      `CREATE INDEX IF NOT EXISTS idx_balance_holds_entity ON balance_holds(entity_id, status);`
+    ]
   }
 ];

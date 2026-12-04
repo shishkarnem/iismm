@@ -410,6 +410,23 @@ export function reconcileAllUserBalancesFromTransactions(db: Database): { update
         }
       }
 
+      // Subtract any active in-flight holds so running scenarios do not lose reservations on reconcile
+      try {
+        const holdStmt = db.prepare(
+          "SELECT COALESCE(SUM(held_tarif), 0) AS ht, COALESCE(SUM(held_start), 0) AS hs, COALESCE(SUM(held_ref), 0) AS hr, COALESCE(SUM(held_admin), 0) AS ha, COALESCE(SUM(held_pay), 0) AS hp FROM balance_holds WHERE user_id = ? AND status = 'held'"
+        );
+        holdStmt.bind([canonicalId]);
+        if (holdStmt.step()) {
+          const hr = holdStmt.getAsObject();
+          b_tarif = Math.max(0, b_tarif - (Number(hr.ht) || 0));
+          b_start = Math.max(0, b_start - (Number(hr.hs) || 0));
+          b_ref = Math.max(0, b_ref - (Number(hr.hr) || 0));
+          b_admin = Math.max(0, b_admin - (Number(hr.ha) || 0));
+          b_pay = Math.max(0, b_pay - (Number(hr.hp) || 0));
+        }
+        holdStmt.free();
+      } catch {}
+
       const b_free = Math.max(0, b_start + b_ref + b_tarif + b_admin);
       const b_total = Math.max(0, b_pay + b_free);
 
