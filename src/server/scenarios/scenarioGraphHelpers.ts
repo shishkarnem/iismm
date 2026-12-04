@@ -7,262 +7,31 @@ import {
   resolveImageNodeFnMode,
   executeRichPartVisualNode
 } from './runners/scenarioVisualRunner';
-import {
-  ScenarioConditionRule,
-  ScenarioPublishTimingMode,
-  ScenarioRichPart
-} from '../../types';
+import { ScenarioConditionRule, ScenarioRichPart } from '../../types';
 import { syncPublishedPostToPlatformBlog } from '../social/blogFeedSyncHelper';
-import { getPricingConfigFromDb } from '../pricing/pricingService';
-import { getZonedPartsInTimezone, parseScheduleDateTimeInTimezone } from '../domains/posts/postStatusHelpers';
 import { applyScenarioTemplateVariables, buildScenarioMacroContext } from './scenarioAiHelpers';
-import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
 import { throwIfAborted } from '../protalk/protalkBotTransport';
 import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
 import { truncateToLastSentenceFit } from '../../shared/humanPrompts/sentenceClamp';
 import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
+import { recordTemplateExampleFromGeneration } from '../templates/templateExampleTracker';
+import {
+  isVisualGeneratorNodeType,
+  computeSingleNodeExecutionCost,
+  collectRecentAuthorHistory,
+  formatZonedDateTimeLocalInput,
+  computeDynamicPublishSchedule
+} from './schedule/scenarioPublishSchedule';
 
-export { resolveImageNodeFnMode, executeRichPartVisualNode };
-
-export function isVisualGeneratorNodeType(nodeType: string): boolean {
-  return (
-    nodeType === 'ai_generate_image' ||
-    nodeType === 'ai_generate_image_with_text' ||
-    nodeType === 'ai_generate_image_free' ||
-    nodeType === 'ai_generate_image_no_text' ||
-    nodeType === 'rich_part_image' ||
-    nodeType === 'rich_part_slideshow' ||
-    nodeType === 'rich_part_collage'
-  );
-}
-
-export function computeSingleNodeExecutionCost(
-  nodeType: string,
-  config: any,
-  settings: any,
-  activePartsCount = 1,
-  scenarioFormat?: 'v2' | 'rich'
-): number {
-  const pricing = getPricingConfigFromDb();
-  const cost621 = Number(settings?.costImage621Iirky ?? settings?.costImageNoTextIirky ?? pricing.imageModels.func_621);
-  const cost784 = Number(settings?.costImage784Iirky ?? settings?.costImageWithTextIirky ?? pricing.imageModels.func_784);
-  const cost787 = Number(settings?.costImage787Iirky ?? pricing.imageModels.func_787);
-  const cost791 = Number(settings?.costImage791Iirky ?? pricing.imageModels.func_791);
-  const getUnitCost = (fnMode: string) =>
-    fnMode === 'func_791'
-      ? cost791
-      : fnMode === 'func_784'
-      ? cost784
-      : fnMode === 'func_621'
-      ? cost621
-      : cost787;
-
-  if (nodeType === 'ai_rewrite' || nodeType === 'publish_crosspost') return 0;
-  if (nodeType === 'ai_generate_topic') return pricing.scenarioAi.topicArchive;
-  if (nodeType === 'ai_generate_topic_fast') return pricing.scenarioAi.topicFast;
-  if (nodeType === 'ai_generate_text') {
-    const activeFmt = (config?.messageFormat || scenarioFormat || 'v2') === 'rich' ? 'rich' : 'v2';
-    if (activeFmt === 'rich') return pricing.scenarioAi.textGeneration;
-    return hasConfiguredV2BeautyStep(config)
-      ? pricing.scenarioAi.textGenerationV2
-      : pricing.scenarioAi.textGeneration;
-  }
-  if (nodeType === 'format_beauty_post') {
-    if (config?.messageFormat === 'v2' || config?.formattingEngine === 'smart_rules') return 0;
-    return pricing.textAi.beautyPostAi;
-  }
-
-  if (nodeType === 'ai_generate_image_prompt') {
-    const perPrompt = pricing.scenarioAi.imagePromptPerItem;
-    const isPerPart =
-      config?.promptSourceMode !== 'whole_post' &&
-      (config?.promptSourceMode === 'per_part' ||
-        config?.promptSourceMode === 'each_rich_part' ||
-        config?.handoffMode === 'parts_stream' ||
-        activePartsCount > 1);
-    if (isPerPart) {
-      return perPrompt * Math.min(10, Math.max(1, Number(activePartsCount || config?.partsCount || 1)));
-    }
-    return perPrompt;
-  }
-
-  if (nodeType === 'rich_split_parts') {
-    return config?.splitMode === 'headings_paragraphs' ? 0 : pricing.scenarioAi.richSplitAi;
-  }
-
-  if (nodeType === 'format_inline_buttons') {
-    return config?.buttonsMode === 'ai_from_post' ? pricing.textAi.inlineButtons : 0;
-  }
-
-  if (
-    nodeType === 'rich_part_image' ||
-    nodeType === 'rich_part_slideshow' ||
-    nodeType === 'rich_part_collage'
-  ) {
-    const fnMode = resolveImageNodeFnMode(nodeType, config);
-    const unitCost = getUnitCost(fnMode);
-    const perPartImages =
-      nodeType === 'rich_part_image'
-        ? 1
-        : Math.min(10, Math.max(2, Number(config?.slidesPerPart || config?.imageCount || 3)));
-    const isSelectedMode =
-      config?.applyToParts === 'selected' || config?.partTargetMode === 'selected';
-    const targetedParts =
-      isSelectedMode && Array.isArray(config?.selectedPartNumbers)
-        ? Math.max(1, config.selectedPartNumbers.length)
-        : Math.max(1, activePartsCount);
-    return unitCost * perPartImages * targetedParts;
-  }
-
-  if (isVisualGeneratorNodeType(nodeType)) {
-    const fnMode = resolveImageNodeFnMode(nodeType, config);
-    const imgCount = Math.min(10, Math.max(1, Number(config?.imageCount || 1)));
-    const unitCost = getUnitCost(fnMode);
-    return unitCost * imgCount;
-  }
-
-  return 0;
-}
-
-export function collectRecentAuthorHistory(cleanUserId: string, daysLimit: number = 30): string[] {
-  const safeDays = Math.min(365, Math.max(1, Number(daysLimit || 30)));
-  const cutoffDate = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
-  const authorPubs = DB.getPublications(cleanUserId);
-  const authorDrafts = DB.getDayRequests(cleanUserId);
-  const historyTitles: string[] = [];
-  (authorPubs || []).forEach((p) => {
-    const d = new Date(p.publishedAt || p.scheduledFor || 0);
-    if (isNaN(d.getTime()) || d >= cutoffDate) {
-      if (p.promptTitle && p.promptTitle.trim()) historyTitles.push(p.promptTitle.trim());
-    }
-  });
-  (authorDrafts || []).forEach((d) => {
-    const dt = new Date((d as any).createdAt || (d as any).scheduledAt || (d as any).updatedAt || 0);
-    if (isNaN(dt.getTime()) || dt >= cutoffDate) {
-      if (d.title && d.title.trim()) historyTitles.push(d.title.trim());
-    }
-  });
-  return Array.from(new Set(historyTitles)).slice(0, 50);
-}
-
-const pad2 = (n: number) => String(n).padStart(2, '0');
-
-export function formatZonedDateTimeLocalInput(date: Date, timeZone: string = 'Europe/Moscow'): string {
-  const z = getZonedPartsInTimezone(date, timeZone || 'Europe/Moscow');
-  return `${z.year}-${pad2(z.month)}-${pad2(z.day)}T${pad2(z.hours)}:${pad2(z.minutes)}`;
-}
-
-function formatRuInTz(date: Date, timeZone: string = 'Europe/Moscow'): string {
-  return date.toLocaleString('ru-RU', { timeZone: timeZone || 'Europe/Moscow' });
-}
-
-/**
- * Вычисляет целевое время отложенной публикации относительно старта сценария T_start,
- * гарантируя T_pub >= T_start в указанном часовом поясе.
- */
-export function computeDynamicPublishSchedule(
-  config: Record<string, any>,
-  runStartedAt?: Date | string,
-  timeZone: string = 'Europe/Moscow'
-): {
-  mode: ScenarioPublishTimingMode;
-  scheduledForIso?: string;
-  adjustedReason?: string;
-  humanSummary: string;
-} {
-  const tz = String(timeZone || config?.timezone || 'Europe/Moscow').trim() || 'Europe/Moscow';
-  const mode: ScenarioPublishTimingMode = config?.publishTimingMode || 'immediate';
-  const parsedStart =
-    runStartedAt instanceof Date
-      ? runStartedAt
-      : runStartedAt
-      ? new Date(runStartedAt)
-      : new Date();
-  const safeStartDate = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
-  const startMs = safeStartDate.getTime();
-
-  if (mode === 'draft_only') {
-    return {
-      mode,
-      humanSummary: 'Только сохранение в черновики (ручная публикация автором)'
-    };
-  }
-
-  if (mode === 'immediate') {
-    return {
-      mode,
-      scheduledForIso: safeStartDate.toISOString(),
-      humanSummary: 'Сохранение в черновики и мгновенная публикация'
-    };
-  }
-
-  if (mode === 'delay_after_start') {
-    const addHours = Math.max(0, Number(config?.delayHours ?? config?.publishDelayHours ?? 2));
-    const addMinutes = Math.max(0, Number(config?.delayMinutesAfterStart ?? config?.publishDelayMinutes ?? 0));
-    const totalMs = Math.max(60 * 1000, (addHours * 60 + addMinutes) * 60 * 1000);
-    const target = new Date(startMs + totalMs);
-    return {
-      mode,
-      scheduledForIso: target.toISOString(),
-      humanSummary: `Через ${addHours > 0 ? `${addHours} ч. ` : ''}${addMinutes} мин. после старта (${formatRuInTz(target, tz)})`
-    };
-  }
-
-  const zonedNow = getZonedPartsInTimezone(safeStartDate, tz);
-
-  if (mode === 'same_day_time') {
-    const rawTime = String(config?.publishTimeOfDay || config?.publishExactTime || '14:00').trim();
-    const [hh, mm] = rawTime.split(':').map((n) => parseInt(n, 10));
-    const h = Number.isNaN(hh) ? 14 : hh;
-    const m = Number.isNaN(mm) ? 0 : mm;
-    let candidate = parseScheduleDateTimeInTimezone(
-      `${zonedNow.year}-${pad2(zonedNow.month)}-${pad2(zonedNow.day)}T${pad2(h)}:${pad2(m)}`,
-      tz
-    ) || new Date(safeStartDate);
-
-    let adjustedReason: string | undefined;
-    if (candidate.getTime() < startMs) {
-      const fallback = config?.sameDayFallback || config?.publishLateFallback || 'plus_15m';
-      if (fallback === 'plus_15m') {
-        candidate = new Date(startMs + 15 * 60 * 1000);
-        adjustedReason = 'Время дня уже прошло на момент старта — сдвинуто на +15 минут от старта';
-      } else {
-        const nextCal = new Date(Date.UTC(zonedNow.year, zonedNow.month - 1, zonedNow.day + 1));
-        candidate = parseScheduleDateTimeInTimezone(
-          `${nextCal.getUTCFullYear()}-${pad2(nextCal.getUTCMonth() + 1)}-${pad2(nextCal.getUTCDate())}T${pad2(h)}:${pad2(m)}`,
-          tz
-        ) || new Date(candidate.getTime() + 24 * 60 * 60 * 1000);
-        adjustedReason = 'Время дня уже прошло на момент старта — перенесено на следующий день';
-      }
-    }
-
-    return {
-      mode,
-      scheduledForIso: candidate.toISOString(),
-      adjustedReason,
-      humanSummary: `В ${rawTime} (${formatRuInTz(candidate, tz)})`
-    };
-  }
-
-  // offset_days_time
-  const offsetDays = Math.min(30, Math.max(1, Number(config?.offsetDays ?? config?.publishOffsetDays ?? 1)));
-  const rawTime = String(config?.publishTimeOfDay || config?.publishExactTime || '12:00').trim();
-  const [hh, mm] = rawTime.split(':').map((n) => parseInt(n, 10));
-  const targetCal = new Date(Date.UTC(zonedNow.year, zonedNow.month - 1, zonedNow.day + offsetDays));
-  let candidate = parseScheduleDateTimeInTimezone(
-    `${targetCal.getUTCFullYear()}-${pad2(targetCal.getUTCMonth() + 1)}-${pad2(targetCal.getUTCDate())}T${pad2(Number.isNaN(hh) ? 12 : hh)}:${pad2(Number.isNaN(mm) ? 0 : mm)}`,
-    tz
-  ) || new Date(startMs + offsetDays * 24 * 60 * 60 * 1000);
-  if (candidate.getTime() < startMs) {
-    candidate = new Date(startMs + 60 * 1000);
-  }
-
-  return {
-    mode: 'offset_days_time',
-    scheduledForIso: candidate.toISOString(),
-    humanSummary: `Через ${offsetDays} дн. в ${rawTime} (${formatRuInTz(candidate, tz)})`
-  };
-}
+export {
+  resolveImageNodeFnMode,
+  executeRichPartVisualNode,
+  isVisualGeneratorNodeType,
+  computeSingleNodeExecutionCost,
+  collectRecentAuthorHistory,
+  formatZonedDateTimeLocalInput,
+  computeDynamicPublishSchedule
+};
 
 /**
  * Собирает части Rich-сообщения (1..10) со встроенными картинками, слайдерами и коллажами в единый Rich Markdown
@@ -622,6 +391,7 @@ export async function executePublishPostNode(params: {
     runningContext.text = finalPostText;
   } else if (
     activeFormat === 'rich' &&
+    !runningContext.richAssembled &&
     Array.isArray(runningContext.imageUrls) &&
     runningContext.imageUrls.length > 1
   ) {
@@ -632,7 +402,7 @@ export async function executePublishPostNode(params: {
     if (!hasAnyMultiRichTag) {
       const normalizedImgs = runningContext.imageUrls
         .map((u: string) => normalizeProTalkMediaUrl(String(u || '').trim()))
-        .filter(Boolean);
+        .filter((u: string) => Boolean(u) && !finalPostText.includes(u));
       if (normalizedImgs.length >= 2) {
         const tagBlock = `<${richTag}>\n${normalizedImgs
           .map((u: string) => `![](${u})`)
@@ -921,6 +691,20 @@ export async function executePublishPostNode(params: {
       });
     }
 
+    if (sendRes.ok) {
+      const styleMetaObj = runningContext.styleMeta || {};
+      void recordTemplateExampleFromGeneration({
+        templateIds: [
+          styleMetaObj.styleId,
+          styleMetaObj.structureId,
+          styleMetaObj.imageStyleId,
+          scenarioMeta?.id
+        ],
+        text: finalPostText,
+        mediaUrls: finalUrls.length > 0 ? finalUrls : undefined
+      });
+    }
+
     return {
       output: {
         draftId: draftObj.id,
@@ -935,6 +719,9 @@ export async function executePublishPostNode(params: {
         channel: targetChannels.join(', '),
         title: finalTitle,
         text: finalPostText,
+        attachmentType: finalAttachmentType,
+        imageUrl: finalUrls[0] || '',
+        imageUrls: finalUrls,
         includeTitleInPost
       },
       message: sendRes.ok
@@ -986,6 +773,9 @@ export async function executePublishPostNode(params: {
       channel: targetChannels.join(', '),
       title: finalTitle,
       text: finalPostText,
+      attachmentType: finalAttachmentType,
+      imageUrl: finalUrls[0] || '',
+      imageUrls: finalUrls,
       includeTitleInPost
     },
     message: `Пост сохранен в черновики и поставлен в очередь на публикацию: ${scheduleCalc.humanSummary}`,

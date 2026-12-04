@@ -153,10 +153,20 @@ export async function listTemplatesFromDb(params?: {
     } catch {}
   }
 
+  const missingRichStyles =
+    (!cleanCat || cleanCat === 'post_style_rich') &&
+    !rawRows.some((r) => r.isSystem && r.category === 'post_style_rich');
   const hasStaleSystemStyle = rawRows.some(
-    (r) => r.isSystem && r.category === 'post_style' && (r.prompt.length < 1500 || !r.exampleText)
+    (r) =>
+      r.isSystem &&
+      (r.category === 'post_style' || r.category === 'post_style_rich') &&
+      (r.prompt.length < 1800 || !r.exampleText)
   );
-  if (!rawRows.some((r) => r.isSystem) || (!deepSystemTemplatesSyncedInProcess && hasStaleSystemStyle)) {
+  if (
+    !rawRows.some((r) => r.isSystem) ||
+    missingRichStyles ||
+    (!deepSystemTemplatesSyncedInProcess && hasStaleSystemStyle)
+  ) {
     deepSystemTemplatesSyncedInProcess = true;
     await ensureSystemTemplatesInRepo(db, true);
     rawRows = readMemRows();

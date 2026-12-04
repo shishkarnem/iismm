@@ -1315,6 +1315,8 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
       balance_free: initAdminBonus,
       referred_by: newUser.referredBy,
       referral_reward_balance: 0,
+      balance_time: newUser.createdAt,
+      tariff_accrued_at: newUser.createdAt,
       created_at: newUser.createdAt
     }).catch(() => null);
 
@@ -1614,6 +1616,8 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       balance_free: twaInitAdminBonus,
       tariff: newUser.tariff,
       role: newUser.role,
+      balance_time: newUser.createdAt,
+      tariff_accrued_at: newUser.createdAt,
       created_at: newUser.createdAt,
       last_login: newUser.lastLogin
     }).catch(() => null);
@@ -2843,6 +2847,8 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     referral_reward_balance: 0,
     email_marketing_consent: emailConsentInt,
     email_unsubscribe_token: emailUnsubscribeToken,
+    balance_time: newUser.createdAt,
+    tariff_accrued_at: newUser.createdAt,
     created_at: newUser.createdAt
   }).catch(() => null);
 
@@ -4826,23 +4832,35 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
   const pricing = await getPricingConfig(db);
   const postGenCost = pricing.textAi.postGeneration;
 
-  // 1. Check user balance (dynamic post generation cost)
+  // 1. Check user balance (dynamic post generation cost) from live DB buckets
   let user: any = null;
+  let dbUser: any = null;
+  let currentLiveBalance = 0;
   if (userId) {
-    user = DB.getUsers().find(u => u.id === userId);
-    if (user && postGenCost > 0) {
-      const currentBalance = user.balance || 0;
-      if (currentBalance < postGenCost) {
+    user = DB.getUsers().find(u => u.id === userId || String(u.telegramId) === String(userId));
+    dbUser = getUserByIdFromDb(db, String(user?.id || userId));
+    currentLiveBalance = dbUser
+      ? Math.max(
+          0,
+          Number(dbUser.balance_pay || 0) +
+            Number(dbUser.balance_start || 0) +
+            Number(dbUser.balance_ref || 0) +
+            Number(dbUser.balance_tarif || 0) +
+            Number(dbUser.balance_admin || 0)
+        )
+      : (user?.balance || 0);
+    if ((dbUser || user) && postGenCost > 0) {
+      if (currentLiveBalance < postGenCost) {
         // Send PM Telegram notification if telegramId exists
-        const notifyTgId = telegramId || user.telegramId;
+        const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
         if (notifyTgId) {
           await sendPrivateTelegramNotification(
             notifyTgId,
-            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию поста по теме "<b>${categoryName}</b>".\nСтоимость генерации: ${formatIirkyCount(postGenCost)}.\nВаш текущий баланс: ${formatIirkyCount(currentBalance)}.\n\nПожалуйста, пополните баланс в профиле!`
+            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию поста по теме "<b>${categoryName}</b>".\nСтоимость генерации: ${formatIirkyCount(postGenCost)}.\nВаш текущий баланс: ${formatIirkyCount(currentLiveBalance)}.\n\nПожалуйста, пополните баланс в профиле!`
           );
         }
         res.status(402).json({
-          error: `Недостаточно ИИрок на балансе! Стоимость генерации: ${formatIirkyCount(postGenCost)}. Ваш баланс: ${formatIirkyCount(currentBalance)}. Пополните баланс в профиле.`
+          error: `Недостаточно ИИрок на балансе! Стоимость генерации: ${formatIirkyCount(postGenCost)}. Ваш баланс: ${formatIirkyCount(currentLiveBalance)}. Пополните баланс в профиле.`
         });
         return;
       }
@@ -4920,18 +4938,28 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
     });
 
     // Deduct dynamic postGenCost ИИрок only upon confirmed success
-    let updatedBalance = user ? user.balance : undefined;
-    if (user && postGenCost > 0) {
-      const updatedUser = DB.updateUser(user.id, {
-        balance: Math.max(0, (user.balance || 0) - postGenCost)
+    let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
+    if ((dbUser || user) && postGenCost > 0) {
+      const targetUid = String(dbUser?.id || user?.id || userId);
+      const txRes = addTransactionWithBalanceUpdate(db, {
+        userId: targetUid,
+        type: 'cost',
+        balanceType: 'iirky',
+        amount: postGenCost,
+        description: `Генерация текста поста по теме «${String(categoryName).slice(0, 60)}»`,
+        status: 'completed'
       });
-      updatedBalance = updatedUser.balance;
+      updatedBalance = txRes.newBalances.balance;
+      savePgDB();
+      if (user) {
+        DB.updateUser(user.id, { balance: updatedBalance });
+      }
 
-      const notifyTgId = telegramId || user.telegramId;
+      const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
       if (notifyTgId) {
         await sendPrivateTelegramNotification(
           notifyTgId,
-          `✨ <b>ИИ-Промпт успешно сгенерирован!</b>\n\nТема: "<b>${category}</b>"\nСписано: ${formatIirkyCount(postGenCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`
+          `✨ <b>ИИ-Промпт успешно сгенерирован!</b>\n\nТема: "<b>${categoryName}</b>"\nСписано: ${formatIirkyCount(postGenCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`
         );
       }
     }
@@ -5203,22 +5231,34 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
   const pricing = await getPricingConfig(db);
   const imgCost = pricing.imageModels.legacyGenerateImage;
 
-  // 1. Check user balance (dynamic image cost)
+  // 1. Check user balance (dynamic image cost) from live DB buckets
   let user: any = null;
+  let dbUser: any = null;
+  let currentLiveBalance = 0;
   if (cleanUserId) {
     user = DB.getUsers().find(u => String(u.id) === String(cleanUserId) || String(u.telegramId) === String(cleanUserId));
-    if (user && imgCost > 0) {
-      const currentBalance = user.balance || 0;
-      if (currentBalance < imgCost) {
-        const notifyTgId = telegramId || user.telegramId;
+    dbUser = getUserByIdFromDb(db, String(user?.id || cleanUserId));
+    currentLiveBalance = dbUser
+      ? Math.max(
+          0,
+          Number(dbUser.balance_pay || 0) +
+            Number(dbUser.balance_start || 0) +
+            Number(dbUser.balance_ref || 0) +
+            Number(dbUser.balance_tarif || 0) +
+            Number(dbUser.balance_admin || 0)
+        )
+      : (user?.balance || 0);
+    if ((dbUser || user) && imgCost > 0) {
+      if (currentLiveBalance < imgCost) {
+        const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
         if (notifyTgId) {
           await sendPrivateTelegramNotification(
             notifyTgId,
-            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию изображения через ProTalk ИИ.\nСтоимость генерации: ${formatIirkyCount(imgCost)}.\nВаш баланс: ${formatIirkyCount(currentBalance)}.`
+            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию изображения через ProTalk ИИ.\nСтоимость генерации: ${formatIirkyCount(imgCost)}.\nВаш баланс: ${formatIirkyCount(currentLiveBalance)}.`
           );
         }
         res.status(402).json({
-          error: `Недостаточно ИИрок на балансе! Стоимость генерации картинки: ${formatIirkyCount(imgCost)}. Ваш баланс: ${formatIirkyCount(currentBalance)}.`
+          error: `Недостаточно ИИрок на балансе! Стоимость генерации картинки: ${formatIirkyCount(imgCost)}. Ваш баланс: ${formatIirkyCount(currentLiveBalance)}.`
         });
         return;
       }
@@ -5241,14 +5281,24 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
     const fileRecord: any = null;
 
     // 4. Deduct dynamic ИИрок only upon confirmed generation
-    let updatedBalance = user ? user.balance : undefined;
-    if (user && imgCost > 0) {
-      const updatedUser = DB.updateUser(user.id, {
-        balance: Math.max(0, (user.balance || 0) - imgCost)
+    let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
+    if ((dbUser || user) && imgCost > 0) {
+      const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+      const txRes = addTransactionWithBalanceUpdate(db, {
+        userId: targetUid,
+        type: 'cost',
+        balanceType: 'iirky',
+        amount: imgCost,
+        description: `Генерация изображения через ProTalk 621`,
+        status: 'completed'
       });
-      updatedBalance = updatedUser.balance;
+      updatedBalance = txRes.newBalances.balance;
+      savePgDB();
+      if (user) {
+        DB.updateUser(user.id, { balance: updatedBalance });
+      }
 
-      const notifyTgId = telegramId || user.telegramId;
+      const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
       if (notifyTgId) {
         await sendPrivateTelegramNotification(
           notifyTgId,
@@ -5297,7 +5347,16 @@ apiRouter.post('/protalk/analyze-style', async (req: Request, res: Response) => 
 
   // Check balance (dynamic styleAnalysis cost)
   let user: any = DB.getUsers().find(u => String(u.id) === String(cleanUserId) || String(u.telegramId) === String(cleanUserId));
-  const currentBalance = dbUser ? Number(dbUser.balance || 0) : (user?.balance || 0);
+  const currentBalance = dbUser
+    ? Math.max(
+        0,
+        Number(dbUser.balance_pay || 0) +
+          Number(dbUser.balance_start || 0) +
+          Number(dbUser.balance_ref || 0) +
+          Number(dbUser.balance_tarif || 0) +
+          Number(dbUser.balance_admin || 0)
+      )
+    : (user?.balance || 0);
   if (styleCost > 0 && currentBalance < styleCost) {
     res.status(402).json({
       error: `Недостаточно ИИрок на балансе! Создание стиля стоит ${formatIirkyCount(styleCost)}. Ваш баланс: ${formatIirkyCount(currentBalance)}.`
@@ -5324,6 +5383,7 @@ apiRouter.post('/protalk/analyze-style', async (req: Request, res: Response) => 
     }
 
     const savedStyle = await upsertUserPostStyleInDb({
+      category: req.body?.category === 'post_style_rich' || req.body?.messageFormat === 'rich' ? 'post_style_rich' : 'post_style',
       userId: cleanUserId,
       title: analysis.title || styleName || 'Фирменный стиль канала',
       desc: analysis.desc || 'Фирменный стиль на основе примеров канала',
@@ -5365,7 +5425,16 @@ apiRouter.post('/protalk/neuroplan', async (req: Request, res: Response) => {
   const cleanUserId = perm.resolved.userId || normalizeUserId(rawUid || '16926299042');
   const dbUser = getUserByIdFromDb(db, cleanUserId);
   let user: any = DB.getUsers().find(u => String(u.id) === String(cleanUserId) || String(u.telegramId) === String(cleanUserId));
-  const currentBalance = dbUser ? Number(dbUser.balance || 0) : (user?.balance || 0);
+  const currentBalance = dbUser
+    ? Math.max(
+        0,
+        Number(dbUser.balance_pay || 0) +
+          Number(dbUser.balance_start || 0) +
+          Number(dbUser.balance_ref || 0) +
+          Number(dbUser.balance_tarif || 0) +
+          Number(dbUser.balance_admin || 0)
+      )
+    : (user?.balance || 0);
   if (neuroplanCost > 0 && currentBalance < neuroplanCost) {
     res.status(402).json({
       error: `Недостаточно ИИрок на балансе! Генерация Нейроплана стоит ${formatIirkyCount(neuroplanCost)}. Ваш баланс: ${formatIirkyCount(currentBalance)}.`
@@ -6534,11 +6603,22 @@ apiRouter.post('/scenarios/ai-parse-schedule', async (req: Request, res: Respons
       DB.getUsers().find((u) => u.role === 'admin');
 
     const sqlDbForCost = await getPgDB();
+    const dbUserForCost = getUserByIdFromDb(sqlDbForCost, String(user?.id || cleanUserId));
+    const currentLiveBal = dbUserForCost
+      ? Math.max(
+          0,
+          Number(dbUserForCost.balance_pay || 0) +
+            Number(dbUserForCost.balance_start || 0) +
+            Number(dbUserForCost.balance_ref || 0) +
+            Number(dbUserForCost.balance_tarif || 0) +
+            Number(dbUserForCost.balance_admin || 0)
+        )
+      : (user?.balance || 0);
     const pricing = await getPricingConfig(sqlDbForCost);
     const cost = pricing.textAi.scheduleAiFill;
-    if (user && cost > 0 && (user.balance || 0) < cost) {
+    if ((dbUserForCost || user) && cost > 0 && currentLiveBal < cost) {
       res.status(402).json({
-        error: `Недостаточно Иирок для ИИ-заполнения расписания (требуется ${formatIirkyCount(cost)}, баланс: ${user.balance || 0}).`
+        error: `Недостаточно Иирок для ИИ-заполнения расписания (требуется ${formatIirkyCount(cost)}, баланс: ${currentLiveBal}).`
       });
       return;
     }
@@ -6549,21 +6629,23 @@ apiRouter.post('/scenarios/ai-parse-schedule', async (req: Request, res: Respons
       userId: cleanUserId
     });
 
-    let newBalance = user?.balance;
-    if (user && cost > 0) {
-      const updatedUser = DB.updateUser(user.id, {
-        balance: Math.max(0, (user.balance || 0) - cost)
+    let newBalance = currentLiveBal;
+    if ((dbUserForCost || user) && cost > 0) {
+      const targetUid = String(dbUserForCost?.id || user?.id || cleanUserId);
+      const txRes = addTransactionWithBalanceUpdate(sqlDbForCost, {
+        userId: targetUid,
+        type: 'cost',
+        balanceType: 'iirky',
+        amount: cost,
+        description: 'ИИ-заполнение расписания сценария',
+        status: 'completed',
+        txId: `tx_sched_${Date.now()}`
       });
-      newBalance = updatedUser.balance;
-      try {
-        const sqlDb = await getPgDB();
-        sqlDb.run(
-          `INSERT INTO transactions (id, user_id, type, balance_type, amount, description, status, created_at)
-           VALUES (?, ?, 'cost', 'iirky', ?, 'ИИ-заполнение расписания сценария', 'completed', ?)`,
-          [`tx_sched_${Date.now()}`, user.id, -cost, new Date().toISOString()]
-        );
-        savePgDB();
-      } catch {}
+      newBalance = txRes.newBalances.balance;
+      savePgDB();
+      if (user) {
+        DB.updateUser(user.id, { balance: newBalance });
+      }
     }
 
     res.json({
@@ -6612,11 +6694,22 @@ apiRouter.post('/scenarios/generate-inline-buttons', async (req: Request, res: R
       DB.getUsers().find((u) => u.role === 'admin');
 
     const sqlDbForCost = await getPgDB();
+    const dbUserForCost = getUserByIdFromDb(sqlDbForCost, String(user?.id || cleanUserId));
+    const currentLiveBal = dbUserForCost
+      ? Math.max(
+          0,
+          Number(dbUserForCost.balance_pay || 0) +
+            Number(dbUserForCost.balance_start || 0) +
+            Number(dbUserForCost.balance_ref || 0) +
+            Number(dbUserForCost.balance_tarif || 0) +
+            Number(dbUserForCost.balance_admin || 0)
+        )
+      : (user?.balance || 0);
     const pricing = await getPricingConfig(sqlDbForCost);
     const cost = pricing.textAi.inlineButtons;
-    if (user && cost > 0 && (user.balance || 0) < cost) {
+    if ((dbUserForCost || user) && cost > 0 && currentLiveBal < cost) {
       res.status(402).json({
-        error: `Недостаточно Иирок для генерации кнопок (требуется ${formatIirkyCount(cost)}, баланс: ${user.balance || 0}).`
+        error: `Недостаточно Иирок для генерации кнопок (требуется ${formatIirkyCount(cost)}, баланс: ${currentLiveBal}).`
       });
       return;
     }
@@ -6639,21 +6732,23 @@ apiRouter.post('/scenarios/generate-inline-buttons', async (req: Request, res: R
       userId: cleanUserId
     });
 
-    let newBalance = user?.balance;
-    if (user && cost > 0) {
-      const updatedUser = DB.updateUser(user.id, {
-        balance: Math.max(0, (user.balance || 0) - cost)
+    let newBalance = currentLiveBal;
+    if ((dbUserForCost || user) && cost > 0) {
+      const targetUid = String(dbUserForCost?.id || user?.id || cleanUserId);
+      const txRes = addTransactionWithBalanceUpdate(sqlDbForCost, {
+        userId: targetUid,
+        type: 'cost',
+        balanceType: 'iirky',
+        amount: cost,
+        description: 'Генерация инлайн-кнопок по тексту поста',
+        status: 'completed',
+        txId: `tx_btns_${Date.now()}`
       });
-      newBalance = updatedUser.balance;
-      try {
-        const sqlDb = await getPgDB();
-        sqlDb.run(
-          `INSERT INTO transactions (id, user_id, type, balance_type, amount, description, status, created_at)
-           VALUES (?, ?, 'cost', 'iirky', ?, 'Генерация инлайн-кнопок по тексту поста', 'completed', ?)`,
-          [`tx_btns_${Date.now()}`, user.id, -cost, new Date().toISOString()]
-        );
-        savePgDB();
-      } catch {}
+      newBalance = txRes.newBalances.balance;
+      savePgDB();
+      if (user) {
+        DB.updateUser(user.id, { balance: newBalance });
+      }
     }
 
     res.json({

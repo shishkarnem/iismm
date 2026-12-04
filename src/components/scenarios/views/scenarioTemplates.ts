@@ -175,7 +175,7 @@ export function createDefaultWorkflow(
           styleHint: starter.visualStylePrompt,
           imageCount: 1,
           mediaType: 'photo',
-          aspectRatio: '16:9',
+          aspectRatio: isComic ? '4:5' : '16:9',
           size: '1024x1024',
           quality: 'auto',
           output_format: 'png'
@@ -210,10 +210,11 @@ export function createDefaultWorkflow(
           postStyle: styleLabel,
           scenarioId: starter.id,
           richLayoutPreset: starter.layoutPreset || 'step_by_step_guide',
+          maxCharsRich: starter.maxChars,
           richUseSubheadings: true,
           richUseBoldItalic: true,
           richUseBlockquote: true,
-          richUseChecklist: true,
+          richUseChecklist: !isComic,
           richUseDividers: true
         }
       },
@@ -336,6 +337,7 @@ export function createDefaultWorkflow(
           postStyle: styleLabel,
           scenarioId: starter.id,
           richLayoutPreset: starter.layoutPreset || 'editorial_longread',
+          maxCharsRich: starter.maxChars,
           richUseSubheadings: true,
           richUseBoldItalic: true,
           richUseBlockquote: true,

@@ -167,20 +167,22 @@ export function initUsersTable(db: Database) {
     );
   } catch (e) {}
 
-  // Recalculate and migrate legacy balances for existing users: balance_admin contributes to balance_free
+  // Ensure null balance fields default cleanly to 0 without overwriting spent balances
   try {
     db.run(`
       UPDATE users 
       SET 
-        balance_start = CASE WHEN balance_start IS NULL THEN 0 ELSE balance_start END,
-        balance_pay = CASE WHEN balance_pay IS NULL THEN 0 ELSE balance_pay END,
-        balance_ref = CASE WHEN balance_ref IS NULL THEN 0 ELSE balance_ref END,
-        balance_tarif = CASE WHEN balance_tarif IS NULL THEN 0 ELSE balance_tarif END,
-        balance_admin = CASE WHEN balance_admin IS NULL THEN 0 ELSE balance_admin END,
-        balance_free = (COALESCE(balance_start, 0) + COALESCE(balance_ref, 0) + COALESCE(balance_tarif, 0) + COALESCE(balance_admin, 0)),
-        balance = (COALESCE(balance_pay, 0) + (COALESCE(balance_start, 0) + COALESCE(balance_ref, 0) + COALESCE(balance_tarif, 0) + COALESCE(balance_admin, 0))),
-        balance_cost = CASE WHEN balance_cost IS NULL THEN 0 ELSE balance_cost END
-      WHERE 1=1;
+        balance_start = COALESCE(balance_start, 0),
+        balance_pay = COALESCE(balance_pay, 0),
+        balance_ref = COALESCE(balance_ref, 0),
+        balance_tarif = COALESCE(balance_tarif, 0),
+        balance_admin = COALESCE(balance_admin, 0),
+        balance_free = COALESCE(balance_free, 0),
+        balance = COALESCE(balance, 0),
+        balance_cost = COALESCE(balance_cost, 0)
+      WHERE balance_start IS NULL OR balance_pay IS NULL OR balance_ref IS NULL
+         OR balance_tarif IS NULL OR balance_admin IS NULL OR balance_free IS NULL
+         OR balance IS NULL OR balance_cost IS NULL;
     `);
   } catch (e) {}
 
@@ -368,11 +370,11 @@ export function reconcileAllUserBalancesFromTransactions(db: Database): { update
       // Replay transactions sequentially so monthly 'tarif' resets don't get double-deducted by older 'cost' entries
       let b_start = 0;
       let b_ref = 0;
-      let b_tarif = txs.some(t => String(t.type || '').toLowerCase() === 'tarif') ? 0 : 300;
+      let b_tarif = 0;
       let b_pay = 0;
       let b_admin = 0;
       let costSum = 0;
-      let lastTime: string | null = null;
+      let lastTime: string | null = u.created_at || null;
       const maxAllowedStart = (hasTg && hasEm) ? 600 : 300;
 
       for (const t of txs) {
@@ -757,8 +759,8 @@ export function insertDefaultUserInDb(db: Database, user: UserRecord) {
           photo_url, profile_link, bio, is_premium, language_code, phone, allows_write_to_pm,
           latitude, longitude, referred_by, utm_source, utm_medium, utm_campaign,
           balance, balance_free, balance_pay, balance_start, balance_ref, balance_tarif, balance_admin, balance_cost, balance_time,
-          status, tariff, created_at, last_login
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          status, tariff, tariff_accrued_at, created_at, last_login
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           finalId,
           user.email || '',
@@ -792,6 +794,7 @@ export function insertDefaultUserInDb(db: Database, user: UserRecord) {
           createdAt,
           user.status || 'Активный',
           initialTariff,
+          createdAt,
           createdAt,
           user.last_login || createdAt
         ]

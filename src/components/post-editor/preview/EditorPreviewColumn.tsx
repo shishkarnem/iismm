@@ -19,9 +19,16 @@ import { InlineButtonRow } from '../../../types';
 import { extractFirstUrl } from '../core/editorTypesAndTemplates';
 import { TelegramLinkPreviewMockup } from './InlineFormattedRenderer';
 import { RichPreviewRenderer } from './RichPreviewRenderer';
+import { RichAudioPreview, RichDocumentPreview, RichVideoPreview } from './RichButtonsAndMediaPreview';
+import { CachedMediaImage } from '../../CachedMediaImage';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../../ui-kit/ResponsiveActionBtn';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
 import { hasTitleOrHeadingInBody } from '../../../utils/formatting/postTitleAndTagHelpers';
+import {
+  AttachmentKind,
+  resolveExternalAttachmentList,
+  resolveRichExternalAttachmentDisplay
+} from '../../../utils/formatting/richAttachmentPreviewSync';
 
 function countEditorRichMedia(text: string): number {
   if (!text) return 0;
@@ -109,7 +116,34 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   const showExternalTitle = includeTitleInPost === true && Boolean(title.trim()) && !hasHeadingInText;
   const currentChars = (showExternalTitle ? title.trim().length + 2 : 0) + previewPostText.length;
   const isOverLimit = currentChars > charLimit;
-  const richMediaCount = isRich ? countEditorRichMedia(previewPostText) : 0;
+
+  const richExternalDisplay = isRich
+    ? resolveRichExternalAttachmentDisplay({
+        postText: previewPostText,
+        attachmentType: attachmentType as AttachmentKind,
+        attachmentUrl,
+        attachmentUrls
+      })
+    : null;
+  const v2ExternalList = !isRich
+    ? resolveExternalAttachmentList(attachmentType as AttachmentKind, attachmentUrl, attachmentUrls)
+    : null;
+
+  const showExternalAttachment = isRich
+    ? Boolean(richExternalDisplay?.shouldRender)
+    : attachmentType !== 'none';
+  const effectivePreviewAttachmentType = isRich
+    ? richExternalDisplay?.effectiveType || 'none'
+    : v2ExternalList?.effectiveType || attachmentType;
+  const effectivePreviewAttachmentUrls = isRich
+    ? richExternalDisplay?.urls || []
+    : v2ExternalList?.urls || [];
+  const effectivePrimaryUrl = effectivePreviewAttachmentUrls[0] || attachmentUrl;
+
+  const richMediaCount = isRich
+    ? countEditorRichMedia(previewPostText) +
+      (richExternalDisplay?.shouldRender ? richExternalDisplay.urls.length : 0)
+    : 0;
 
   return (
     <div className="space-y-4 lg:sticky lg:top-4 min-w-0">
@@ -173,78 +207,95 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
 
           {/* Telegram Message Bubble */}
           <div className="rounded-2xl bg-white/80 border border-pink-300/70 p-3.5 sm:p-4 shadow-sm space-y-3 min-w-0">
-            {/* Media Attachment Preview for V2 */}
-            {!isRich && attachmentType !== 'none' && (
-              <div className="rounded-xl overflow-hidden border border-pink-300/70 bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90">
-                {attachmentType === 'photo' && attachmentUrl && (
-                  <img src={attachmentUrl} alt="Обложка поста" className="w-full max-h-72 object-cover" />
-                )}
-                {attachmentType === 'album' && attachmentUrls.length > 0 && (
-                  <div className="grid grid-cols-2 gap-1.5 p-1.5">
-                    {attachmentUrls.slice(0, 10).map((url, idx) =>
-                      isVideoMediaUrl(url) ? (
+            {/* Media Attachment Preview for BOTH V2 and Rich */}
+            {showExternalAttachment && effectivePreviewAttachmentType !== 'none' && (
+              isRich && effectivePreviewAttachmentType === 'video' && effectivePrimaryUrl ? (
+                <RichVideoPreview url={effectivePrimaryUrl} caption="Видеоролик поста" />
+              ) : isRich &&
+                (effectivePreviewAttachmentType === 'audio' || effectivePreviewAttachmentType === 'voice') &&
+                effectivePrimaryUrl ? (
+                <RichAudioPreview
+                  url={effectivePrimaryUrl}
+                  isVoice={effectivePreviewAttachmentType === 'voice'}
+                />
+              ) : isRich && effectivePreviewAttachmentType === 'document' && effectivePrimaryUrl ? (
+                <RichDocumentPreview url={effectivePrimaryUrl} />
+              ) : (
+                <div className="rounded-xl overflow-hidden border border-pink-300/70 bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90">
+                  {effectivePreviewAttachmentType === 'photo' && effectivePrimaryUrl && (
+                    <CachedMediaImage
+                      src={effectivePrimaryUrl}
+                      alt="Обложка поста"
+                      className="w-full max-h-72 object-contain mx-auto bg-white/60"
+                    />
+                  )}
+                  {effectivePreviewAttachmentType === 'album' && effectivePreviewAttachmentUrls.length > 0 && (
+                    <div className="grid grid-cols-2 gap-1.5 p-1.5">
+                      {effectivePreviewAttachmentUrls.slice(0, 10).map((url, idx) =>
+                        isVideoMediaUrl(url) ? (
+                          <video
+                            key={`${url}_${idx}`}
+                            src={url}
+                            controls
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-28 object-cover rounded-lg"
+                          />
+                        ) : (
+                          <CachedMediaImage
+                            key={`${url}_${idx}`}
+                            src={url}
+                            alt={`Слайд ${idx + 1}`}
+                            className="w-full h-28 object-cover rounded-lg"
+                          />
+                        )
+                      )}
+                    </div>
+                  )}
+                  {effectivePreviewAttachmentType === 'video' && effectivePrimaryUrl && (
+                    <video src={effectivePrimaryUrl} controls className="w-full max-h-64 object-contain" />
+                  )}
+                  {effectivePreviewAttachmentType === 'video_note' && (
+                    <div className="p-4 flex flex-col items-center justify-center gap-2">
+                      {effectivePrimaryUrl ? (
                         <video
-                          key={`${url}_${idx}`}
-                          src={url}
+                          src={effectivePrimaryUrl}
                           controls
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="w-full h-28 object-cover rounded-lg"
+                          className="w-44 h-44 rounded-full object-cover border-2 border-pink-400 shadow-md"
                         />
                       ) : (
-                        <img
-                          key={`${url}_${idx}`}
-                          src={url}
-                          alt={`Слайд ${idx + 1}`}
-                          className="w-full h-28 object-cover rounded-lg"
-                        />
-                      )
-                    )}
-                  </div>
-                )}
-                {attachmentType === 'video' && attachmentUrl && (
-                  <video src={attachmentUrl} controls className="w-full max-h-64 object-contain" />
-                )}
-                {attachmentType === 'video_note' && (
-                  <div className="p-4 flex flex-col items-center justify-center gap-2">
-                    {attachmentUrl ? (
-                      <video
-                        src={attachmentUrl}
-                        controls
-                        className="w-44 h-44 rounded-full object-cover border-2 border-pink-400 shadow-md"
-                      />
-                    ) : (
-                      <div className="flex items-center gap-2 text-[14px] text-slate-700">
-                        <Video size={18} className="text-pink-600" />
-                        <span>Видеокружок появится после указания ссылки</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {(attachmentType === 'audio' || attachmentType === 'voice') && (
-                  <div className="p-3 flex items-center gap-2.5">
-                    {attachmentType === 'voice' ? (
-                      <Mic size={18} className="text-pink-600 shrink-0" />
-                    ) : (
-                      <Music size={18} className="text-pink-600 shrink-0" />
-                    )}
-                    {attachmentUrl ? (
-                      <audio src={attachmentUrl} controls className="w-full" />
-                    ) : (
-                      <span className="text-[14px] text-slate-700">
-                        {attachmentType === 'voice' ? 'Голосовое сообщение' : 'Аудиофайл'}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {attachmentType === 'document' && (
-                  <div className="p-3 flex items-center gap-2.5 text-[14px] text-slate-800 font-medium">
-                    <FileText size={18} className="text-pink-600 shrink-0" />
-                    <span className="truncate">{attachmentUrl || 'Документ прикреплен к посту'}</span>
-                  </div>
-                )}
-              </div>
+                        <div className="flex items-center gap-2 text-[14px] text-slate-700">
+                          <Video size={18} className="text-pink-600" />
+                          <span>Видеокружок появится после указания ссылки</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(effectivePreviewAttachmentType === 'audio' || effectivePreviewAttachmentType === 'voice') && (
+                    <div className="p-3 flex items-center gap-2.5">
+                      {effectivePreviewAttachmentType === 'voice' ? (
+                        <Mic size={18} className="text-pink-600 shrink-0" />
+                      ) : (
+                        <Music size={18} className="text-pink-600 shrink-0" />
+                      )}
+                      {effectivePrimaryUrl ? (
+                        <audio src={effectivePrimaryUrl} controls className="w-full" />
+                      ) : (
+                        <span className="text-[14px] text-slate-700">
+                          {effectivePreviewAttachmentType === 'voice' ? 'Голосовое сообщение' : 'Аудиофайл'}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {effectivePreviewAttachmentType === 'document' && (
+                    <div className="p-3 flex items-center gap-2.5 text-[14px] text-slate-800 font-medium">
+                      <FileText size={18} className="text-pink-600 shrink-0" />
+                      <span className="truncate">{effectivePrimaryUrl || 'Документ прикреплен к посту'}</span>
+                    </div>
+                  )}
+                </div>
+              )
             )}
 
             {/* Post Title (suppressed when includeTitleInPost is false or postText already begins with heading) */}

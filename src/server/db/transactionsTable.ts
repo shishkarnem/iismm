@@ -80,19 +80,21 @@ export interface AddTransactionParams {
   comment?: string;
   status?: string;
   createdAt?: string;
+  txId?: string;
 }
 
 export function addTransactionWithBalanceUpdate(
   db: Database,
   params: AddTransactionParams
 ): { transaction: TransactionRecord; newBalances: any } {
-  const txId = `tx_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+  const txId = params.txId || `tx_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   const createdAt = params.createdAt || new Date().toISOString();
   const status = params.status || 'Завершено';
   const balanceType = params.balanceType || (params.type === 'pay' ? 'pay' : params.type === 'admin' ? 'admin' : 'free');
   const comment = params.comment || '';
   const description = params.description || 'Транзакция';
-  const amount = Number(params.amount) || 0;
+  const rawAmt = Number(params.amount) || 0;
+  const amount = params.type === 'cost' ? (rawAmt === 0 ? 0 : -Math.abs(rawAmt)) : rawAmt;
   const userId = params.userId;
 
   // 1. Insert into transactions

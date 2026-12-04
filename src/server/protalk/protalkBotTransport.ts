@@ -158,6 +158,15 @@ export function isAiErrorResponse(text: unknown): string | null {
     }
   }
 
+  if (
+    trimmed.length < 240 &&
+    /^\s*привет[!.]?\s*(?:я\s*(?:ииsmm|ии-?smm|прохор)|чем\s*могу\s*помочь)[^.!?\n]*[.!]?\s*(?:с\s*чего\s*начн[её]м\??|чем\s*помочь\??|о\s*ч[её]м\s*поговорим\??)?\s*$/i.test(
+      trimmed
+    )
+  ) {
+    return 'ProTalk bot returned welcome greeting instead of output';
+  }
+
   if (/^\s*<!doctype html/i.test(trimmed) || /^\s*<html[\s>]/i.test(trimmed)) {
     if (/502|503|504|bad gateway|error|cloudflare/i.test(trimmed)) {
       return 'HTTP gateway HTML error response';

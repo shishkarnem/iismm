@@ -428,7 +428,8 @@ export async function executeSingleScenarioNode(params: {
               String(config.stylePromptOverride || ''),
               textMacroVars
             ).trim(),
-            userId: cleanUserId
+            userId: cleanUserId,
+            messageFormat: format
           })
         : null;
 
@@ -547,6 +548,7 @@ export async function executeSingleScenarioNode(params: {
     runningContext.title = finalTitle;
     runningContext.topic = runningContext.topic || finalTitle;
     runningContext.text = cleanedText;
+    runningContext.maxChars = maxChars;
     runningContext.messageFormat = format;
     runningContext.includeTitleInPost = false;
     const effectiveStyleId =

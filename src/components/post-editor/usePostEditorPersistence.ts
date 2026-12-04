@@ -1,6 +1,6 @@
 import { InlineButtonRow, ScheduleFrequency } from '../../types';
 import { ensureTitleHeadingInPostText } from './core/editorTypesAndTemplates';
-import { POST_STYLES } from './core/postStylesData';
+import { resolveStyleSwitchForFormat } from './core/postStylesData';
 import { PostAttachmentType } from './sections/EditorAttachmentsSection';
 import { GenerateAiButtonsPayload } from './sections/EditorInlineButtonsSection';
 import { PostStructureFlags } from '../post-generator/UnifiedPostGeneratorPanel';
@@ -52,23 +52,33 @@ export function buildHydratedDraftPatch(
     ts.exactDateTime || found.scheduledTime || ''
   );
   const fm = found.styleMeta || {};
+  const resolvedMsgFmt = (found.messageFormat === 'rich' ? 'rich' : 'markdown_v2') as 'rich' | 'markdown_v2';
   const stylePreset =
     fm.styleId || found.styleId || fm.structureId || fm.imageStyleId
-      ? {
-          styleId: String(fm.styleId || found.styleId || POST_STYLES[0]?.id || 'life_incident'),
-          styleTitle: fm.styleTitle || found.styleTitle,
-          stylePrompt: fm.stylePrompt || '',
-          structureId: fm.structureId || found.structureId,
-          scenarioId: fm.scenarioId || found.scenarioId,
-          imageStyleId: fm.imageStyleId || found.imageStyleId
-        }
+      ? (() => {
+          const switched = resolveStyleSwitchForFormat({
+            styleId: String(fm.styleId || found.styleId || ''),
+            styleTitle: fm.styleTitle || found.styleTitle,
+            stylePrompt: fm.stylePrompt || '',
+            structureId: fm.structureId || found.structureId,
+            targetFormat: resolvedMsgFmt
+          });
+          return {
+            styleId: switched.styleId,
+            styleTitle: switched.styleTitle || fm.styleTitle || found.styleTitle,
+            stylePrompt: String(fm.stylePrompt || '').trim() || switched.stylePrompt,
+            structureId: switched.structureId,
+            scenarioId: fm.scenarioId || found.scenarioId,
+            imageStyleId: fm.imageStyleId || found.imageStyleId
+          };
+        })()
       : null;
 
   return {
     title: found.title || '',
     topic: (found.category || 'Блог').trim(),
     postText: found.postText || '',
-    messageFormat: (found.messageFormat === 'rich' ? 'rich' : 'markdown_v2') as 'rich' | 'markdown_v2',
+    messageFormat: resolvedMsgFmt,
     requestTemplate: found.requestTemplate || '',
     imagePrompt: found.imagePrompt || '',
     linkPreviewEnabled: found.linkPreviewEnabled !== false,
@@ -255,6 +265,9 @@ export function createPostEditorPersistenceHandlers(args: UsePostEditorPersisten
     return {
       ...(cleanStyleId ? { styleId: cleanStyleId } : {}),
       ...(args.styleTitle ? { styleTitle: args.styleTitle } : {}),
+      ...(cleanStyleId
+        ? { styleCategory: args.messageFormat === 'rich' ? 'post_style_rich' : 'post_style' }
+        : {}),
       ...(args.stylePrompt ? { stylePrompt: args.stylePrompt } : {}),
       ...(cleanStructureId ? { structureId: cleanStructureId } : {}),
       ...(cleanScenarioId ? { scenarioId: cleanScenarioId } : {}),

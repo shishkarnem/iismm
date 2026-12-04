@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { MarkdownRendererProps, getInlineButtonStyleClasses } from './markdownTypesAndUtils';
 import { renderMediaAttachment, renderRichMode, renderV2Mode } from './markdownRenderers';
+import { AttachmentKind, resolveRichExternalAttachmentDisplay } from '../../utils/formatting/richAttachmentPreviewSync';
 
 export function MarkdownRenderer({
   content,
@@ -43,10 +44,27 @@ export function MarkdownRenderer({
   }
 
   const hasImageOrMedia = /!\[.*?\]|\[[\u200B\s]*\]\s*\(https?:|<tg-collage|<tg-slideshow/i.test(rawText);
+  const richExternalAttachment =
+    resolvedFormat === 'rich'
+      ? resolveRichExternalAttachmentDisplay({
+          postText: rawText,
+          attachmentType: attachmentType as AttachmentKind,
+          attachmentUrl,
+          attachmentUrls
+        })
+      : null;
+  const showExternalMedia =
+    resolvedFormat === 'rich' ? Boolean(richExternalAttachment?.shouldRender) : true;
+  const externalMediaType =
+    resolvedFormat === 'rich' && richExternalAttachment
+      ? richExternalAttachment.effectiveType
+      : attachmentType;
+  const externalMediaUrls =
+    resolvedFormat === 'rich' && richExternalAttachment ? richExternalAttachment.urls : mediaList;
 
   return (
     <div className="space-y-3 font-sans leading-relaxed text-slate-800 tracking-normal select-text text-[14px]">
-      {renderMediaAttachment(attachmentType, mediaList, isCompact)}
+      {showExternalMedia && renderMediaAttachment(externalMediaType, externalMediaUrls, isCompact)}
 
       {rawCleanText && (
         <div className={`${resolvedFormat === 'rich' && isCompact && maxLines && !hasImageOrMedia ? `line-clamp-${maxLines}` : ''} space-y-2`}>

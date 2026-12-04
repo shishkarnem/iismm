@@ -177,14 +177,13 @@ async function getUserTotalIirkyBalance(userId: string): Promise<number> {
     let total = 0;
     if (stmt.step()) {
       const u = stmt.getAsObject() as any;
-      const sum =
+      const bucketSum =
         Number(u.balance_pay || 0) +
-        Number(u.balance_free || 0) +
         Number(u.balance_start || 0) +
         Number(u.balance_ref || 0) +
         Number(u.balance_tarif || 0) +
         Number(u.balance_admin || 0);
-      total = sum > 0 ? sum : Number(u.balance || 0);
+      total = Math.max(0, bucketSum);
     }
     stmt.free();
     return total;

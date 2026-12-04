@@ -11,8 +11,9 @@ import {
   FileText
 } from 'lucide-react';
 import {
-  POST_STYLES,
+  ALL_SYSTEM_POST_STYLES,
   PostStyleItem,
+  getPostStylesForFormat,
   CHAR_LIMIT_OPTIONS_V2,
   CHAR_LIMIT_OPTIONS_V2_MEDIA,
   CHAR_LIMIT_OPTIONS_RICH
@@ -103,13 +104,27 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
       .catch(() => {});
   }, [activeUserId]);
 
-  const allStyles = useMemo(() => [...POST_STYLES, ...customStyles], [customStyles]);
+  const activeStyleCat: 'post_style' | 'post_style_rich' =
+    previewFormatTab === 'rich' ? 'post_style_rich' : 'post_style';
+  const formatCustomStyles = useMemo(
+    () =>
+      customStyles.filter((cs) => {
+        const cat = cs.category || (cs.id.startsWith('custom_rich_') ? 'post_style_rich' : 'post_style');
+        return cat === activeStyleCat;
+      }),
+    [customStyles, activeStyleCat]
+  );
+  const allStyles = useMemo(
+    () => [...getPostStylesForFormat(previewFormatTab), ...formatCustomStyles],
+    [previewFormatTab, formatCustomStyles]
+  );
   const isNoneStyle = config?.postStyleId === 'none' || config?.postStyle === 'Не выбрано';
   const selectedStyle = useMemo(() => {
     if (isNoneStyle) return null;
-    const targetId = String(config?.postStyleId || config?.postStyle || 'expert');
+    const targetId = String(config?.postStyleId || config?.postStyle || '');
     return (
       allStyles.find((s) => s.id === targetId || s.title === targetId) ||
+      ALL_SYSTEM_POST_STYLES.find((s) => s.id === targetId || s.title === targetId) ||
       allStyles[0]
     );
   }, [allStyles, isNoneStyle, config?.postStyleId, config?.postStyle]);
@@ -177,11 +192,12 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
     const existingCustom = selectedStyle ? customStyles.find((s) => s.id === selectedStyle.id) : undefined;
     const targetId = existingCustom
       ? existingCustom.id
-      : `custom_${baseStyle.id}_${Date.now()}`;
+      : `custom_${activeStyleCat === 'post_style_rich' ? 'rich_' : ''}${baseStyle.id}_${Date.now()}`;
     const savedItem: PostStyleItem = existingCustom
-      ? { ...existingCustom, prompt: cleanPrompt, isCustom: true }
+      ? { ...existingCustom, category: existingCustom.category || activeStyleCat, prompt: cleanPrompt, isCustom: true }
       : {
           id: targetId,
+          category: activeStyleCat,
           title: isNoneStyle ? '✨ Свой стиль' : `✨ ${baseStyle.title} (свой)`,
           desc: 'Авторский стиль оформления для сценариев и постов',
           prompt: cleanPrompt,
@@ -202,6 +218,8 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: savedItem.id,
+        category: activeStyleCat,
+        messageFormat: previewFormatTab,
         userId: String(activeUserId || 'global'),
         title: savedItem.title,
         desc: savedItem.desc,
@@ -363,17 +381,23 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
         </div>
 
         <TemplateTilePicker
-          category="post_style"
+          category={activeStyleCat}
+          defaultNewCategory={activeStyleCat}
           userId={activeUserId}
           selectedId={isNoneStyle ? 'none' : selectedStyle?.id || allStyles[0].id}
-          title="Живой стиль подачи текста"
+          title={previewFormatTab === 'rich' ? 'Живой стиль статьи Rich' : 'Живой стиль поста v2'}
           noneOptionLabel="Не выбрано (свободная подача)"
           columns={2}
           collapsible
           defaultExpanded={false}
-          extraItems={customStyles.map((cs) => ({
+          activePromptOverride={String(config?.stylePromptOverride || '')}
+          onEditPromptClick={() => {
+            setDraftStylePrompt(String(config?.stylePromptOverride || selectedStyle?.prompt || ''));
+            setIsEditingStylePrompt((prev) => !prev);
+          }}
+          extraItems={formatCustomStyles.map((cs) => ({
             id: cs.id,
-            category: 'post_style' as const,
+            category: activeStyleCat,
             userId: cs.userId,
             title: cs.title,
             description: cs.desc,
@@ -906,6 +930,7 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
           isOpen={isAnalyzerOpen}
           onClose={() => setIsAnalyzerOpen(false)}
           userId={activeUserId}
+          messageFormat={previewFormatTab}
           hasRazgonTariff={true}
           onStyleCreated={(created) => {
             const deduped = [...customStyles.filter((s) => s.id !== created.id), created];

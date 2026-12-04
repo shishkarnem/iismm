@@ -150,6 +150,28 @@ export function isTableDelimiterRow(lineStr?: string): boolean {
   return true;
 }
 
+const SAFE_ENTITY_MAP: Record<string, string> = {
+  '&quot;': '"',
+  '&#39;': "'",
+  '&#x27;': "'",
+  '&apos;': "'",
+  '&laquo;': '«',
+  '&raquo;': '»',
+  '&mdash;': '—',
+  '&ndash;': '–',
+  '&hellip;': '…',
+  '&nbsp;': ' ',
+  '&amp;': '&'
+};
+
+function decodeSafeHtmlEntities(str: string): string {
+  if (!str || !str.includes('&')) return str;
+  return str.replace(
+    /&(?:quot|#39|#x27|apos|laquo|raquo|mdash|ndash|hellip|nbsp|amp);/gi,
+    (m) => SAFE_ENTITY_MAP[m.toLowerCase()] ?? m
+  );
+}
+
 export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich'): React.ReactNode {
   if (!text) return null;
 
@@ -249,7 +271,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
         const supHtmlM = part.match(/^<sup>([\s\S]*)<\/sup>$/i);
         if (supHtmlM) {
           return (
-            <sup key={index} className="text-[12px] font-semibold">
+            <sup key={index} className="text-[14px] font-semibold">
               {formatTelegramInline(supHtmlM[1], format)}
             </sup>
           );
@@ -258,7 +280,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
         const subHtmlM = part.match(/^<sub>([\s\S]*)<\/sub>$/i);
         if (subHtmlM) {
           return (
-            <sub key={index} className="text-[12px] font-semibold">
+            <sub key={index} className="text-[14px] font-semibold">
               {formatTelegramInline(subHtmlM[1], format)}
             </sub>
           );
@@ -370,7 +392,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
                 rel="noreferrer"
                 className="text-pink-600 font-bold underline decoration-pink-300 hover:text-pink-800 hover:decoration-pink-600 transition-colors inline-flex items-center gap-0.5"
               >
-                <span>{label || url}</span>
+                <span>{decodeSafeHtmlEntities(label) || url}</span>
                 <ExternalLink size={12} className="shrink-0 text-pink-500" />
               </a>
             );
@@ -411,14 +433,14 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
                     {seg}
                   </a>
                 ) : (
-                  <React.Fragment key={sIdx}>{seg}</React.Fragment>
+                  <React.Fragment key={sIdx}>{decodeSafeHtmlEntities(seg)}</React.Fragment>
                 )
               )}
             </React.Fragment>
           );
         }
 
-        return part;
+        return decodeSafeHtmlEntities(part);
       })}
     </span>
   );

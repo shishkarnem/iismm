@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Eye, FileEdit, Image as ImageIcon, Plus, Sparkles } from 'lucide-react';
 import { InlineButtonRow, ScheduleFrequency } from '../types';
-import { POST_STYLES, PostStyleItem } from './post-editor/core/postStylesData';
+import { POST_STYLES, PostStyleItem, resolveStyleSwitchForFormat } from './post-editor/core/postStylesData';
 import {
   AI_IMAGE_MODELS, BUILTIN_DRAFTS, BuiltinTemplateItem, DEFAULT_MARKDOWN_V2_TEMPLATE,
   ExtractedUrlInfo, PostTelegramEditorProps, PromptEditorProps,
@@ -49,11 +49,11 @@ import {
   hasTitleOrHeadingInBody,
   syncTitleHeadingInPostText
 } from '../utils/formatting/postTitleAndTagHelpers';
-
-function normalizeChannelMatchKey(raw?: string | null): string {
-  const s = String(raw || '').trim();
-  return !s ? '' : /^-?\d+$/.test(s) ? s : `@${s.replace(/^@+/, '').toLowerCase()}`;
-}
+import {
+  buildEditorChannelOptions,
+  buildRichMarkupFromAttachment,
+  createAllowedChannelFilter
+} from '../utils/formatting/richAttachmentPreviewSync';
 
 export {
   AI_IMAGE_MODELS, DEFAULT_MARKDOWN_V2_TEMPLATE, BUILTIN_DRAFTS, POST_STYLES,
@@ -101,58 +101,15 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [publishToSocialFeed, setPublishToSocialFeed] = useState<boolean>(true);
   const [publishedBlogSlug, setPublishedBlogSlug] = useState<string | null>(null);
 
-  const defaultUserChannels = useMemo(() => {
-    const map = new Map<
-      string,
-      { id: string; title?: string; username?: string; telegramId?: string; isTeamChannel?: boolean }
-    >();
-    const currentNormUid = String(currentUser?.id || '').trim();
-    if (Array.isArray(externalChannels)) {
-      for (const ch of externalChannels) {
-        const id = ch.username || (ch.telegramId ? String(ch.telegramId) : ch.id);
-        if (!id) continue;
-        const cleanLower = String(id).replace(/^@+/, '').toLowerCase();
-        if ((cleanLower === 'sav_ai' || cleanLower === 'iirkibot') && !ch.id) continue;
-        const isTeamChannel = Boolean(
-          currentNormUid &&
-            (ch as any).userId &&
-            String((ch as any).userId) !== currentNormUid &&
-            !(currentNormUid === '16926299042' && String((ch as any).userId) === '169262990')
-        );
-        map.set(id, {
-          id,
-          title: ch.name || id,
-          username: ch.username,
-          telegramId: ch.telegramId ? String(ch.telegramId) : undefined,
-          isTeamChannel
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [currentUser?.id, externalChannels]);
+  const defaultUserChannels = useMemo(
+    () => buildEditorChannelOptions(currentUser?.id, externalChannels),
+    [currentUser?.id, externalChannels]
+  );
 
-  const filterToAllowedChannelIds = useMemo(() => {
-    const lookup = new Map<string, string>();
-    for (const ch of defaultUserChannels) {
-      const k1 = normalizeChannelMatchKey(ch.id);
-      const k2 = normalizeChannelMatchKey(ch.username);
-      const k3 = normalizeChannelMatchKey(ch.telegramId);
-      if (k1) lookup.set(k1, ch.id);
-      if (k2) lookup.set(k2, ch.id);
-      if (k3) lookup.set(k3, ch.id);
-    }
-    return (candidates: string[]): string[] => {
-      const res: string[] = [];
-      for (const raw of candidates) {
-        const key = normalizeChannelMatchKey(raw);
-        const canonical = key ? lookup.get(key) : undefined;
-        if (canonical && !res.includes(canonical)) {
-          res.push(canonical);
-        }
-      }
-      return res;
-    };
-  }, [defaultUserChannels]);
+  const filterToAllowedChannelIds = useMemo(
+    () => createAllowedChannelFilter(defaultUserChannels),
+    [defaultUserChannels]
+  );
 
   const [selectedChannels, setSelectedChannels] = useState<string[]>(() =>
     defaultUserChannels[0]?.id ? [defaultUserChannels[0].id] : []
@@ -228,7 +185,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
 
   const [imageBuilderState, setImageBuilderState] = useState<{
     open: boolean;
-    targetContext: 'cover' | 'album' | 'custom_cb';
+    targetContext: 'cover' | 'album' | 'rich_inline' | 'custom_cb';
     customCallback?: (url: string) => void;
   }>({ open: false, targetContext: 'cover' });
   const [galleryModalState, setGalleryModalState] = useState<{
@@ -333,14 +290,23 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
       setPostText('');
       resetHistory('');
       if (initialTakeStyleData.category) setTopic(initialTakeStyleData.category);
-      if (initialTakeStyleData.messageFormat) {
-        setMessageFormat(initialTakeStyleData.messageFormat === 'rich' ? 'rich' : 'markdown_v2');
-      }
-      setStylePreset({
-        styleId: initialTakeStyleData.styleId || POST_STYLES[0]?.id || 'life_incident',
+      const isRichTake =
+        initialTakeStyleData.messageFormat === 'rich' ||
+        initialTakeStyleData.styleCategory === 'post_style_rich';
+      const targetFmt = isRichTake ? 'rich' : 'markdown_v2';
+      setMessageFormat(targetFmt);
+      const resolvedTake = resolveStyleSwitchForFormat({
+        styleId: initialTakeStyleData.styleId,
         styleTitle: initialTakeStyleData.styleTitle,
-        stylePrompt: initialTakeStyleData.stylePrompt || '',
+        stylePrompt: initialTakeStyleData.stylePrompt,
         structureId: initialTakeStyleData.structureId,
+        targetFormat: targetFmt
+      });
+      setStylePreset({
+        styleId: resolvedTake.styleId,
+        styleTitle: resolvedTake.styleTitle || initialTakeStyleData.styleTitle,
+        stylePrompt: resolvedTake.stylePrompt || initialTakeStyleData.stylePrompt || '',
+        structureId: resolvedTake.structureId,
         scenarioId: initialTakeStyleData.scenarioId,
         imageStyleId: initialTakeStyleData.imageStyleId
       });
@@ -616,6 +582,10 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             messageFormat={messageFormat}
             onChangeMessageFormat={(fmt) => {
               setMessageFormat(fmt);
+              setStylePreset((prev) => ({
+                ...prev,
+                ...resolveStyleSwitchForFormat({ ...prev, targetFormat: fmt })
+              }));
               if (includeTitleInPost && title.trim()) {
                 const synced = syncTitleHeadingInPostText(postText, title, {
                   includeTitle: true,
@@ -694,7 +664,12 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
                   onClick={() =>
                     setImageBuilderState({
                       open: true,
-                      targetContext: attachmentType === 'album' ? 'album' : 'cover'
+                      targetContext:
+                        messageFormat === 'rich'
+                          ? 'rich_inline'
+                          : attachmentType === 'album'
+                          ? 'album'
+                          : 'cover'
                     })
                   }
                 />
@@ -704,6 +679,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
 
           <EditorAttachmentsSection
             messageFormat={messageFormat}
+            postText={postText}
             attachmentType={attachmentType}
             onChangeAttachmentType={setAttachmentType}
             attachmentUrl={attachmentUrl}
@@ -743,6 +719,28 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             onOpenImageBuilderForAlbum={() =>
               setImageBuilderState({ open: true, targetContext: 'album' })
             }
+            onOpenMediaModal={(tab) => {
+              setMediaSelectionSeed(getSelectionTextSnapshot());
+              setMediaModalTab(tab || 'photo');
+              setShowMediaModal(true);
+            }}
+            onMoveAttachmentToText={() => {
+              const snippet = buildRichMarkupFromAttachment({
+                attachmentType,
+                attachmentUrl,
+                attachmentUrls,
+                title
+              });
+              if (!snippet) return;
+              replaceSelectionWithSnippet(snippet);
+              setAttachmentType('none');
+              setAttachmentUrl('');
+              setAttachmentUrls([]);
+              setStatusMessage({
+                type: 'info',
+                text: 'Вложение перенесено в текст Rich-поста. Можно свободно перемещать его внутри статьи.'
+              });
+            }}
           />
 
           <EditorPublicationTextSection
@@ -895,8 +893,12 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             imageBuilderState.customCallback(url);
             return;
           }
-          if (messageFormat === 'rich') replaceSelectionWithSnippet(`\n![${title || 'Иллюстрация'}](${url})\n`);
-          else { setAttachmentType('photo'); setAttachmentUrl(url); }
+          if (imageBuilderState.targetContext === 'rich_inline') {
+            replaceSelectionWithSnippet(`\n![${title || 'Иллюстрация'}](${url})\n`);
+          } else {
+            setAttachmentType('photo');
+            setAttachmentUrl(url);
+          }
         }}
         onSelectImages={(urls, targetMode) => {
           if (!urls.length) return;
@@ -904,9 +906,9 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             imageBuilderState.customCallback(urls[0]);
             return;
           }
-          if (messageFormat === 'rich') {
+          if (imageBuilderState.targetContext === 'rich_inline') {
             replaceSelectionWithSnippet(buildRichMediaSnippetFromUrls(urls, title, targetMode));
-          } else if (urls.length > 1 || targetMode === 'album') {
+          } else if (urls.length > 1 || targetMode === 'album' || imageBuilderState.targetContext === 'album') {
             setAttachmentType('album');
             setAttachmentUrls((prev) => [...prev, ...urls].slice(0, 10));
           } else {

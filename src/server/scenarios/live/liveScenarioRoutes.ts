@@ -263,7 +263,14 @@ export function registerScenarioLiveAndStylesRoutes(app: Express) {
   app.get('/api/post-styles', async (req: Request, res: Response) => {
     try {
       const userId = String(req.query.userId || req.headers['x-user-id'] || '').trim();
-      const customStyles = await listUserPostStylesFromDb(userId);
+      const rawCat = String(req.query.category || '').trim();
+      const category =
+        rawCat === 'post_style_rich'
+          ? 'post_style_rich'
+          : rawCat === 'post_style'
+          ? 'post_style'
+          : undefined;
+      const customStyles = await listUserPostStylesFromDb(userId, category);
       res.json({ styles: customStyles });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Ошибка загрузки стилей' });
@@ -272,13 +279,18 @@ export function registerScenarioLiveAndStylesRoutes(app: Express) {
 
   app.post('/api/post-styles', async (req: Request, res: Response) => {
     try {
-      const { id, userId, title, desc, prompt, isPublic, exampleText, exampleMediaUrls, channelId } = req.body || {};
+      const { id, category, messageFormat, userId, title, desc, prompt, isPublic, exampleText, exampleMediaUrls, channelId } = req.body || {};
       if (!prompt || !String(prompt).trim()) {
         res.status(400).json({ error: 'Текст правил стиля не может быть пустым' });
         return;
       }
+      const resolvedCat =
+        category === 'post_style_rich' || messageFormat === 'rich'
+          ? 'post_style_rich'
+          : 'post_style';
       const saved = await upsertUserPostStyleInDb({
         id,
+        category: resolvedCat,
         userId: String(userId || req.headers['x-user-id'] || 'global'),
         title: String(title || 'Фирменный стиль'),
         desc: String(desc || 'Авторский стиль оформления постов'),

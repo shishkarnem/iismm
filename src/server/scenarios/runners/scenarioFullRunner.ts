@@ -1,5 +1,7 @@
 import { DB } from '../../db';
 import { getPgDB, savePgDB } from '../../db/postgres';
+import { addTransactionWithBalanceUpdate } from '../../db/transactionsTable';
+import { getUserByIdFromDb } from '../../db/usersTable';
 import {
   getScenarioByIdFromDb,
   upsertScenarioInDb,
@@ -46,6 +48,17 @@ export async function runFullScenarioGraphExecution(
   const user =
     DB.getUsers().find((u) => u.id === cleanUserId) ||
     DB.getUsers().find((u) => u.role === 'admin');
+  const dbUser = getUserByIdFromDb(sqlDb, String(user?.id || cleanUserId));
+  const liveUserBalance = dbUser
+    ? Math.max(
+        0,
+        Number(dbUser.balance_pay || 0) +
+          Number(dbUser.balance_start || 0) +
+          Number(dbUser.balance_ref || 0) +
+          Number(dbUser.balance_tarif || 0) +
+          Number(dbUser.balance_admin || 0)
+      )
+    : (user?.balance || 0);
 
   const estimatedParts = Math.max(
     1,
@@ -59,10 +72,8 @@ export async function runFullScenarioGraphExecution(
       0
     );
 
-  if (user && estimatedMaxCost > 0 && (user.balance || 0) < estimatedMaxCost) {
-    const errorMsg = `Недостаточно Иирок для запуска сценария «${scenario.name}». Требуется до ${estimatedMaxCost} Иирок, ваш баланс: ${
-      user.balance || 0
-    } Иирок.`;
+  if ((dbUser || user) && estimatedMaxCost > 0 && liveUserBalance < estimatedMaxCost) {
+    const errorMsg = `Недостаточно Иирок для запуска сценария «${scenario.name}». Требуется до ${estimatedMaxCost} Иирок, ваш баланс: ${liveUserBalance} Иирок.`;
     DB.addScenarioLog({
       scenarioId: scenario.id,
       scenarioName: scenario.name,
@@ -414,25 +425,24 @@ export async function runFullScenarioGraphExecution(
     throw chainErr;
   }
 
-  let newBalance = user?.balance;
-  if (user && totalChargedCost > 0) {
-    const updatedUser = DB.updateUser(user.id, {
-      balance: Math.max(0, (user.balance || 0) - totalChargedCost)
+  let newBalance = liveUserBalance;
+  if ((dbUser || user) && totalChargedCost > 0) {
+    const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+    const txRes = addTransactionWithBalanceUpdate(sqlDb, {
+      userId: targetUid,
+      type: 'cost',
+      balanceType: 'iirky',
+      amount: totalChargedCost,
+      description: `Запуск сценария «${scenario.name}»`,
+      status: 'completed',
+      createdAt: runStartedAt.toISOString(),
+      txId: `tx_scen_${Date.now()}`
     });
-    newBalance = updatedUser.balance;
-    try {
-      sqlDb.run(
-        `INSERT INTO transactions (id, user_id, type, balance_type, amount, description, status, created_at)
-         VALUES (?, ?, 'cost', 'iirky', ?, ?, 'completed', ?)`,
-        [
-          `tx_scen_${Date.now()}`,
-          user.id,
-          -totalChargedCost,
-          `Запуск сценария «${scenario.name}»`,
-          runStartedAt.toISOString()
-        ]
-      );
-    } catch {}
+    newBalance = txRes.newBalances.balance;
+    savePgDB();
+    if (user) {
+      DB.updateUser(user.id, { balance: newBalance });
+    }
   }
 
   const publishRecord = Object.values(patchResults).find(

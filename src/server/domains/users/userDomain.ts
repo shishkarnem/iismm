@@ -63,7 +63,23 @@ export class UserDomain {
             ? Number(row.email_marketing_consent)
             : 1,
           emailUnsubscribeToken: row.email_unsubscribe_token ? String(row.email_unsubscribe_token) : undefined,
-          balance: row.balance !== undefined && row.balance !== null ? Number(row.balance) : 0,
+          balance:
+            row.balance_start !== undefined ||
+            row.balance_ref !== undefined ||
+            row.balance_tarif !== undefined ||
+            row.balance_admin !== undefined ||
+            row.balance_pay !== undefined
+              ? Math.max(
+                  0,
+                  Number(row.balance_pay ?? 0) +
+                    Number(row.balance_start ?? 0) +
+                    Number(row.balance_ref ?? 0) +
+                    Number(row.balance_tarif ?? 0) +
+                    Number(row.balance_admin ?? 0)
+                )
+              : row.balance !== undefined && row.balance !== null
+              ? Number(row.balance)
+              : 0,
           referredBy: row.referred_by
             ? (isNaN(Number(row.referred_by)) ? String(row.referred_by) : Number(row.referred_by))
             : undefined,
@@ -185,7 +201,7 @@ export class UserDomain {
       const normalizedUA = normalizeProTalkMediaUrl(rawUA);
       sqlRow.user_avatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
     }
-    if (updatedUser.balance !== undefined) sqlRow.balance = updatedUser.balance;
+    if (updated.balance !== undefined) sqlRow.balance = updated.balance;
     if (updatedUser.referredBy !== undefined) sqlRow.referred_by = updatedUser.referredBy;
     if (updatedUser.referralRewardBalance !== undefined) {
       sqlRow.referral_reward_balance = updatedUser.referralRewardBalance;

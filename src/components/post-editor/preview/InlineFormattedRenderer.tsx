@@ -111,10 +111,33 @@ export const TelegramSpoiler: React.FC<{ children: React.ReactNode }> = ({ child
   );
 };
 
+const SAFE_ENTITY_MAP: Record<string, string> = {
+  '&quot;': '"',
+  '&#39;': "'",
+  '&#x27;': "'",
+  '&apos;': "'",
+  '&laquo;': '«',
+  '&raquo;': '»',
+  '&mdash;': '—',
+  '&ndash;': '–',
+  '&hellip;': '…',
+  '&nbsp;': ' ',
+  '&amp;': '&'
+};
+
+function decodeSafeHtmlEntities(str: string): string {
+  if (!str || !str.includes('&')) return str;
+  return str.replace(
+    /&(?:quot|#39|#x27|apos|laquo|raquo|mdash|ndash|hellip|nbsp|amp);/gi,
+    (m) => SAFE_ENTITY_MAP[m.toLowerCase()] ?? m
+  );
+}
+
 function renderPlainTextWithLinks(segment: string, keyPrefix: string): React.ReactNode {
-  if (!segment || !/https?:\/\//i.test(segment)) return segment;
-  const parts = segment.split(/(https?:\/\/[^\s<>"')]+)/g);
-  if (parts.length <= 1) return segment;
+  const decoded = decodeSafeHtmlEntities(segment);
+  if (!decoded || !/https?:\/\//i.test(decoded)) return decoded;
+  const parts = decoded.split(/(https?:\/\/[^\s<>"')]+)/g);
+  if (parts.length <= 1) return decoded;
   return parts.map((sub, idx) =>
     /^https?:\/\//i.test(sub) ? (
       <a

@@ -1,5 +1,7 @@
 import { DB } from '../../db';
 import { getPgDB, savePgDB } from '../../db/postgres';
+import { addTransactionWithBalanceUpdate } from '../../db/transactionsTable';
+import { getUserByIdFromDb } from '../../db/usersTable';
 import {
   getScenarioByIdFromDb,
   saveScenarioTestResultsInDb,
@@ -186,11 +188,20 @@ export async function executeScenarioTestAndPersist(params: {
   const user =
     DB.getUsers().find((u) => u.id === cleanUserId) ||
     DB.getUsers().find((u) => u.role === 'admin');
-  if (estimatedTotalCost > 0 && user && (user.balance || 0) < estimatedTotalCost) {
+  const dbUser = getUserByIdFromDb(sqlDb, String(user?.id || cleanUserId));
+  const liveUserBalance = dbUser
+    ? Math.max(
+        0,
+        Number(dbUser.balance_pay || 0) +
+          Number(dbUser.balance_start || 0) +
+          Number(dbUser.balance_ref || 0) +
+          Number(dbUser.balance_tarif || 0) +
+          Number(dbUser.balance_admin || 0)
+      )
+    : (user?.balance || 0);
+  if (estimatedTotalCost > 0 && (dbUser || user) && liveUserBalance < estimatedTotalCost) {
     const err = new Error(
-      `Недостаточно Иирок для тестирования! Стоимость: ${estimatedTotalCost} Иирок, ваш баланс: ${
-        user.balance || 0
-      } Иирок.`
+      `Недостаточно Иирок для тестирования! Стоимость: ${estimatedTotalCost} Иирок, ваш баланс: ${liveUserBalance} Иирок.`
     ) as any;
     err.statusCode = 402;
     throw err;
@@ -492,26 +503,24 @@ export async function executeScenarioTestAndPersist(params: {
     throw err;
   }
 
-  let updatedBalance = user?.balance;
-  if (actualChargedTotal > 0 && user) {
-    const updatedUser = DB.updateUser(user.id, {
-      balance: Math.max(0, (user.balance || 0) - actualChargedTotal)
+  let updatedBalance = liveUserBalance;
+  if (actualChargedTotal > 0 && (dbUser || user)) {
+    const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+    const txRes = addTransactionWithBalanceUpdate(sqlDb, {
+      userId: targetUid,
+      type: 'cost',
+      balanceType: 'iirky',
+      amount: actualChargedTotal,
+      description: `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»`,
+      status: 'completed',
+      createdAt: testedAt,
+      txId: `tx_test_${Date.now()}`
     });
-    updatedBalance = updatedUser.balance;
-
-    try {
-      sqlDb.run(
-        `INSERT INTO transactions (id, user_id, type, balance_type, amount, description, status, created_at)
-         VALUES (?, ?, 'cost', 'iirky', ?, ?, 'completed', ?)`,
-        [
-          `tx_test_${Date.now()}`,
-          user.id,
-          -actualChargedTotal,
-          `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»`,
-          testedAt
-        ]
-      );
-    } catch {}
+    updatedBalance = txRes.newBalances.balance;
+    savePgDB();
+    if (user) {
+      DB.updateUser(user.id, { balance: updatedBalance });
+    }
   }
 
   const publishStepRecord = Object.values(patchResults).find(

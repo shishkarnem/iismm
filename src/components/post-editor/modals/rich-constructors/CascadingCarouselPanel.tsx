@@ -71,12 +71,12 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
 
   const aspectOptions = [
     ...(functionMode === 'func_791' ? [{ value: 'auto', label: 'Автоматический (auto)' }] : []),
+    { value: '4:5', label: 'Вертикальная карусель (4:5)' },
+    { value: '9:16', label: 'Вертикальный / Вебтун (9:16)' },
+    { value: '2:3', label: 'Вертикальный книжный (2:3)' },
+    { value: '3:4', label: 'Вертикальный 3:4' },
     { value: '1:1', label: 'Квадрат (1:1)' },
-    { value: '16:9', label: 'Горизонтальный (16:9)' },
-    { value: '9:16', label: 'Вертикальный (9:16)' },
-    { value: '4:5', label: 'Портретный (4:5)' },
-    { value: '3:2', label: 'Альбомный (3:2)' },
-    { value: '2:3', label: 'Книжный (2:3)' }
+    { value: '16:9', label: 'Горизонтальный (16:9)' }
   ];
 
   const referenceModeOptions = [
@@ -348,6 +348,14 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
               const cnt = Number(tpl.configJson?.slideCount);
               if (Number.isFinite(cnt) && cnt >= 2 && cnt <= 10) {
                 setSlideCount(String(cnt));
+              }
+              const fnMode = tpl.configJson?.functionMode;
+              if (fnMode === 'func_791' || fnMode === 'func_784') {
+                setFunctionMode(fnMode);
+              }
+              const ar = String(tpl.configJson?.aspectRatio || '').trim();
+              if (ar) {
+                setAspectRatio(ar);
               }
             }}
           />

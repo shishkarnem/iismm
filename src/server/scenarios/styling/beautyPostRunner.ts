@@ -380,13 +380,69 @@ async function callProTalkBeautyStylist(
   if (wrapperOpen) {
     cleaned = cleaned.slice(wrapperOpen[0].length).replace(/\r?\n```\s*$/i, '').trim();
   }
-  if (!cleaned || cleaned.length <= 20) {
+  if (!cleaned || cleaned.length <= 35 || isAiErrorResponse(cleaned)) {
     throw new ProTalkBotError(
       'ИИ-оформитель вернул пустой или слишком короткий ответ при выполнении второго шага красивого оформления.',
       cleaned
     );
   }
   return cleaned;
+}
+
+function extractRichMediaPlaceholders(rawText: string): {
+  maskedText: string;
+  mediaBlocks: string[];
+} {
+  const mediaBlocks: string[] = [];
+  const tokenRe = /<(tg-slideshow|tg-collage)>[\s\S]*?<\/\1>|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/gi;
+  const maskedText = String(rawText || '').replace(tokenRe, (match) => {
+    const idx = mediaBlocks.push(match.trim());
+    return `[[MEDIA_${idx}]]`;
+  });
+  return { maskedText, mediaBlocks };
+}
+
+function restoreRichMediaPlaceholders(formattedText: string, mediaBlocks: string[]): string {
+  if (!mediaBlocks.length) return formattedText;
+  let result = String(formattedText || '');
+  const missingBlocks: string[] = [];
+
+  mediaBlocks.forEach((block, i) => {
+    const marker = `[[MEDIA_${i + 1}]]`;
+    if (result.includes(marker)) {
+      const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      result = result.replace(new RegExp(`\\n*${escaped}\\n*`, 'g'), `\n\n${block}\n\n`);
+    } else if (!result.includes(block)) {
+      missingBlocks.push(block);
+    }
+  });
+
+  if (missingBlocks.length > 0) {
+    // Re-insert any dropped media blocks right after ## chapter headings if possible
+    const sections = result.split(/\n{2,}(?=##\s+)/);
+    if (sections.length > 1) {
+      let missIdx = 0;
+      const rebuilt = sections.map((sec) => {
+        if (missIdx >= missingBlocks.length) return sec;
+        if (/^##\s+/.test(sec) && !/!\[[^\]]*\]\(https?:\/\//.test(sec)) {
+          const lines = sec.split('\n');
+          const heading = lines[0];
+          const body = lines.slice(1).join('\n').trim();
+          const block = missingBlocks[missIdx++];
+          return body ? `${heading}\n\n${block}\n\n${body}` : `${heading}\n\n${block}`;
+        }
+        return sec;
+      });
+      result = rebuilt.join('\n\n');
+      while (missIdx < missingBlocks.length) {
+        result = `${result}\n\n${missingBlocks[missIdx++]}`;
+      }
+    } else {
+      result = `${missingBlocks.join('\n\n')}\n\n${result}`;
+    }
+  }
+
+  return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export async function buildV2TextStylingContext(params: {
@@ -418,7 +474,8 @@ export async function buildV2TextStylingContext(params: {
     styleId: config.postStyleId,
     styleTitle: config.postStyle,
     stylePromptOverride: styleOverrideRaw || undefined,
-    userId: cleanUserId
+    userId: cleanUserId,
+    messageFormat: 'v2'
   });
   const resolvedStylePrompt = applyScenarioTemplateVariables(
     resolvedStyle.prompt || '',
@@ -688,7 +745,8 @@ export async function executeBeautyPostNode(params: {
     styleId: config.postStyleId,
     styleTitle: config.postStyle,
     stylePromptOverride: styleOverrideRaw || undefined,
-    userId: cleanUserId
+    userId: cleanUserId,
+    messageFormat: format
   });
   resolvedStyle.prompt = applyScenarioTemplateVariables(resolvedStyle.prompt || '', macroVars).trim();
 
@@ -697,10 +755,16 @@ export async function executeBeautyPostNode(params: {
       ? hasV2MediaInScenarioChain(allNodes, runningContext)
       : { hasMedia: false, signatureReserve: 0 };
 
-  // Resolve per-format char limit (maxCharsV2 / maxCharsRich -> fallback to maxChars -> adaptive hardCeiling)
-  const configuredMaxChars = Number(
+  // Resolve per-format char limit (maxCharsV2 / maxCharsRich -> maxChars -> upstream ai_generate_text -> sensible ceiling)
+  const upstreamTextNodeMax = Array.isArray(allNodes)
+    ? Number(allNodes.find((n) => n?.type === 'ai_generate_text' && n?.enabled !== false)?.config?.maxChars || 0)
+    : 0;
+  const explicitConfiguredMax = Number(
     (format === 'rich' ? config.maxCharsRich : config.maxCharsV2) ?? config.maxChars ?? 0
   );
+  const inheritedMax = explicitConfiguredMax > 0
+    ? explicitConfiguredMax
+    : Number(runningContext.maxChars || upstreamTextNodeMax || 0);
 
   const hardCeiling =
     format === 'rich'
@@ -711,14 +775,17 @@ export async function executeBeautyPostNode(params: {
 
   const targetMaxChars =
     format === 'v2'
-      ? configuredMaxChars > 0
-        ? Math.min(hardCeiling, Math.max(250, configuredMaxChars))
+      ? inheritedMax > 0
+        ? Math.min(hardCeiling, Math.max(250, inheritedMax))
         : hardCeiling
-      : configuredMaxChars > 0
-      ? Math.min(32000, Math.max(400, configuredMaxChars))
-      : 32000;
+      : inheritedMax > 0
+      ? Math.min(32000, Math.max(400, inheritedMax))
+      : Math.min(32000, Math.max(4500, sourceText.length + 1200));
 
-  const targetMinChars = Math.max(150, Math.round(targetMaxChars * 0.78));
+  const targetMinChars =
+    format === 'rich' && inheritedMax <= 0
+      ? Math.max(350, Math.min(sourceText.length || 2000, Math.round(targetMaxChars * 0.78)))
+      : Math.max(150, Math.round(targetMaxChars * 0.78));
 
   const activePreset = resolveBeautyLayoutPreset(
     format,
@@ -921,11 +988,22 @@ ${rawFormatExample.slice(0, 3500)}
 """`
     : '';
 
+  const { maskedText: maskedSourceText, mediaBlocks } = extractRichMediaPlaceholders(sourceText);
+  const mediaHintLine =
+    mediaBlocks.length > 0
+      ? `В тексте присутствуют маркеры иллюстраций (${mediaBlocks.map((_, idx) => `[[MEDIA_${idx + 1}]]`).join(', ')}). ОБЯЗАТЕЛЬНО сохрани каждый маркер [[MEDIA_N]] на отдельной строке с пустыми строками вокруг в соответствующей главе и НЕ заменяй их на ссылки.`
+      : '';
+  const effectiveExtraWishes = [extraWishes, mediaHintLine].filter(Boolean).join('\n');
+  const compactStylePrompt =
+    mediaBlocks.length > 0 && resolvedStyle.prompt.length > 1500
+      ? resolvedStyle.prompt.slice(0, 1500).trim()
+      : resolvedStyle.prompt;
+
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic,
     style_title: resolvedStyle.title,
-    style_prompt: resolvedStyle.prompt,
-    extra_wishes: extraWishes,
+    style_prompt: compactStylePrompt,
+    extra_wishes: effectiveExtraWishes,
     preset_title: isNonePreset ? '' : activePreset.title,
     preset_rules: presetRulesText,
     target_min_chars: targetMinChars,
@@ -934,7 +1012,7 @@ ${rawFormatExample.slice(0, 3500)}
     heading_rule: headingRule,
     format_flags_rules: formatFlagsRules,
     example_section: exampleSection,
-    source_text: sourceText
+    source_text: maskedSourceText
   });
   const stylistPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
@@ -952,10 +1030,13 @@ ${rawFormatExample.slice(0, 3500)}
     headingDecor: config.headingDecor || 'sparkle',
     headingTemplate: config.topicHeadingTemplate || '{{topic}}',
     macroVars,
-    preserveExistingHeading: Boolean(rawFormatExample)
+    preserveExistingHeading: Boolean(rawFormatExample) || mediaBlocks.length > 0
   });
 
   finalFormatted = truncateToLastSentenceFit(finalFormatted, targetMaxChars, format);
+  if (mediaBlocks.length > 0) {
+    finalFormatted = restoreRichMediaPlaceholders(finalFormatted, mediaBlocks);
+  }
 
   runningContext.text = finalFormatted;
   runningContext.title = topic;

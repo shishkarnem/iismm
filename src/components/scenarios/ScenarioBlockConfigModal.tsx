@@ -38,7 +38,7 @@ import { RichBlocksConfig } from './views/config/RichBlocksConfig';
 import { V2AndButtonsConfig } from './views/config/V2AndButtonsConfig';
 import { LogicAndPublishConfig } from './views/config/LogicAndPublishConfig';
 import { UnifiedPostGeneratorPanel } from '../post-generator/UnifiedPostGeneratorPanel';
-import { POST_STYLES } from '../post-editor/core/postStylesData';
+import { ALL_SYSTEM_POST_STYLES, getPostStylesForFormat } from '../post-editor/core/postStylesData';
 import {
   VariableInsertDropdown,
   DEFAULT_SCENARIO_VARIABLES
@@ -261,10 +261,16 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                   Math.max(200, hasV2Media && rawConfigured > 1024 ? 900 : rawConfigured)
                 );
 
+                const formatStyles = getPostStylesForFormat(scenarioFormat);
                 const matchedStyle =
                   selectedNode.config?.postStyleId === 'none'
                     ? null
-                    : POST_STYLES.find(
+                    : formatStyles.find(
+                        (s) =>
+                          s.id === selectedNode.config?.postStyleId ||
+                          s.title === selectedNode.config?.postStyle
+                      ) ||
+                      ALL_SYSTEM_POST_STYLES.find(
                         (s) =>
                           s.id === selectedNode.config?.postStyleId ||
                           s.title === selectedNode.config?.postStyle
@@ -279,12 +285,12 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       selectedStyleId={
                         selectedNode.config?.postStyleId === 'none'
                           ? 'none'
-                          : selectedNode.config?.postStyleId ||
-                            matchedStyle?.id ||
+                          : matchedStyle?.id ||
+                            selectedNode.config?.postStyleId ||
                             selectedNode.config?.postStyle ||
-                            POST_STYLES[0].id
+                            formatStyles[0].id
                       }
-                      onSelectStyleId={(styleId) => {
+                      onSelectStyleId={(styleId, styleTitle) => {
                         if (styleId === 'none') {
                           updateConfig(
                             {
@@ -298,12 +304,14 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                           );
                           return;
                         }
-                        const st = POST_STYLES.find((s) => s.id === styleId);
+                        const st =
+                          formatStyles.find((s) => s.id === styleId) ||
+                          ALL_SYSTEM_POST_STYLES.find((s) => s.id === styleId);
                         const resolvedPrompt = st?.prompt || selectedNode.config?.stylePromptOverride || selectedNode.config?.styleDesc || '';
                         updateConfig(
                           {
                             postStyleId: styleId,
-                            postStyle: st?.title || styleId,
+                            postStyle: st?.title || styleTitle || styleId,
                             styleDesc: resolvedPrompt,
                             stylePromptOverride: resolvedPrompt,
                             messageFormat: scenarioFormat

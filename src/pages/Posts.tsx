@@ -670,7 +670,7 @@ export default function Posts({
         </div>
       )}
 
-      {/* Единая шапка разделов: Блог, Черновики, Нейроплан, Сценарии, Кросспостинг */}
+      {/* Единая шапка разделов: Черновики, Блог, Нейроплан, Сценарии, Кросспостинг */}
       <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-sm">
         <div className="rounded-[22.5px] bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

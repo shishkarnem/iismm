@@ -123,7 +123,7 @@ function resolveUserBalanceInfo(sqlDb: any, cleanUserId: string): {
           Number(u.balance_ref || 0) +
           Number(u.balance_tarif || 0) +
           Number(u.balance_admin || 0);
-        const bal = sumComponents > 0 ? sumComponents : Number(u.balance || 0);
+        const bal = Math.max(0, sumComponents);
         return {
           resolvedUserId: String(u.id || candidateId),
           inMemUser,

@@ -728,8 +728,8 @@ export async function handleUnifiedImageGeneration(
       const bRef = Number(u.balance_ref || 0);
       const bTarif = Number(u.balance_tarif || 0);
       const bAdmin = Number(u.balance_admin || 0);
-      const sum = bPay + bFree + bStart + bRef + bTarif + bAdmin;
-      userBalance = sum > 0 ? sum : Number(u.balance || 0);
+      const bucketSum = bPay + bStart + bRef + bTarif + bAdmin;
+      userBalance = Math.max(0, bucketSum);
     }
     stmt.free();
   } catch (err) {

@@ -942,7 +942,9 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
 
             <button
               id="header-btn-posts"
-              onClick={() => onNavigate('/posts')}
+              onClick={() =>
+                onNavigate(isLoggedIn && user?.id ? `/posts${user.id}/redactor` : '/posts')
+              }
               className="px-2.5 sm:px-4 py-2 sm:py-2.5 hover:scale-103 text-slate-800 bg-white/90 hover:bg-white font-extrabold text-[14px] rounded-xl flex items-center justify-center gap-1.5 border border-pink-300 shadow-xs active:scale-98 transition-all cursor-pointer shrink-0"
               title="Перейти к публикациям"
             >

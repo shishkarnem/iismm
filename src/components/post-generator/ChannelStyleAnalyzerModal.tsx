@@ -11,6 +11,7 @@ interface ChannelStyleAnalyzerModalProps {
   onClose: () => void;
   userId?: string;
   telegramId?: number | string;
+  messageFormat?: 'v2' | 'rich';
   hasRazgonTariff?: boolean;
   onRequireRazgon?: () => void;
   onStyleCreated: (newStyle: PostStyleItem) => void;
@@ -21,6 +22,7 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
   onClose,
   userId,
   telegramId,
+  messageFormat = 'v2',
   hasRazgonTariff = true,
   onRequireRazgon,
   onStyleCreated
@@ -73,6 +75,8 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
           styleName: styleName.trim() || 'Фирменный стиль канала',
           userId,
           telegramId,
+          messageFormat,
+          category: messageFormat === 'rich' ? 'post_style_rich' : 'post_style',
           isPublic
         })
       });
@@ -84,6 +88,7 @@ export const ChannelStyleAnalyzerModal: React.FC<ChannelStyleAnalyzerModalProps>
 
       const created: PostStyleItem = {
         id: data.style?.id || `custom_${Date.now()}`,
+        category: messageFormat === 'rich' ? 'post_style_rich' : 'post_style',
         title: `👑 ${data.style?.title || styleName.trim() || 'Стиль канала'}`,
         desc: data.style?.desc || 'Фирменный стиль на основе примеров канала',
         prompt: data.style?.prompt || '',

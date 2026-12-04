@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronUp,
   Edit3,
   Eye,
+  Images,
   Plus,
   Search,
   Sparkles
@@ -33,6 +34,9 @@ interface TemplateTilePickerProps {
   collapsible?: boolean;
   defaultExpanded?: boolean;
   extraItems?: GenerationTemplateItem[];
+  activePromptOverride?: string;
+  onEditPromptClick?: () => void;
+  hideLivePromptPreview?: boolean;
 }
 
 export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
@@ -49,7 +53,10 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   noneOptionLabel,
   collapsible = false,
   defaultExpanded = true,
-  extraItems = []
+  extraItems = [],
+  activePromptOverride,
+  onEditPromptClick,
+  hideLivePromptPreview = false
 }) => {
   const categories = Array.isArray(category) ? category : [category];
   const fallbackNewCat = defaultNewCategory || categories[0] || 'post_style';
@@ -63,6 +70,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   } = useTemplatesCatalog(category, userId);
 
   const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
+  const [promptFullOpen, setPromptFullOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [exampleModalItem, setExampleModalItem] = useState<GenerationTemplateItem | null>(null);
@@ -94,9 +102,25 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   }, [mergedItems, searchQuery, categoryFilter]);
 
   const selectedItem = useMemo(
-    () => mergedItems.find((i) => i.id === selectedId) || null,
+    () => (selectedId && selectedId !== 'none' ? mergedItems.find((i) => i.id === selectedId) || null : null),
     [mergedItems, selectedId]
   );
+
+  useEffect(() => {
+    setPromptFullOpen(false);
+  }, [selectedItem?.id]);
+
+  const categoriesKey = categories.join(',');
+  useEffect(() => {
+    setSearchQuery('');
+    setCategoryFilter('all');
+  }, [categoriesKey]);
+
+  const liveAppliedPrompt = useMemo(() => {
+    const override = String(activePromptOverride || '').trim();
+    if (override) return override;
+    return String(selectedItem?.prompt || '').trim();
+  }, [activePromptOverride, selectedItem]);
 
   const gridColsClass =
     columns === 3
@@ -131,39 +155,40 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   };
 
   return (
-    <div className="rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90 p-3 sm:p-3.5 space-y-3 text-[14px] min-w-0">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+    <div className="rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90 p-3 sm:p-4 space-y-3 text-[14px] min-w-0">
+      {/* Шапка: широкий текстовый блок слева, 1 вертикальный столбец кнопок справа */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
         <div
-          className={`min-w-0 flex-1 ${collapsible ? 'cursor-pointer' : ''}`}
+          className={`min-w-0 flex-1 space-y-1 ${collapsible ? 'cursor-pointer' : ''}`}
           onClick={collapsible ? () => setExpanded((p) => !p) : undefined}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
             <Sparkles size={16} className="text-pink-600 shrink-0" />
             <span className="font-bold text-[15px] bg-gradient-to-r from-sky-700 via-pink-600 via-orange-600 via-pink-600 to-sky-700 bg-clip-text text-transparent break-words">
               {title}
             </span>
-            {selectedItem && (
-              <span className="text-[14px] text-slate-700 font-semibold truncate">
-                · {selectedItem.title}
-              </span>
-            )}
           </div>
+          {selectedItem && (
+            <div className="text-[14px] text-slate-900 font-bold break-words leading-snug">
+              Выбрано: <span className="text-pink-700">{selectedItem.title}</span>
+            </div>
+          )}
           {subtitle && (
-            <p className="text-[14px] text-slate-700 mt-0.5 break-words leading-snug">
+            <p className="text-[14px] text-slate-700 break-words leading-snug">
               {subtitle}
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-col items-stretch gap-1.5 w-full sm:w-[220px] shrink-0">
           {selectedItem && (
             <button
               type="button"
               onClick={() => setExampleModalItem(selectedItem)}
-              className="px-3 py-1.5 rounded-xl bg-white/90 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center gap-1.5 cursor-pointer"
+              className="w-full px-3 py-2 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
             >
-              <Eye size={14} className="text-pink-600 shrink-0" />
-              <span>Пример выбранного</span>
+              <Eye size={15} className="text-pink-600 shrink-0" />
+              <span className="truncate">Пример выбранного</span>
             </button>
           )}
           {allowCreate && (
@@ -173,24 +198,67 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                 setEditingItem(null);
                 setCreateOpen(true);
               }}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-xs hover:brightness-105 flex items-center gap-1.5 cursor-pointer"
+              className="w-full px-3 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-xs hover:brightness-105 flex items-center justify-center gap-1.5 cursor-pointer transition-all"
             >
-              <Plus size={15} />
-              <span>Создать свой</span>
+              <Plus size={15} className="shrink-0" />
+              <span className="truncate">Создать свой</span>
             </button>
           )}
           {collapsible && (
             <button
               type="button"
               onClick={() => setExpanded((p) => !p)}
-              className="px-3 py-1.5 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center gap-1 cursor-pointer"
+              className="w-full px-3 py-2 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
             >
               <span>{expanded ? 'Свернуть' : `Открыть (${mergedItems.length})`}</span>
-              {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              {expanded ? <ChevronUp size={15} className="shrink-0" /> : <ChevronDown size={15} className="shrink-0" />}
             </button>
           )}
         </div>
       </div>
+
+      {/* Промпт выбранного шаблона в реальном времени */}
+      {!hideLivePromptPreview && selectedItem && liveAppliedPrompt && (
+        <div className="rounded-2xl p-3 bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300/90 space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="font-bold text-[14px] text-slate-900 break-words">
+              Применённый промпт: <span className="text-pink-700">{selectedItem.title}</span>
+              <span className="ml-2 font-normal text-slate-600">
+                ({liveAppliedPrompt.length.toLocaleString('ru-RU')} симв.)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onEditPromptClick && (
+                <button
+                  type="button"
+                  onClick={onEditPromptClick}
+                  className="px-2.5 py-1 rounded-lg bg-white/85 hover:bg-white border border-pink-300 text-[14px] font-semibold text-pink-700 flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit3 size={14} className="shrink-0" />
+                  <span>Изменить</span>
+                </button>
+              )}
+              {liveAppliedPrompt.length > 260 && (
+                <button
+                  type="button"
+                  onClick={() => setPromptFullOpen((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-lg bg-white/85 hover:bg-white border border-pink-300 text-[14px] font-semibold text-slate-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>{promptFullOpen ? 'Свернуть промпт' : 'Показать весь промпт'}</span>
+                  {promptFullOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+              )}
+            </div>
+          </div>
+          <div
+            className={`text-[14px] text-slate-800 whitespace-pre-wrap break-words leading-relaxed bg-white/65 rounded-xl p-2.5 border border-pink-200/80 ${
+              promptFullOpen ? 'max-h-[420px] overflow-y-auto' : 'max-h-32 overflow-y-auto'
+            }`}
+          >
+            {liveAppliedPrompt}
+          </div>
+        </div>
+      )}
 
       {expanded && (
         <div className="space-y-2.5 min-w-0">
@@ -254,10 +322,12 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
 
               {filteredItems.map((item) => {
                 const isSelected = selectedId === item.id;
+                const mediaArr = Array.isArray(item.exampleMediaUrls)
+                  ? item.exampleMediaUrls.filter(Boolean)
+                  : [];
                 const hasExample =
                   Boolean(item.exampleText && item.exampleText.trim()) ||
-                  Boolean(item.exampleMediaUrls && item.exampleMediaUrls.length > 0);
-                const firstImg = item.exampleMediaUrls?.[0];
+                  mediaArr.length > 0;
 
                 return (
                   <div
@@ -288,10 +358,10 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                           )}
                         </div>
 
-                        {firstImg && (
+                        {mediaArr.length === 1 && (
                           <div className="rounded-xl overflow-hidden border border-pink-200 max-h-24 bg-white/80">
                             <img
-                              src={firstImg}
+                              src={mediaArr[0]}
                               alt={item.title}
                               referrerPolicy="no-referrer"
                               className="w-full h-24 object-cover block"
@@ -302,15 +372,43 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                           </div>
                         )}
 
+                        {mediaArr.length > 1 && (
+                          <div className="grid grid-cols-3 gap-1 rounded-xl overflow-hidden border border-pink-200 bg-white/80 p-1">
+                            {mediaArr.slice(0, 3).map((mUrl, idx) => (
+                              <img
+                                key={`${item.id}_thumb_${idx}`}
+                                src={mUrl}
+                                alt={`${item.title} ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-20 object-cover rounded-lg block"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                              />
+                            ))}
+                          </div>
+                        )}
+
                         <p className="text-[14px] text-slate-700 leading-snug line-clamp-2 break-words">
                           {item.description}
                         </p>
 
-                        <div className="text-[14px] text-slate-700 font-medium leading-snug break-words">
-                          <span>{hasExample ? 'Есть живой пример' : 'Пример после 1-го запуска'}</span>
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[14px] text-slate-700 font-medium leading-snug break-words">
+                          <span>
+                            {mediaArr.length > 1 ? (
+                              <span className="inline-flex items-center gap-1 font-semibold text-pink-700">
+                                <Images size={14} className="shrink-0" />
+                                <span>Серия из {mediaArr.length} кадров</span>
+                              </span>
+                            ) : hasExample ? (
+                              'Есть живой пример'
+                            ) : (
+                              'Пример после 1-го запуска'
+                            )}
+                          </span>
                           {!item.isSystem && (
                             <>
-                              <span className="mx-1.5 text-pink-500 font-bold">·</span>
+                              <span className="text-pink-500 font-bold">·</span>
                               <span>{item.isPublic ? 'Публичный' : 'Личный'}</span>
                             </>
                           )}

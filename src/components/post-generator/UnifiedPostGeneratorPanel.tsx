@@ -10,8 +10,9 @@ import {
   Loader2
 } from 'lucide-react';
 import {
+  ALL_SYSTEM_POST_STYLES,
   PostStyleItem,
-  POST_STYLES,
+  getPostStylesForFormat,
   CHAR_LIMIT_OPTIONS_V2,
   CHAR_LIMIT_OPTIONS_V2_MEDIA,
   CHAR_LIMIT_OPTIONS_RICH,
@@ -28,6 +29,7 @@ import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveAction
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { ChannelStyleAnalyzerModal } from './ChannelStyleAnalyzerModal';
 import { TemplateTilePicker } from '../templates/TemplateTilePicker';
+import type { GenerationTemplateItem } from '../templates/useTemplatesCatalog';
 
 export interface PostStructureFlags {
   includeHeading: boolean;
@@ -110,6 +112,9 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
   userId,
   telegramId
 }) => {
+  const activeStyleCategory: 'post_style' | 'post_style_rich' =
+    messageFormat === 'rich' ? 'post_style_rich' : 'post_style';
+
   const [customStyles, setCustomStyles] = useState<PostStyleItem[]>(() => {
     try {
       const raw = localStorage.getItem(CUSTOM_STYLES_STORAGE_KEY);
@@ -138,13 +143,49 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
         });
       })
       .catch(() => {});
-  }, [userId, telegramId]);
+  }, [userId, telegramId, activeStyleCategory]);
 
-  const allStyles = useMemo(() => [...POST_STYLES, ...customStyles], [customStyles]);
+  const formatCustomStyles = useMemo(
+    () =>
+      customStyles.filter((cs) => {
+        const cat = cs.category || (cs.id.startsWith('custom_rich_') ? 'post_style_rich' : 'post_style');
+        return cat === activeStyleCategory;
+      }),
+    [customStyles, activeStyleCategory]
+  );
+
+  const formatSystemStyles = useMemo(
+    () => getPostStylesForFormat(messageFormat),
+    [messageFormat]
+  );
+
+  const allStyles = useMemo(
+    () => [...formatSystemStyles, ...formatCustomStyles],
+    [formatSystemStyles, formatCustomStyles]
+  );
+  const [selectedCatalogTpl, setSelectedCatalogTpl] = useState<GenerationTemplateItem | null>(null);
   const isNoneStyleSelected = selectedStyleId === 'none';
-  const activeStyle = isNoneStyleSelected
-    ? null
-    : allStyles.find(s => s.id === selectedStyleId || s.title === selectedStyleId) || allStyles[0];
+  const activeStyle = useMemo(() => {
+    if (isNoneStyleSelected) return null;
+    const fromFormatPool = allStyles.find(
+      (s) => s.id === selectedStyleId || s.title === selectedStyleId
+    );
+    if (fromFormatPool) return fromFormatPool;
+    if (selectedCatalogTpl && selectedCatalogTpl.id === selectedStyleId) {
+      return {
+        id: selectedCatalogTpl.id,
+        category: activeStyleCategory,
+        title: selectedCatalogTpl.title,
+        desc: selectedCatalogTpl.description,
+        prompt: selectedCatalogTpl.prompt,
+        isCustom: !selectedCatalogTpl.isSystem
+      } as PostStyleItem;
+    }
+    return (
+      ALL_SYSTEM_POST_STYLES.find((s) => s.id === selectedStyleId) ||
+      allStyles[0]
+    );
+  }, [isNoneStyleSelected, allStyles, selectedStyleId, selectedCatalogTpl, activeStyleCategory]);
 
   const [isEditingStylePrompt, setIsEditingStylePrompt] = useState(false);
   const [draftStylePrompt, setDraftStylePrompt] = useState('');
@@ -175,14 +216,23 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
     let savedItem: PostStyleItem;
 
     if (existingCustom) {
-      savedItem = { ...existingCustom, prompt: cleanPrompt, isCustom: true };
+      savedItem = {
+        ...existingCustom,
+        category: existingCustom.category || activeStyleCategory,
+        prompt: cleanPrompt,
+        isCustom: true
+      };
       updated = customStyles.map(s => (s.id === existingCustom.id ? savedItem : s));
     } else {
-      targetId = `custom_${baseStyle.id}_${Date.now()}`;
+      targetId = `custom_${activeStyleCategory === 'post_style_rich' ? 'rich_' : ''}${baseStyle.id}_${Date.now()}`;
       savedItem = {
         id: targetId,
+        category: activeStyleCategory,
         title: isNoneStyleSelected ? '✨ Свой стиль' : `✨ ${baseStyle.title} (свой)`,
-        desc: 'Собственный настроенный промпт стиля',
+        desc:
+          activeStyleCategory === 'post_style_rich'
+            ? 'Собственный стиль для статьи Rich'
+            : 'Собственный настроенный промпт стиля v2',
         prompt: cleanPrompt,
         isCustom: true
       };
@@ -196,6 +246,8 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: savedItem.id,
+        category: savedItem.category || activeStyleCategory,
+        messageFormat,
         userId: String(userId || telegramId || 'global'),
         title: savedItem.title,
         desc: savedItem.desc,
@@ -286,18 +338,29 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
 
       <div className="space-y-2.5">
         <TemplateTilePicker
-          category="post_style"
+          category={activeStyleCategory}
+          defaultNewCategory={activeStyleCategory}
           userId={String(userId || telegramId || '')}
           selectedId={selectedStyleId}
-          title="Стили подачи (живой человеческий голос)"
-          subtitle="Выберите готовый стиль от первого лица, посмотрите пример или создайте свой"
+          title={
+            messageFormat === 'rich'
+              ? 'Стили статьи Rich (живой человеческий голос)'
+              : 'Стили поста v2 (живой человеческий голос)'
+          }
+          subtitle={
+            messageFormat === 'rich'
+              ? 'Выберите стиль для развёрнутой статьи Rich от первого лица, посмотрите пример или создайте свой'
+              : 'Выберите готовый стиль короткого или среднего поста v2 от первого лица, посмотрите пример или создайте свой'
+          }
           noneOptionLabel="Не выбрано (свободная подача)"
           columns={2}
           collapsible
           defaultExpanded={true}
-          extraItems={customStyles.map((cs) => ({
+          activePromptOverride={stylePromptOverride}
+          onEditPromptClick={handleOpenEditStylePrompt}
+          extraItems={formatCustomStyles.map((cs) => ({
             id: cs.id,
-            category: 'post_style' as const,
+            category: activeStyleCategory,
             userId: cs.userId,
             title: cs.title,
             description: cs.desc,
@@ -308,6 +371,7 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
             exampleMediaUrls: cs.exampleMediaUrls
           }))}
           onSelect={(tpl) => {
+            setSelectedCatalogTpl(tpl);
             if (!tpl) {
               onSelectStyleId('none', 'Не выбрано');
               onStylePromptOverrideChange?.('');
@@ -557,6 +621,7 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
         onClose={() => setIsAnalyzerOpen(false)}
         userId={userId}
         telegramId={telegramId}
+        messageFormat={messageFormat}
         hasRazgonTariff={hasRazgonTariff}
         onRequireRazgon={() => {
           setIsAnalyzerOpen(false);

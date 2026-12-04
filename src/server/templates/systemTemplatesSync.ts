@@ -2,6 +2,7 @@ import { pgQuery } from '../pg/client/pgHttpClient';
 import { interpolatePgParams } from '../pg/cache/pgHydrator';
 import {
   HUMAN_POST_STYLES,
+  HUMAN_RICH_POST_STYLES,
   V2_LAYOUT_PRESETS_HUMAN,
   RICH_LAYOUT_PRESETS_HUMAN,
   type GenerationTemplateItem
@@ -44,6 +45,7 @@ export function buildAllSystemSeedTemplates(): GenerationTemplateItem[] {
 
   return [
     ...HUMAN_POST_STYLES,
+    ...HUMAN_RICH_POST_STYLES,
     ...structureTpls,
     ...HUMAN_IMAGE_STYLES,
     ...HUMAN_CAROUSEL_TEMPLATES,

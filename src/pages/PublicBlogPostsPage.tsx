@@ -117,8 +117,8 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
   };
 
   const navSectionOptions = [
-    { value: 'feed', label: 'Лента и блог', icon: <Globe className="w-4 h-4" /> },
     { value: 'drafts', label: 'Черновики и нейроплан', icon: <FileText className="w-4 h-4" /> },
+    { value: 'feed', label: 'Лента и блог', icon: <Globe className="w-4 h-4" /> },
     { value: 'scenarios', label: 'Сценарии автопостинга', icon: <Cpu className="w-4 h-4" /> },
     { value: 'crosspost', label: 'Кросспостинг', icon: <Share2 className="w-4 h-4" /> }
   ];
