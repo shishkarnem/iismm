@@ -17,6 +17,7 @@ import { getPricingConfig } from '../pricing/pricingService';
 import { formatIirkyCount } from '../../shared/pricingConfig';
 import { getTelegramBotConfig } from '../telegram';
 import { fetchTelegramBotApi } from '../telegram/apiEndpointFallback';
+import { syncChannelStatsAcrossTables } from './channelStatsSync';
 
 const DEFAULT_CHANNEL_DESCRIPTION_PROMPT = `Ты опытный редактор Telegram-каналов.
 Напиши живое, понятное и привлекательное описание для Telegram-канала (поле "О канале" в профиле).
@@ -175,7 +176,7 @@ export function registerChannelBrandingRoutes(app: Express): void {
 
       try {
         if (legacyUser && descCost > 0) {
-          DB.updateUser(legacyUser.id, { balance: updatedBalance });
+          DB.updateUser(legacyUser.id, { balance: updatedBalance }, { skipPgSync: true });
         }
       } catch {}
 
@@ -320,6 +321,7 @@ export function registerChannelBrandingRoutes(app: Express): void {
         );
       } catch {}
 
+      await syncChannelStatsAcrossTables(updatedChannel).catch(() => null);
       saveDatabaseToDisk();
 
       const telegramSync: {

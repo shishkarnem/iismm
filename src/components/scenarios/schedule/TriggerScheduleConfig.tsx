@@ -26,6 +26,7 @@ import {
 } from './scheduleTypes';
 import { usePricingConfig } from '../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../shared/pricingConfig';
+import { pickRandomMorningTimeMsk } from '../../../utils/schedule/morningTimeRandomizer';
 
 interface TriggerScheduleConfigProps {
   config: Record<string, any>;
@@ -86,7 +87,7 @@ export const TriggerScheduleConfig: React.FC<TriggerScheduleConfigProps> = ({
       id: `sched_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       enabled: true,
       type: schedules.length === 1 && schedules[0].type === 'daily' ? 'monthly' : 'daily',
-      time: '18:00',
+      time: pickRandomMorningTimeMsk(),
       exactDate: todayIso,
       daysOfWeek: [2, 4],
       daysOfMonth: [15],

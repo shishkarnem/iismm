@@ -10,6 +10,7 @@ import {
   addParallelEdgeToExisting,
   addParallelNodeAndEdge
 } from './edgeOperations';
+import { isV2AlbumScenario } from '../../../utils/telegram/v2AlbumButtonsGuard';
 
 interface UseScenarioEdgesControllerParams {
   currentScenario: Scenario | null;
@@ -87,6 +88,13 @@ export function useScenarioEdgesController({
 
   const handleInsertBlockOnEdge = (edgeId: string, def: NodeTypeDefinition) => {
     if (!currentScenario) return;
+    if (def.type === 'format_inline_buttons' && isV2AlbumScenario(currentScenario)) {
+      setStatusMessage({
+        type: 'error',
+        text: 'В формате v2 нельзя добавить инлайн-кнопки при наличии альбома: Telegram API не поддерживает кнопки для медиагрупп.'
+      });
+      return;
+    }
     const res = insertNodeOnEdge({
       nodes: currentScenario.nodes || [],
       edges: currentScenario.edges || [],
@@ -161,6 +169,13 @@ export function useScenarioEdgesController({
     branch: 'yes' | 'no' | 'default'
   ) => {
     if (!currentScenario) return;
+    if (def.type === 'format_inline_buttons' && isV2AlbumScenario(currentScenario)) {
+      setStatusMessage({
+        type: 'error',
+        text: 'В формате v2 нельзя добавить инлайн-кнопки при наличии альбома: Telegram API не поддерживает кнопки для медиагрупп.'
+      });
+      return;
+    }
     const res = addParallelNodeAndEdge({
       nodes: currentScenario.nodes || [],
       edges: currentScenario.edges || [],

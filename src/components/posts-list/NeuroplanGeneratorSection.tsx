@@ -7,6 +7,7 @@ import { usePricingConfig } from '../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../shared/pricingConfig';
 import { TemplateTilePicker } from '../templates/TemplateTilePicker';
 import type { GenerationTemplateItem } from '../templates/useTemplatesCatalog';
+import { pickRandomMorningTimeMsk } from '../../utils/schedule/morningTimeRandomizer';
 
 export interface NeuroplanTopicItem {
   id: string;
@@ -194,7 +195,7 @@ export const NeuroplanGeneratorSection: React.FC<NeuroplanGeneratorSectionProps>
                         postText: 'Текст поста...',
                         imagePrompt: 'Иллюстрация к посту на русском языке',
                         scheduledDate: d.toISOString().split('T')[0],
-                        scheduledTime: '10:00',
+                        scheduledTime: pickRandomMorningTimeMsk(),
                         selected: true,
                         expanded: true
                       }

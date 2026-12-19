@@ -23,7 +23,9 @@ export const DataHandoffSection: React.FC<DataHandoffSectionProps> = ({
 }) => {
   if (
     selectedNode.type === 'trigger_schedule' ||
-    selectedNode.type === 'trigger_manual'
+    selectedNode.type === 'trigger_manual' ||
+    selectedNode.type === 'trigger_telegram_webhook' ||
+    selectedNode.type === 'trigger_rss_feed'
   ) {
     return null;
   }
@@ -40,6 +42,8 @@ export const DataHandoffSection: React.FC<DataHandoffSectionProps> = ({
       n.id !== selectedNode.id &&
       n.type !== 'trigger_schedule' &&
       n.type !== 'trigger_manual' &&
+      n.type !== 'trigger_telegram_webhook' &&
+      n.type !== 'trigger_rss_feed' &&
       !n.isUnderDevelopment
   );
 

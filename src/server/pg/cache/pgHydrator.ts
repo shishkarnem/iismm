@@ -32,8 +32,30 @@ export function interpolatePgParams(sql: string, params: any[] = []): string {
  * Hydrates a single table in pg-mem directly from ProTalk PostgreSQL (iismm2).
  */
 export async function hydrateSingleTableFromCloud(memDb: IMemoryDb, tableName: string): Promise<number> {
-  const res = await pgQuery(`SELECT * FROM "${tableName}"`, [], { safeMode: false });
-  const rows = res.rows || [];
+  const PAGE_SIZE = 100;
+  const rows: any[] = [];
+
+  try {
+    let offset = 0;
+    while (true) {
+      const pageRes = await pgQuery(
+        `SELECT * FROM "${tableName}" ORDER BY ctid LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
+        [],
+        { safeMode: false }
+      );
+      const batch = pageRes.rows || [];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE) {
+        break;
+      }
+      offset += PAGE_SIZE;
+    }
+  } catch {
+    // Fallback if ORDER BY ctid is unsupported for any special relation
+    rows.length = 0;
+    const res = await pgQuery(`SELECT * FROM "${tableName}"`, [], { safeMode: false });
+    rows.push(...(res.rows || []));
+  }
 
   memDb.public.none(`DELETE FROM "${tableName}";`);
   if (rows.length === 0) return 0;

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Users, Check, Sparkles, AlertCircle, Camera, Upload, Image as ImageIcon } from 'lucide-react';
 import { UserAccount } from '../types';
 import { useFileUpload } from '../hooks/useFileUpload';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface SubscribedUser {
   targetId: string;
@@ -162,7 +162,7 @@ export default function CreateGroupChatModal({
             <div className="flex items-center gap-3">
               <div className="relative shrink-0">
                 <img
-                  src={normalizeProTalkMediaUrl(avatarUrl) || BRAND_ASSETS.logo}
+                  src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(avatarUrl) || BRAND_ASSETS.logo) || (normalizeProTalkMediaUrl(avatarUrl) || BRAND_ASSETS.logo)}
                   alt="Avatar preview"
                   className="w-16 h-16 rounded-2xl object-cover border-2 border-pink-300 shadow-xs bg-white"
                 />
@@ -296,7 +296,7 @@ export default function CreateGroupChatModal({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <img
-                          src={normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar}
+                          src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar)}
                           alt={sub.targetName}
                           className="w-10 h-10 rounded-full object-cover border border-pink-200 shrink-0"
                         />

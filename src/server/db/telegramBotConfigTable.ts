@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { PgCloudDatabase as Database } from '../pg/cache/pgMemAdapter';
 
 export function initTelegramBotConfigTable(db: Database) {
@@ -21,6 +22,27 @@ export function initTelegramBotConfigTable(db: Database) {
       db.run(
         "INSERT INTO telegram_bot_config (id, config_json) VALUES (?, ?)",
         ['default', JSON.stringify(initialConfig)]
+      );
+    }
+
+    const checkParser = db.exec("SELECT config_json FROM telegram_bot_config WHERE id = 'parser_bot'");
+    if (!checkParser[0]?.values?.[0]?.[0]) {
+      const initialParserConfig = {
+        botToken: '9148252558:AAGd02Kpskwg3z2-QEv0fFKD7vWWRy0mKV4',
+        botUsername: '@iismmAI',
+        botId: '9148252558',
+        botName: 'Бот-парсер и рерайтер',
+        syncMode: 'webhook',
+        webhookUrl: 'https://iismm.ru/api/telegram/parser-webhook',
+        webhookSecret: crypto.randomBytes(24).toString('hex'),
+        webhookActive: false,
+        proxyType: 'dialog_ai',
+        apiBaseUrl: process.env.TELEGRAM_API_BASE || 'https://eu1.account.dialog.ai.atiks.org',
+        updatedAt: new Date().toISOString()
+      };
+      db.run(
+        "INSERT INTO telegram_bot_config (id, config_json) VALUES (?, ?)",
+        ['parser_bot', JSON.stringify(initialParserConfig)]
       );
     }
   } catch (e) {

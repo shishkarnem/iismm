@@ -6,6 +6,8 @@ import { interpolatePgParams } from '../pg/cache/pgHydrator';
 export interface SyncedUserBalanceSnapshot {
   userId: string;
   balance: number;
+  activeHeldAmount?: number;
+  settledBalance?: number;
   balance_free: number;
   balance_pay: number;
   balance_start: number;
@@ -53,7 +55,7 @@ export async function syncLocalBalanceSnapshot(snapshot: SyncedUserBalanceSnapsh
   try {
     DB.updateUser(snapshot.userId, {
       balance: snapshot.balance
-    });
+    }, { skipPgSync: true });
   } catch {}
 }
 
@@ -65,6 +67,8 @@ export async function syncLocalTransactionAndNotify(params: {
   comment?: string;
   createdAt: string;
   notify?: boolean;
+  telegramNotify?: boolean;
+  newBalance?: number;
 }): Promise<void> {
   if (!params.txId || !params.userId) return;
 
@@ -96,6 +100,18 @@ export async function syncLocalTransactionAndNotify(params: {
         title: 'Списание ИИрок',
         message: `${params.description}: списано ${Math.abs(signedAmount)} ИИрок.`
       });
+    }
+
+    if (params.telegramNotify && signedAmount < 0) {
+      const { notifyBalanceChangeTelegram } = await import('./balanceTelegramNotify');
+      await notifyBalanceChangeTelegram(db, {
+        userId: params.userId,
+        delta: signedAmount,
+        description: params.description,
+        comment: params.comment,
+        newBalance: params.newBalance,
+        title: 'Списание ИИрок'
+      }).catch(() => null);
     }
   } catch {}
 }

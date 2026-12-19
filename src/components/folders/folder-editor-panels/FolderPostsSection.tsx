@@ -18,6 +18,7 @@ import { InlineButtonsBuilder } from '../../InlineButtonsBuilder';
 import { FOLDER_LINK_MACRO, isValidTelegramFolderLink } from '../../../shared/promoLifecycle';
 import { FolderMediaAttachments } from '../folder-editor/FolderMediaAttachments';
 import { FolderTextTemplatesBar } from '../folder-editor/FolderTextTemplatesBar';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 interface FolderPostsSectionProps {
   title: string;
@@ -466,7 +467,7 @@ export const FolderPostsSection: React.FC<FolderPostsSectionProps> = ({
 
             {repeatImageUrl && (
               <div className="mt-2 p-2 rounded-2xl bg-white/70 border border-pink-200 relative inline-block">
-                <img src={repeatImageUrl} alt="Обложка повтора" className="max-h-64 rounded-xl object-contain" />
+                <img src={toBrowserMediaProxyUrl(repeatImageUrl) || repeatImageUrl} alt="Обложка повтора" className="max-h-64 rounded-xl object-contain" />
                 <button
                   type="button"
                   onClick={() => handleSetRepeatImageUrl('')}

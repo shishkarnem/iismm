@@ -89,7 +89,7 @@ export async function generateFastTopic1Iirka(params: {
 }
 
 /**
- * 1 Иирка: Генератор промпта для картинки под целевую функцию (621 / 784 / 787 / 791)
+ * 1 Иирка: Генератор промпта для картинки под целевую функцию (829 Nano Banana 3 / 826 Flux / 818 Muse / 791 GPT / 621 Grok / 787 Free)
  */
 export async function generateImagePrompt1Iirka(params: {
   sourceTitle?: string;
@@ -97,7 +97,7 @@ export async function generateImagePrompt1Iirka(params: {
   visualStylePreset?: string;
   negativeHint?: string;
   customInstruction?: string;
-  targetFunctionMode?: 'func_621' | 'func_784' | 'func_787' | 'func_791';
+  targetFunctionMode?: 'func_829' | 'func_621' | 'func_826' | 'func_784' | 'func_787' | 'func_791' | 'func_818';
   aspectRatio?: string;
   mediaType?: string;
   partIndex?: number;
@@ -106,21 +106,40 @@ export async function generateImagePrompt1Iirka(params: {
   signal?: AbortSignal;
 }): Promise<string> {
   throwIfAborted(params.signal);
-  const fnMode = params.targetFunctionMode || 'func_621';
-  const isPro791 = fnMode === 'func_791';
-  const maxPromptChars = isPro791 ? 5000 : 450;
-  const maxResultLen = isPro791 ? 5000 : 500;
+  const rawFnMode = params.targetFunctionMode || 'func_829';
+  const fnMode = rawFnMode === 'func_784' ? 'func_826' : rawFnMode;
+  const isUnlimitedPrompt =
+    fnMode === 'func_829' ||
+    fnMode === 'func_791' ||
+    fnMode === 'func_818' ||
+    fnMode === 'func_826';
+  const maxPromptChars = isUnlimitedPrompt ? 5000 : 450;
+  const maxResultLen = fnMode === 'func_829' ? 20000 : isUnlimitedPrompt ? 5000 : 500;
   const fnSuffix =
-    fnMode === 'func_791'
+    fnMode === 'func_829'
+      ? '829'
+      : fnMode === 'func_818'
+      ? '818'
+      : fnMode === 'func_791'
       ? '791'
-      : fnMode === 'func_784'
-      ? '784'
+      : fnMode === 'func_826'
+      ? '826'
       : fnMode === 'func_787'
       ? '787'
       : '621';
-  const promptType = `${params.isPerPart ? 'per_part' : 'whole_post'}_${fnSuffix}`;
+  const promptPrefix = params.isPerPart ? 'per_part' : 'whole_post';
+  const promptType = `${promptPrefix}_${fnSuffix}`;
 
-  const promptRecord = await getRequiredScenarioPrompt('ai_generate_image_prompt', promptType);
+  let promptRecord;
+  try {
+    promptRecord = await getRequiredScenarioPrompt('ai_generate_image_prompt', promptType);
+  } catch (err) {
+    if (fnMode === 'func_829' || fnMode === 'func_818' || fnMode === 'func_826') {
+      promptRecord = await getRequiredScenarioPrompt('ai_generate_image_prompt', `${promptPrefix}_791`);
+    } else {
+      throw err;
+    }
+  }
 
   const title = (params.sourceTitle || '').trim();
   const bodySnippet = (params.sourceText || '')
@@ -128,7 +147,7 @@ export async function generateImagePrompt1Iirka(params: {
     .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, isPro791 ? 2600 : 900);
+    .slice(0, isUnlimitedPrompt ? 2600 : 900);
 
   const stylePreset = String(params.visualStylePreset || '').trim();
 
@@ -141,7 +160,7 @@ export async function generateImagePrompt1Iirka(params: {
     visual_style: stylePreset,
     negative_hint: String(params.negativeHint || '').trim(),
     custom_instruction: String(params.customInstruction || '').trim(),
-    aspect_ratio: params.aspectRatio || (isPro791 ? 'auto' : fnMode === 'func_784' ? '9:16' : '16:9'),
+    aspect_ratio: params.aspectRatio || (isUnlimitedPrompt ? 'auto' : '16:9'),
     media_type: params.mediaType || 'photo',
     max_prompt_chars: maxPromptChars
   });
@@ -182,7 +201,8 @@ export function normalizeRichGeneratedMarkdown(rawText: string): string {
     .replace(/<(?:i|em)>([\s\S]*?)<\/(?:i|em)>/gi, '*$1*')
     .replace(/<(?:u|ins)>([\s\S]*?)<\/(?:u|ins)>/gi, '__$1__')
     .replace(/<(?:s|strike|del)>([\s\S]*?)<\/(?:s|strike|del)>/gi, '~~$1~~')
-    .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) => {
+    .replace(/<\/blockquote\s+expandable\s*>/gi, '</blockquote>')
+    .replace(/<blockquote\b(?![^>]*\bexpandable\b)[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) => {
       const lines = String(inner)
         .trim()
         .split('\n')
@@ -696,7 +716,8 @@ export function resolveStepHandoffContext(params: {
     .trim();
   const summary = cleanPlain.length > 360 ? `${cleanPlain.slice(0, 360)}...` : cleanPlain || topic;
 
-  let formattedPayloadText = text || topic;
+  let formattedPayloadText =
+    text || (params.accumulatedContext.webhookVerified ? '' : topic);
   if (mode === 'title_only') {
     formattedPayloadText = topic || summary.slice(0, 100);
   } else if (mode === 'summary') {
@@ -838,3 +859,132 @@ export function applyScenarioTemplateVariables(
     .replace(/\{\{\s*date\s*\}\}/gi, vars.date || '')
     .replace(/\{\{\s*time\s*\}\}/gi, vars.time || '');
 }
+
+/**
+ * Распределяет сгенерированные изображения ![](url) по разным смысловым разделам Rich-поста,
+ * избегая дублирования, наложения подряд и вставки внутрь служебных подвалов.
+ */
+export function embedGeneratedImagesIntoRichMarkdown(
+  markdown: string,
+  rawImageUrls: string[]
+): string {
+  const baseText = String(markdown || '').trim();
+  const pendingUrls = Array.from(
+    new Set(
+      (rawImageUrls || [])
+        .map((u) => String(u || '').trim())
+        .filter((u) => u && !baseText.includes(u))
+    )
+  );
+  if (!baseText || pendingUrls.length === 0) return baseText;
+
+  const lines = baseText.replace(/\r\n/g, '\n').split('\n');
+  const isMediaLine = (l: string) =>
+    /^(?:!\[|<video\b|<tg-slideshow\b|<tg-collage\b|<tg-document\b|TGMEDIASLOT\d+TOKEN)/i.test(
+      l.trim()
+    );
+
+  const headingTargets: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!/^#{2,3}\s+\S/.test(trimmed)) continue;
+    if (/источник|подписк|читайте\s+также|вывод\s+редакции/i.test(trimmed) && headingTargets.length >= 2) {
+      continue;
+    }
+    let hasMediaRightAfter = false;
+    for (let j = i + 1; j < Math.min(lines.length, i + 4); j++) {
+      const next = lines[j].trim();
+      if (!next) continue;
+      if (isMediaLine(next)) hasMediaRightAfter = true;
+      break;
+    }
+    if (!hasMediaRightAfter) {
+      headingTargets.push(i);
+    }
+  }
+
+  const insertions = new Map<number, string>();
+  const remainingUrls: string[] = [];
+
+  if (headingTargets.length > 0) {
+    const step =
+      pendingUrls.length >= headingTargets.length
+        ? 1
+        : headingTargets.length / pendingUrls.length;
+    const usedIndices = new Set<number>();
+    pendingUrls.forEach((url, idx) => {
+      const targetSlot = Math.min(headingTargets.length - 1, Math.floor(idx * step));
+      let lineIdx = headingTargets[targetSlot];
+      while (usedIndices.has(lineIdx)) {
+        const nextUnused = headingTargets.find((hi) => !usedIndices.has(hi));
+        if (nextUnused === undefined) {
+          lineIdx = -1;
+          break;
+        }
+        lineIdx = nextUnused;
+      }
+      if (lineIdx >= 0) {
+        usedIndices.add(lineIdx);
+        insertions.set(lineIdx, `![](${url})`);
+      } else {
+        remainingUrls.push(url);
+      }
+    });
+
+    if (insertions.size > 0) {
+      const rebuilt: string[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        rebuilt.push(lines[i]);
+        const ins = insertions.get(i);
+        if (ins) {
+          rebuilt.push('', ins, '');
+        }
+      }
+      const nextText = rebuilt.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      if (remainingUrls.length === 0) return nextText;
+      return embedGeneratedImagesIntoRichMarkdown(nextText, remainingUrls);
+    }
+  }
+
+  const blocks = baseText.split(/\n{2,}/);
+  const proseIndices: number[] = [];
+  for (let b = 0; b < blocks.length; b++) {
+    const blk = blocks[b].trim();
+    if (!blk) continue;
+    if (b === 0 && /^#\s+/.test(blk)) continue;
+    if (/^\[Источник\]\(/i.test(blk) || /^<tg-button-row/i.test(blk)) continue;
+    if (isMediaLine(blk)) continue;
+    proseIndices.push(b);
+  }
+
+  if (proseIndices.length === 0) {
+    const mediaLines = pendingUrls.map((u) => `![](${u})`).join('\n\n');
+    return `${baseText}\n\n${mediaLines}`.trim();
+  }
+
+  const pickedTargets: number[] = [];
+  for (let k = 0; k < pendingUrls.length; k++) {
+    const slot = Math.min(
+      proseIndices.length - 1,
+      Math.max(0, Math.floor(((k + 1) * proseIndices.length) / (pendingUrls.length + 1)))
+    );
+    pickedTargets.push(proseIndices[slot]);
+  }
+
+  const blockInsertions = new Map<number, string[]>();
+  pendingUrls.forEach((url, idx) => {
+    const tgt = pickedTargets[idx];
+    const list = blockInsertions.get(tgt) || [];
+    list.push(`![](${url})`);
+    blockInsertions.set(tgt, list);
+  });
+
+  const outBlocks: string[] = [];
+  blocks.forEach((blk, idx) => {
+    outBlocks.push(blk);
+    const extra = blockInsertions.get(idx);
+    if (extra) outBlocks.push(...extra);
+  });
+  return outBlocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+

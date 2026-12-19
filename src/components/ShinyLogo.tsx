@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface ShinyLogoProps {
   height?: number;
@@ -9,7 +9,7 @@ interface ShinyLogoProps {
 }
 
 export default function ShinyLogo({ height = 40, className = '', largeHero = false }: ShinyLogoProps) {
-  const logoUrl = BRAND_ASSETS.logo;
+  const logoUrl = toBrowserMediaProxyUrl(BRAND_ASSETS.logo);
   
   // Real aspect ratio of the 1058x262 image is ~4.038
   const actualHeight = largeHero ? 96 : height;

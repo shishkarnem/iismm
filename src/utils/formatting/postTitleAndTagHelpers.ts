@@ -113,6 +113,14 @@ export function repairMalformedInlineHtmlTags(text: string): string {
     .replace(/<tg-time\b[^>]*>[\s\S]*?<\/tg-time>/gi, stash)
     .replace(/<tg-button\b[^>]*>[\s\S]*?<\/tg-button>/gi, stash)
     .replace(/<tg-document\b[^>]*>(?:[\s\S]*?<\/tg-document>)?/gi, stash)
+    .replace(/<blockquote\b[^>]*>/gi, stash);
+
+  safeText = safeText.replace(
+    /(^|[\s\uE002])(?:<)?expandable>\s*(?=[\s\S]*?<\/blockquote>)/gi,
+    (_, lead) => `${lead && !/\n$/.test(lead) ? `${lead.replace(/[ \t]+$/, '')}\n` : lead}<blockquote expandable>`
+  );
+
+  safeText = safeText
     .replace(/<\/?(?:tg-)?(?:collage|slideshow|carousel|button-row|details|summary|aside|blockquote|cite|figure|video|audio|table)\b[^>]*>/gi, stash)
     .replace(/<a\b[^>]*>|<\/a>/gi, stash)
     .replace(/<br\s*\/?>/gi, stash);

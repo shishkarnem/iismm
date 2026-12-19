@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import SocialIcon from './SocialIcon';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface PostMakerProps {
   onPublishPost: (post: Omit<CampaignPost, 'id' | 'clicks' | 'views'>) => void;
@@ -1211,7 +1212,7 @@ export default function PostMaker({
                     {imageFile ? (
                       <div className="text-center relative">
                         <img 
-                          src={imageFile} 
+                          src={toBrowserMediaProxyUrl(imageFile)} 
                           alt="Uploaded media view" 
                           referrerPolicy="no-referrer"
                           className="w-32 h-20 object-cover rounded-lg border border-slate-200 mx-auto"
@@ -1499,7 +1500,7 @@ export default function PostMaker({
                   <div className="bg-[#E2ECF5] text-slate-900 rounded-2xl p-3 shadow-sm border border-[#C5D7E8] space-y-2 relative max-w-[280px]">
                     {imageFile && mediaType !== 'text' && (
                       <img 
-                        src={imageFile} 
+                        src={toBrowserMediaProxyUrl(imageFile)} 
                         alt="Media attachment" 
                         referrerPolicy="no-referrer"
                         className="w-full rounded-lg object-cover max-h-[160px]"
@@ -1554,7 +1555,7 @@ export default function PostMaker({
 
                   {imageFile && mediaType !== 'text' && (
                     <img 
-                      src={imageFile} 
+                      src={toBrowserMediaProxyUrl(imageFile)} 
                       alt="VK post cover" 
                       referrerPolicy="no-referrer"
                       className="w-full rounded-lg object-cover max-h-[180px]"
@@ -1590,7 +1591,7 @@ export default function PostMaker({
                     <div className="relative">
                       {imageFile ? (
                         <img 
-                          src={imageFile} 
+                          src={toBrowserMediaProxyUrl(imageFile)} 
                           alt="Instagram feed design" 
                           referrerPolicy="no-referrer"
                           className="w-full h-[240px] object-cover"

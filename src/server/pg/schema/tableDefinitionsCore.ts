@@ -507,5 +507,21 @@ export const PG_CORE_TABLES: PgTableMeta[] = [
       updated_at TEXT,
       created_at TEXT
     );`
+  },
+  {
+    name: 'hourly_action_dedup',
+    pk: ['dedup_key'],
+    ddl: `CREATE TABLE IF NOT EXISTS hourly_action_dedup (
+      dedup_key TEXT PRIMARY KEY,
+      category TEXT NOT NULL DEFAULT 'general',
+      status TEXT NOT NULL DEFAULT 'in_progress',
+      expires_at_ms INT8 NOT NULL DEFAULT 0,
+      last_error TEXT,
+      payload_json TEXT,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_hourly_dedup_exp ON hourly_action_dedup(expires_at_ms);`
+    ]
   }
 ];

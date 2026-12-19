@@ -28,6 +28,7 @@ import { TelegramLinkPreviewMockup } from '../../../post-editor/preview/InlineFo
 import { PostStructureFlags, UnifiedPostGeneratorPanel } from '../../../post-generator/UnifiedPostGeneratorPanel';
 import { ImageBuilderModal } from '../../../image-builder/ImageBuilderModal';
 import { GallerySelectModal } from '../../../GallerySelectModal';
+import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
 import { CollapsibleSection } from '../../../ui-kit/CollapsibleSection';
 import { GradientSelect } from '../../../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from '../../../ui-kit/ResponsiveActionBtn';
@@ -577,7 +578,7 @@ export const TelegramRichMailingConstructor: React.FC<TelegramRichMailingConstru
 
               {attachmentType !== 'none' && attachmentUrl && (
                 <div className="rounded-2xl overflow-hidden border border-pink-300/80 bg-white/75">
-                  <img src={attachmentUrl} alt={title} className="w-full max-h-56 object-cover" />
+                  <img src={toBrowserMediaProxyUrl(attachmentUrl) || attachmentUrl} alt={title} className="w-full max-h-56 object-cover" />
                 </div>
               )}
 

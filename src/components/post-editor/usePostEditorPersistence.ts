@@ -10,6 +10,7 @@ import {
   normalizeToLocalDateTimeInput,
   parseLocalDateTimeInput
 } from '../../utils/schedule/localDateTime';
+import { pickRandomMorningTimeMsk } from '../../utils/schedule/morningTimeRandomizer';
 
 let isDraftSaveInFlight = false;
 
@@ -72,7 +73,7 @@ export function buildHydratedDraftPatch(
             imageStyleId: fm.imageStyleId || found.imageStyleId
           };
         })()
-      : null;
+      : { styleId: 'none', styleTitle: 'Не выбрано', stylePrompt: '' };
 
   return {
     title: found.title || '',
@@ -82,6 +83,7 @@ export function buildHydratedDraftPatch(
     requestTemplate: found.requestTemplate || '',
     imagePrompt: found.imagePrompt || '',
     linkPreviewEnabled: found.linkPreviewEnabled !== false,
+    linkPreviewAboveText: found.linkPreviewAboveText === true,
     includeTitleInPost: found.includeTitleInPost === true,
     publishToSocialFeed: found.publishToSocialFeed !== false,
     attachmentType: (found.attachmentType as PostAttachmentType) || 'none',
@@ -94,7 +96,7 @@ export function buildHydratedDraftPatch(
     frequency: (ts.frequency as ScheduleFrequency) || 'once',
     intervalMinutes: ts.intervalMinutes || 60,
     intervalHours: ts.intervalHours || 4,
-    triggerTime: ts.time || '10:00',
+    triggerTime: ts.time || pickRandomMorningTimeMsk(),
     exactDateTime: normalizedExact || getDefaultLocalPlusOneHour(),
     selectedDaysOfWeek: Array.isArray(ts.daysOfWeek) ? ts.daysOfWeek : [1, 3, 5],
     selectedDayOfMonth: ts.dayOfMonth || 1,
@@ -211,6 +213,7 @@ interface UsePostEditorPersistenceArgs {
   hasRazgonTariff: boolean;
   structureFlags: PostStructureFlags;
   linkPreviewEnabled: boolean;
+  linkPreviewAboveText: boolean;
   includeTitleInPost: boolean;
   publishToSocialFeed: boolean;
   setPublishedBlogSlug: (slug: string | null) => void;
@@ -249,6 +252,11 @@ interface UsePostEditorPersistenceArgs {
   setIsSaving: (v: boolean) => void;
   setIsTestingSend: (v: boolean) => void;
   setIsPublishingNow: (v: boolean) => void;
+  onEnqueueSlotSuccess?: (slot: {
+    exactDateTimeLocal: string;
+    timezone: string;
+    humanLabel: string;
+  }) => void;
 }
 
 export function createPostEditorPersistenceHandlers(args: UsePostEditorPersistenceArgs) {
@@ -530,6 +538,7 @@ export function createPostEditorPersistenceHandlers(args: UsePostEditorPersisten
         messageFormat: args.messageFormat === 'rich' ? 'rich' : 'v2',
         uppercaseHeader: false,
         linkPreviewEnabled: args.linkPreviewEnabled,
+        linkPreviewAboveText: args.linkPreviewAboveText,
         includeTitleInPost: args.includeTitleInPost,
         channel: args.selectedChannels[0] || '',
         channels: args.selectedChannels,
@@ -607,6 +616,7 @@ export function createPostEditorPersistenceHandlers(args: UsePostEditorPersisten
           messageFormat: args.messageFormat === 'rich' ? 'rich' : 'v2',
           uppercaseHeader: false,
           linkPreviewEnabled: args.linkPreviewEnabled,
+          linkPreviewAboveText: args.linkPreviewAboveText,
           includeTitleInPost: args.includeTitleInPost,
           attachmentType: args.attachmentType,
           audioFormat: args.audioFormat,
@@ -662,6 +672,7 @@ export function createPostEditorPersistenceHandlers(args: UsePostEditorPersisten
           uppercaseHeader: false,
           signature: '',
           linkPreviewEnabled: args.linkPreviewEnabled,
+          linkPreviewAboveText: args.linkPreviewAboveText,
           includeTitleInPost: args.includeTitleInPost,
           attachmentType: args.attachmentType,
           attachmentUrl: args.attachmentUrl,
@@ -692,10 +703,111 @@ export function createPostEditorPersistenceHandlers(args: UsePostEditorPersisten
     }
   };
 
+  const handleEnqueueChannelSlot = async () => {
+    if (args.isOverLimit) {
+      args.onOverLimitAttempt?.();
+      return;
+    }
+    if (!args.selectedChannels || args.selectedChannels.length === 0) {
+      args.setStatusMessage({
+        type: 'error',
+        text: 'Выберите хотя бы один канал, чтобы поставить публикацию в очередь его слотов.'
+      });
+      return;
+    }
+    if (!args.postText.trim() && args.attachmentType === 'none') {
+      args.setStatusMessage({
+        type: 'error',
+        text: 'Добавьте текст или медиавложение перед постановкой в очередь.'
+      });
+      return;
+    }
+    if (!args.currentUser?.id) {
+      args.setStatusMessage({
+        type: 'error',
+        text: 'Войдите в аккаунт для постановки поста в очередь канала.'
+      });
+      return;
+    }
+
+    args.setIsSaving(true);
+    args.setStatusMessage(null);
+    try {
+      const savedRes = await args.onSaveDayRequest({
+        id: args.selectedId || undefined,
+        status: 'создается',
+        category: (args.topic || 'Блог').trim() || 'Блог',
+        title: args.title.trim() || 'Черновик поста',
+        signature: '',
+        requestTemplate: args.requestTemplate,
+        imagePrompt: args.imagePrompt,
+        postText: args.postText,
+        messageFormat: args.messageFormat === 'rich' ? 'rich' : 'v2',
+        uppercaseHeader: false,
+        linkPreviewEnabled: args.linkPreviewEnabled,
+        linkPreviewAboveText: args.linkPreviewAboveText,
+        includeTitleInPost: args.includeTitleInPost,
+        channel: args.selectedChannels[0] || '',
+        channels: args.selectedChannels,
+        attachmentType: args.attachmentType,
+        attachmentUrl: args.attachmentUrl,
+        attachmentUrls: args.attachmentUrls,
+        audioFormat: args.audioFormat,
+        inlineButtons: serializeButtonRowsTo2D(args.inlineButtons),
+        uniquenessMemoryCount: args.uniquenessMemoryCount,
+        publishToSocialFeed: args.publishToSocialFeed,
+        styleMeta: buildStyleMeta()
+      });
+
+      const resolvedId = (typeof savedRes === 'string' ? savedRes : savedRes?.id) || args.selectedId;
+      if (!resolvedId) {
+        throw new Error('Не удалось сохранить пост перед постановкой в очередь');
+      }
+      args.onMarkDraftLoaded?.(resolvedId);
+      args.setSelectedId(resolvedId);
+
+      const enqueueRes = await fetch(`/api/posts/${encodeURIComponent(resolvedId)}/enqueue-channel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': String(args.currentUser.id)
+        },
+        body: JSON.stringify({
+          userId: args.currentUser.id,
+          title: args.title.trim() || 'Публикация',
+          postText: args.postText,
+          channel: args.selectedChannels[0],
+          channels: args.selectedChannels
+        })
+      });
+      const enqueueData = await enqueueRes.json();
+      if (!enqueueRes.ok || enqueueData.error) {
+        throw new Error(enqueueData.error || 'Не удалось поставить пост в очередь канала');
+      }
+
+      if (enqueueData.slot) {
+        args.onEnqueueSlotSuccess?.(enqueueData.slot);
+      }
+
+      args.setStatusMessage({
+        type: 'success',
+        text: `Пост поставлен в свободное окно очереди канала: ${enqueueData.slot?.humanLabel || 'запланировано'}`
+      });
+    } catch (err: any) {
+      args.setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Ошибка при постановке поста в очередь канала'
+      });
+    } finally {
+      args.setIsSaving(false);
+    }
+  };
+
   return {
     handleGeneratePostNow,
     handleGenerateAiButtons,
     handleSaveDraft,
+    handleEnqueueChannelSlot,
     handleTestSendDm,
     handlePublishNow
   };

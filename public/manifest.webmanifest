@@ -3,7 +3,7 @@
   "name": "ИИSMM — Умный Автопостинг и Нейросети",
   "short_name": "ИИSMM",
   "description": "Интеллектуальный SMM-комбайн: автопостинг, нейрогенератор постов, кросспостинг и аналитика для Telegram, VK, OK, Дзен и других соцсетей.",
-  "start_url": "/",
+  "start_url": "/?pwa=1",
   "scope": "/",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],

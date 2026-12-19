@@ -513,6 +513,13 @@ export const UnifiedPostGeneratorPanel: React.FC<UnifiedPostGeneratorPanelProps>
             options={UNIQUENESS_MEMORY_OPTIONS}
           />
         </div>
+        <p className="mt-2.5 text-[14px] text-slate-700 leading-snug">
+          {messageFormat === 'rich'
+            ? 'Выбранный объём служит ориентиром для нейросети; жёсткое системное ограничение Rich — до 32 000 символов.'
+            : hasMediaAttachment
+            ? 'Выбранный объём служит ориентиром для нейросети; подпись к фото или видео ограничивается кодом только по пределу Telegram (1 024 символа).'
+            : 'Выбранный объём служит ориентиром для нейросети (текст сокращается по смыслу, без обрыва); кодом пост ограничивается только при превышении лимита Telegram 4 096 символов.'}
+        </p>
       </CollapsibleSection>
 
       <CollapsibleSection

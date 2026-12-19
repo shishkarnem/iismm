@@ -29,7 +29,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
     : ACADEMY_SECTIONS[0].slug;
 
   return (
-    <div className="w-full max-w-7xl mx-auto py-2 sm:py-4 space-y-5 text-left text-[14px] min-w-0">
+    <div className="w-full py-2 sm:py-4 space-y-5 text-left text-[14px] min-w-0">
       {/* Academy Hero Banner */}
       <div className={`p-[1.5px] rounded-3xl shadow-sm ${ACADEMY_VIBRANT_GRADIENT}`}>
         <div
@@ -45,7 +45,7 @@ export const AcademyPage: React.FC<AcademyPageProps> = ({
               </h1>
             </div>
             <p className="text-[15px] text-slate-800 font-medium leading-relaxed break-words">
-              Практические руководства и примеры по всем разделам: от настройки профиля, каналов и команд до работы с форматами постов v2 и Rich, сценариями автоматизации и подборками.
+              Практические руководства и примеры по всем 8 разделам: от настройки профиля, брендбука и команд до редактора постов v2 и Rich, сценариев с RSS-отбором и каскадной каруселью, парсера @iismmAI, слотов очереди и подборок.
             </p>
           </div>
 

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Bot, Copy, Check, Sparkles, Volume2, RefreshCw, FileText } from 'lucide-react';
-import { uploadFileDirectlyToProTalkTgf } from '../constants/proTalkStorage';
+import { toBrowserMediaProxyUrl, uploadFileDirectlyToProTalkTgf } from '../constants/proTalkStorage';
 
 interface VoiceMessagePlayerProps {
   audioUrl: string;
@@ -84,8 +84,8 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
     try {
       let voiceText = '';
 
-      // 1. Fetch audio file blob
-      const audioBlobRes = await fetch(audioUrl);
+      // 1. Fetch audio file blob via proxy when needed
+      const audioBlobRes = await fetch(toBrowserMediaProxyUrl(audioUrl, { silent: false }) || audioUrl);
       const audioBlob = await audioBlobRes.blob();
 
       // 2. Try server endpoint /api/protalk-stt
@@ -162,7 +162,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
 
   return (
     <div className="w-full max-w-sm my-1 text-left select-none">
-      <audio ref={audioRef} src={audioUrl} preload="metadata" />
+      <audio ref={audioRef} src={toBrowserMediaProxyUrl(audioUrl)} preload="metadata" />
 
       {/* Main Player Box - Soft Gradient Background */}
       <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 border border-pink-200/90 rounded-2xl p-2.5 shadow-2xs flex items-center gap-2.5">

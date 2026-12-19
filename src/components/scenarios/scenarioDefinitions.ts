@@ -1,50 +1,26 @@
 import {
-  Clock,
-  Play,
-  Sparkles,
-  Zap,
-  FileText,
-  Wand2,
-  RefreshCw,
-  Scissors,
-  Image as ImageIcon,
-  Images,
-  LayoutGrid,
-  Combine,
-  Paperclip,
-  Sliders,
-  Edit3,
-  GitBranch,
-  Send,
-  Calendar,
-  MessageSquare,
-  Share2
+  Clock, Play, Sparkles, Zap, FileText, Wand2, RefreshCw, Scissors,
+  Image as ImageIcon, Images, LayoutGrid, Combine, Paperclip, Sliders,
+  Edit3, GitBranch, Send, Calendar, MessageSquare, Share2, Rss
 } from 'lucide-react';
+import { Scenario, WorkflowNode, WorkflowEdge, WorkflowNodeType } from '../../types';
 import {
-  Scenario,
-  WorkflowNode,
-  WorkflowEdge,
-  WorkflowNodeType,
-  ScenarioTestProgressState,
-  ScenarioNodeTestRecord
-} from '../../types';
-import {
-  isScenarioImageNodeType,
-  isScenarioRichVisualNodeType,
-  computeScenarioImageCost,
-  buildScenarioImageSubtitle,
-  ScenarioImageCosts
+  isScenarioImageNodeType, isScenarioRichVisualNodeType,
+  computeScenarioImageCost, buildScenarioImageSubtitle, ScenarioImageCosts
 } from './ScenarioImageNodeConfig';
+import {
+  decomposeDelayHoursAndMinutes, formatDelayDurationSummary, resolvePublishDestinationsState
+} from '../../utils/schedule/publishDestinations';
 import { buildTriggerScheduleSubtitle } from './schedule/scheduleTypes';
-import { startLiveScenarioStatusPoller } from './edges/edgeOperations';
 import { formatIirkyCount } from '../../shared/pricingConfig';
 import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
+import { isV2AlbumScenario } from '../../utils/telegram/v2AlbumButtonsGuard';
+import { extractSourceChannelsFromConfig, formatSourceChannelsDisplay } from '../../utils/telegram/sourceChannelsHelper';
 
-export {
-  SCENARIO_STARTER_TEMPLATES,
-  createDefaultWorkflow,
-  type ScenarioStarterTemplate
-} from './views/scenarioTemplates';
+export { getScenarioStoredFormat } from '../../utils/formatting/scenarioFormatMode';
+export { runScenarioNodeStreamClient } from './parser/scenarioStreamClient';
+export { SCENARIO_STARTER_TEMPLATES, createDefaultWorkflow, type ScenarioStarterTemplate } from './views/scenarioTemplates';
+import { analyzeScenarioWorkflow } from '../../shared/scenarios/validation';
 
 export const CANVAS_CARD_WIDTH = 270;
 export const CANVAS_CARD_HEIGHT = 142;
@@ -80,6 +56,56 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       sleepMode: false,
       sleepStartTime: '23:00',
       sleepEndTime: '08:00'
+    }
+  },
+  {
+    type: 'trigger_telegram_webhook',
+    category: 'trigger',
+    categoryTitle: 'Триггеры запуска',
+    title: 'Парсер Telegram-канала (вебхук)',
+    description: 'Запуск сценария в реальном времени при новом посте в Telegram-канале через бота @iismmAI с защитой от дублей (0 Иирок)',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: RefreshCw,
+    defaultConfig: {
+      sourceParserChannel: '',
+      sourceParserChannels: [],
+      parserMode: 'channel_post',
+      outputFormatMode: 'auto',
+      saveParsedToPosts: true,
+      filterMinLength: 0,
+      filterKeywords: '',
+      filterStopWords: '',
+      filterMediaOnly: false
+    }
+  },
+  {
+    type: 'trigger_rss_feed',
+    category: 'trigger',
+    categoryTitle: 'Триггеры запуска',
+    title: 'Внешняя Rss-лента (триггер)',
+    description:
+      'Бесплатный триггер (0 Иирок): собирает свежие новости, статьи и анекдоты из одной или нескольких Rss / Atom-лент по обновлению (раз в 5 мин.) или по расписанию.',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Rss,
+    defaultConfig: {
+      rssUrls: ['https://lenta.ru/rss/news/russia'],
+      rssTriggerMode: 'on_update',
+      rssCheckIntervalMinutes: 5,
+      rssCronDays: [1, 2, 3, 4, 5, 6, 7],
+      rssCronTimes: ['09:00'],
+      rssItemsCount: 1,
+      rssDigestCombine: false,
+      rssDedupScope: 'per_scenario',
+      rssMaxAgeHours: 72,
+      rssIncludeKeywords: '',
+      rssExcludeKeywords: '',
+      rssReuploadMedia: true,
+      rssOutputFormat: 'auto',
+      rssFields: {
+        title: true, description: true, pubDate: false, link: false, media: true, authorCategory: false
+      }
     }
   },
   {
@@ -138,8 +164,9 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     supportedFormats: ['v2', 'rich'],
     icon: FileText,
     defaultConfig: {
-      postStyle: 'Стандартный экспертный',
-      styleDesc: 'Экспертный и увлекательный стиль',
+      postStyleId: 'none',
+      postStyle: 'Не выбрано',
+      styleDesc: '',
       messageFormat: 'v2',
       minChars: 800,
       maxChars: 2500,
@@ -179,23 +206,26 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     category: 'ai',
     categoryTitle: 'Нейрогенерация контента',
     title: 'Генерация картинки',
-    description: 'Единый блок генерации иллюстраций с выбором функции (621 / 784 / 791 / 787), альбомами, слайдерами и коллажами',
-    cost: 5,
+    description: 'Единый блок генерации иллюстраций с выбором функции (829 🍌🍌🍌 / 826 Flux / 818 Muse / 791 GPT / 621 Grok / 787 Free), альбомами, слайдерами и защитой от цензуры',
+    cost: 8,
     supportedFormats: ['v2', 'rich'],
     icon: Sparkles,
     defaultConfig: {
-      functionMode: 'func_621',
+      functionMode: 'func_829',
+      ai_model: 'nano-banana-3',
+      resolution: '1K',
       promptMode: 'auto_context',
       styleHint: 'Современный чистый визуал, мягкий свет, высокое качество',
       imagePrompt: '',
       imageCount: 1,
       mediaType: 'photo',
-      aspectRatio: '16:9',
+      aspectRatio: 'auto',
       size: '1024x1024',
       quality: 'auto',
-      output_format: 'png',
+      output_format: 'jpg',
       response_format: 'url',
-      background: 'auto',
+      background: 'opaque',
+      censorshipFallbackMode: 'stop_free',
       mode: 'sync',
       debug: false,
       referenceUrl: '',
@@ -208,14 +238,16 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     category: 'ai',
     categoryTitle: 'Нейрогенерация контента',
     title: 'Рерайт и уникализация',
-    description: 'В разработке: для рерайта требуется указание ссылки на внешний источник поста, чтение внешних ссылок нейросетью готовится к запуску',
-    cost: 0,
+    description: 'Рерайт входящего текста из парсера или прошлого шага: по промпту — 2 Иирки, со стилем сценария — 3 Иирки (можно включать/отключать)',
+    cost: 2,
     supportedFormats: ['v2', 'rich'],
-    isUnderDevelopment: true,
     icon: RefreshCw,
     defaultConfig: {
-      rewriteInstructions: 'Сделай свежий авторский пересказ текста, разбив на четкие пункты',
-      messageFormat: 'v2'
+      rewriteInstructions: 'Перепиши пост живым авторским языком для Telegram, сохранив суть и разбив на понятные абзацы',
+      useScenarioStyle: true,
+      rewriteStyleId: 'none',
+      rewriteStyleTitle: 'Не выбрано',
+      messageFormat: 'auto'
     }
   },
   {
@@ -241,20 +273,24 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     categoryTitle: 'Конструктор частей Rich',
     title: 'Картинка к частям Rich',
     description: 'Генерирует одиночную иллюстрацию к каждой смысловой части (или выбранным частям) Rich-сообщения',
-    cost: 5,
+    cost: 8,
     supportedFormats: ['rich'],
     icon: ImageIcon,
     defaultConfig: {
       applyToParts: 'all',
       selectedPartNumbers: [1, 2, 3],
       partVisualPosition: 'after_heading',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
+      ai_model: 'nano-banana-3',
+      resolution: '1K',
+      background: 'opaque',
+      censorshipFallbackMode: 'stop_free',
       imageCount: 1,
       mediaType: 'photo',
-      aspectRatio: '16:9',
+      aspectRatio: 'auto',
       size: '1024x1024',
       quality: 'auto',
-      output_format: 'png',
+      output_format: 'jpg',
       styleHint: 'Чистая редакционная иллюстрация по смыслу раздела'
     }
   },
@@ -264,7 +300,7 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     categoryTitle: 'Конструктор частей Rich',
     title: 'Слайдер к частям Rich',
     description: 'Создает интерактивный слайдер из 2–10 картинок для выбранных или всех частей Rich-статьи',
-    cost: 15,
+    cost: 24,
     supportedFormats: ['rich'],
     icon: Images,
     defaultConfig: {
@@ -272,13 +308,17 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       selectedPartNumbers: [1],
       slidesPerPart: 3,
       partVisualPosition: 'after_text',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
+      ai_model: 'nano-banana-3',
+      resolution: '1K',
+      background: 'opaque',
+      censorshipFallbackMode: 'stop_free',
       imageCount: 3,
       mediaType: 'slideshow',
-      aspectRatio: '16:9',
+      aspectRatio: 'auto',
       size: '1024x1024',
       quality: 'auto',
-      output_format: 'png',
+      output_format: 'jpg',
       styleHint: 'Серия связанных кадров для слайдера раздела'
     }
   },
@@ -288,7 +328,7 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     categoryTitle: 'Конструктор частей Rich',
     title: 'Коллаж к частям Rich',
     description: 'Создает фото-коллаж из 2–10 кадров для выбранных или всех смысловых частей Rich-статьи',
-    cost: 15,
+    cost: 24,
     supportedFormats: ['rich'],
     icon: LayoutGrid,
     defaultConfig: {
@@ -296,13 +336,17 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       selectedPartNumbers: [2],
       slidesPerPart: 3,
       partVisualPosition: 'after_text',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
+      ai_model: 'nano-banana-3',
+      resolution: '1K',
+      background: 'opaque',
+      censorshipFallbackMode: 'stop_free',
       imageCount: 3,
       mediaType: 'collage',
       aspectRatio: '1:1',
       size: '1024x1024',
       quality: 'auto',
-      output_format: 'png',
+      output_format: 'jpg',
       styleHint: 'Гармоничный визуальный сет для коллажа'
     }
   },
@@ -355,12 +399,12 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       includeTopicHeading: true,
       headingDecor: 'sparkle',
       topicHeadingTemplate: '{{topic}}',
-      postStyleId: 'expert',
-      postStyle: '🧠 Экспертный и аналитический',
+      postStyleId: 'none',
+      postStyle: 'Не выбрано',
       maxCharsV2: 2500,
       maxCharsRich: 8000,
-      v2LayoutPreset: 'magazine_v2',
-      richLayoutPreset: 'editorial_longread',
+      v2LayoutPreset: 'none',
+      richLayoutPreset: 'none',
       v2UseBoldAccents: true,
       v2UseItalicLead: true,
       v2UseMonospace: true,
@@ -442,14 +486,20 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     supportedFormats: ['v2', 'rich'],
     icon: Send,
     defaultConfig: {
-      channelId: '@SAV_AI',
-      channels: ['@SAV_AI'],
+      channelId: '',
+      channels: [],
+      destinationsVersion: 2,
       publishTimingMode: 'delay_after_start',
+      delayDays: 0,
       delayHours: 2,
       delayMinutesAfterStart: 0,
       publishTimeOfDay: '14:00',
       offsetDays: 1,
-      sameDayFallback: 'plus_15m'
+      sameDayFallback: 'plus_15m',
+      publishToSocialFeed: true,
+      publishToDraft: true,
+      publishToRss: true,
+      publishToAdminDm: false
     }
   },
   {
@@ -526,9 +576,44 @@ export function getDynamicNodeCost(
   costs: ScenarioImageCosts,
   scen?: Scenario | null
 ): number {
-  if (node.isUnderDevelopment || node.type === 'ai_rewrite') return 0;
+  if (node.isUnderDevelopment) return 0;
   const sAi = costs.pricingConfig?.scenarioAi;
   const tAi = costs.pricingConfig?.textAi;
+  const hasActiveAiRewriteOrText = Boolean(
+    scen?.nodes?.some((n) => n.enabled !== false && (n.type === 'ai_rewrite' || n.type === 'ai_generate_text'))
+  );
+  if (node.type === 'trigger_telegram_webhook') {
+    const mode = node.config?.outputFormatMode;
+    return (mode === 'v2' || mode === 'rich') && !hasActiveAiRewriteOrText ? (sAi?.formatConvertAi ?? 1) : 0;
+  }
+  if (node.type === 'ai_rewrite') {
+    const baseRewrite = sAi?.aiRewritePrompt ?? 2;
+    const styleExtra = sAi?.aiRewriteStyleExtra ?? 1;
+    const ownStyleId = String(node.config?.rewriteStyleId || node.config?.postStyleId || '').trim();
+    const hasOwnStyle = Boolean(ownStyleId && ownStyleId !== 'none');
+    const hasSiblingStyle = Array.isArray(scen?.nodes)
+      ? scen!.nodes.some((n) => {
+          if (n.id === node.id || n.enabled === false) return false;
+          const c = n.config || {};
+          const sid = String(c.postStyleId || c.styleId || c.rewriteStyleId || '').trim();
+          const stitle = String(c.postStyle || c.styleTitle || '').trim();
+          return (
+            (Boolean(sid) && sid !== 'none') ||
+            (Boolean(stitle) && stitle !== 'Не выбрано') ||
+            Boolean(c.styleDesc || c.stylePromptOverride)
+          );
+        })
+      : false;
+    const hasAnyStyle = hasOwnStyle || hasSiblingStyle;
+    const useStyle = hasAnyStyle && node.config?.useScenarioStyle !== false;
+    return useStyle ? baseRewrite + styleExtra : baseRewrite;
+  }
+  if (node.type === 'trigger_rss_feed') {
+    const aiBest = (node.config?.rssAiSelectBest ?? node.config?.aiSelectBest) ? (sAi?.rssAiSelectBest ?? 2) : 0;
+    const rssFmt = node.config?.rssOutputFormat ?? node.config?.outputFormatMode;
+    const forcedRich = rssFmt === 'rich' && !hasActiveAiRewriteOrText ? (sAi?.formatConvertAi ?? 1) : 0;
+    return aiBest + forcedRich;
+  }
   if (node.type === 'ai_generate_topic') return sAi?.topicArchive ?? 10;
   if (node.type === 'ai_generate_topic_fast') return sAi?.topicFast ?? 1;
   if (node.type === 'ai_generate_text') {
@@ -629,8 +714,28 @@ export function buildBasicNodeSubtitle(
     const prLbl = formatIirkyCount(sAi?.imagePromptPerItem ?? 1);
     return node.config?.inputScope === 'full_chain' ? `По всей цепочке • ${prLbl}` : `По прошлому шагу • ${prLbl}`;
   }
+  if (node.type === 'trigger_telegram_webhook') {
+    const chList = extractSourceChannelsFromConfig(node.config);
+    const fmtMode = node.config?.outputFormatMode;
+    const fmtTag = fmtMode === 'rich' ? ' • Rich' : fmtMode === 'v2' ? ' • v2' : ' • Авто';
+    return chList.length > 0
+      ? `Вебхук @iismmAI${fmtTag} • ${formatSourceChannelsDisplay(chList)}`
+      : `Вебхук @iismmAI${fmtTag} • укажите канал-источник`;
+  }
+  if (node.type === 'trigger_rss_feed') {
+    const urls = Array.isArray(node.config?.rssUrls) ? node.config.rssUrls.filter(Boolean) : [];
+    const modeLbl = node.config?.rssTriggerMode === 'schedule' ? 'По расписанию' : 'Каждые 5 мин.';
+    const aiOn = Boolean(node.config?.rssAiSelectBest ?? node.config?.aiSelectBest);
+    const rssFmt = node.config?.rssOutputFormat ?? node.config?.outputFormatMode;
+    const fmtTag = rssFmt === 'rich' ? ' · Rich' : rssFmt === 'v2' ? ' · v2' : '';
+    const tail = aiOn ? `Нейро-отбор (${formatIirkyCount(sAi?.rssAiSelectBest ?? 2)})` : `${Number(node.config?.rssItemsCount || 1)} шт.`;
+    return urls.length > 0 ? `Rss (${urls.length} ист.) • ${modeLbl} · ${tail}${fmtTag}` : 'Rss-лента • добавьте ссылку';
+  }
   if (node.type === 'ai_rewrite') {
-    return 'В разработке (чтение ссылок)';
+    const dynCost = getDynamicNodeCost(node, costs || ({} as any), scen);
+    const rwFmt = node.config?.messageFormat;
+    const fmtTag = rwFmt === 'rich' ? 'Rich · ' : rwFmt === 'v2' ? 'v2 · ' : '';
+    return dynCost >= 3 ? `${fmtTag}Рерайт + стиль • 3 Иирки` : `${fmtTag}Рерайт по промпту • 2 Иирки`;
   }
   if (node.type === 'rich_split_parts') {
     const cnt = Math.min(10, Math.max(1, Number(node.config?.partsCount || 3)));
@@ -679,26 +784,31 @@ export function buildBasicNodeSubtitle(
     return h > 0 ? `Пауза ${h} ч. ${m} мин.` : `Пауза ${m} мин.`;
   }
   if (node.type === 'publish_post') {
-    const chList: string[] = Array.isArray(node.config?.channels) && node.config.channels.length > 0
-      ? node.config.channels
-      : [node.config?.channelId || '@SAV_AI'];
+    const dState = resolvePublishDestinationsState(node.config);
+    const countDests =
+      dState.telegramChannels.length +
+      (dState.publishToSocialFeed ? 1 : 0) +
+      (dState.publishToRss ? 1 : 0) +
+      (dState.publishToAdminDm ? 1 : 0) +
+      (dState.publishToDraft ? 1 : 0);
     const mode = node.config?.publishTimingMode || 'immediate';
-    const dHours = Math.max(0, Number(node.config?.delayHours ?? node.config?.publishDelayHours ?? 2));
-    const dMins = Math.min(59, Math.max(0, Number(node.config?.delayMinutesAfterStart ?? node.config?.publishDelayMinutes ?? 0)));
+    const { delayDays, delayHours, delayMinutes } = decomposeDelayHoursAndMinutes(node.config);
     const modeText =
-      mode === 'draft_only'
+      dState.isDraftOnly || mode === 'draft_only'
         ? 'Только в черновик'
+        : mode === 'channel_queue'
+        ? 'Очередь канала (слоты)'
         : mode === 'delay_after_start'
-        ? `Через ${dHours} ч. ${dMins} мин.`
+        ? `Через ${formatDelayDurationSummary(delayDays, delayHours, delayMinutes)}`
         : mode === 'same_day_time'
         ? `В ${node.config?.publishTimeOfDay || '14:00'} того же дня`
         : mode === 'offset_days_time'
         ? `+${node.config?.offsetDays || 1} дн. в ${node.config?.publishTimeOfDay || '12:00'}`
-        : 'Сразу + черновик';
-    return `${chList.length} кан. • ${modeText}`;
+        : 'Сразу после генерации';
+    return `${countDests} напр. • ${modeText}`;
   }
   if (node.type === 'publish_telegram') {
-    return node.config?.channelId || '@SAV_AI';
+    return node.config?.channelId || 'Telegram';
   }
   const def = resolveNodeDef(node.type);
   return def?.categoryTitle || 'Шаг сценария';
@@ -707,7 +817,7 @@ export function buildBasicNodeSubtitle(
 export function calculateTotalCost(scen: Scenario | null, costs: ScenarioImageCosts): number {
   if (!scen || !Array.isArray(scen.nodes)) return 0;
   return scen.nodes.reduce((acc, node) => {
-    if (node.enabled !== false && !node.isUnderDevelopment && node.type !== 'ai_rewrite') {
+    if (node.enabled !== false && !node.isUnderDevelopment) {
       return acc + getDynamicNodeCost(node, costs, scen);
     }
     return acc;
@@ -729,7 +839,7 @@ export function computeChainToTarget(
   if (!hasIncoming) {
     return nodes
       .slice(0, targetIdx + 1)
-      .filter((n) => n.id === targetNodeId || (n.enabled !== false && !n.isUnderDevelopment && n.type !== 'ai_rewrite'));
+      .filter((n) => n.id === targetNodeId || (n.enabled !== false && !n.isUnderDevelopment));
   }
 
   const visited = new Set<string>([targetNodeId]);
@@ -741,7 +851,7 @@ export function computeChainToTarget(
       .forEach((e) => {
         if (e.sourceNodeId && !visited.has(e.sourceNodeId)) {
           const src = nodes.find((n) => n.id === e.sourceNodeId);
-          if (src && src.enabled !== false && !src.isUnderDevelopment && src.type !== 'ai_rewrite') {
+          if (src && src.enabled !== false && !src.isUnderDevelopment) {
             visited.add(e.sourceNodeId);
             queue.push(e.sourceNodeId);
           }
@@ -806,248 +916,9 @@ export function generateUniqueScenarioName(existingScenarios: Scenario[], baseNa
 }
 
 export function validateScenarioWorkflow(scen?: Scenario | null): string[] {
-  if (!scen || !Array.isArray(scen.nodes)) return [];
-  const warnings: string[] = [];
-  const nodes = scen.nodes.filter((n) => n.enabled !== false);
-  const edges = scen.edges || [];
-  const fmt = getScenarioActiveFormat(scen);
-
-  const hasSplit = nodes.some((n) => n.type === 'rich_split_parts');
-  const hasAssemble = nodes.some((n) => n.type === 'rich_assemble_post');
-  if (fmt === 'rich' && hasSplit && !hasAssemble) {
-    warnings.push(
-      'Добавлен блок «Разделение Rich по смыслу», но нет замыкающего блока «Сборка частей в единый Rich-пост» перед публикацией.'
-    );
-  }
-
-  nodes
-    .filter((n) => n.type === 'logic_filter')
-    .forEach((lf) => {
-      const outEdges = edges.filter((e) => e.sourceNodeId === lf.id);
-      if (outEdges.length === 0) {
-        warnings.push(`У блока условия «${lf.title}» не подключены выходные ветки «Да» / «Нет».`);
-      }
-    });
-
-  const scheduleTrigger = nodes.find((n) => n.type === 'trigger_schedule');
-  const startStr = scheduleTrigger?.config?.cronTime || '10:00';
-  const [sh, sm] = String(startStr).split(':').map((v) => parseInt(v, 10) || 0);
-  const startMins = sh * 60 + sm;
-
-  nodes
-    .filter((n) => n.type === 'publish_post')
-    .forEach((pub) => {
-      if (pub.config?.publishTimingMode === 'same_day_time' && scheduleTrigger) {
-        const pubStr = pub.config?.publishTimeOfDay || '14:00';
-        const [ph, pm] = String(pubStr).split(':').map((v) => parseInt(v, 10) || 0);
-        const pubMins = ph * 60 + pm;
-        if (pubMins < startMins) {
-          warnings.push(
-            `В блоке «${pub.title}» время выхода (${pubStr}) раньше старта сценария (${startStr}). При запуске сработает резервное правило (+15 мин. или следующий день).`
-          );
-        }
-      }
-    });
-
-  if (fmt === 'v2') {
-    const v2Media = nodes.find((n) => n.type === 'v2_media_attachment');
-    const inlineBtnNode = nodes.find((n) => n.type === 'format_inline_buttons');
-    const kind = v2Media?.config?.v2AttachmentKind;
-    if (inlineBtnNode && (kind === 'album' || kind === 'video_note')) {
-      warnings.push(
-        `В формате v2 Telegram не прикрепляет инлайн-кнопки напрямую к ${
-          kind === 'album' ? 'медиа-альбому' : 'видео-кружку'
-        }. Выберите одиночное медиа или формат Rich.`
-      );
-    }
-  }
-
-  return warnings;
+  const report = analyzeScenarioWorkflow(scen);
+  return report.issues
+    .filter((issue) => issue.severity !== 'info')
+    .map((issue) => `${issue.title}: ${issue.whatWillHappen} Как исправить: ${issue.howToFix}`);
 }
 
-export async function runScenarioNodeStreamClient(params: {
-  endpoint?: string;
-  scenarioId?: string;
-  payload: Record<string, any>;
-  abortSignal?: AbortSignal;
-  onProgressUpdate: (
-    updater: (prev: ScenarioTestProgressState | null) => ScenarioTestProgressState | null
-  ) => void;
-  onStepRecord: (nodeId: string, record: ScenarioNodeTestRecord) => void;
-}): Promise<any> {
-  const {
-    endpoint = '/api/scenarios/test-node-stream',
-    scenarioId,
-    payload,
-    abortSignal,
-    onProgressUpdate,
-    onStepRecord
-  } = params;
-  const resolvedScenarioId = String(
-    scenarioId || payload?.scenarioId || payload?.scenarioSnapshot?.id || ''
-  ).trim();
-  const stopLivePoller = startLiveScenarioStatusPoller({
-    scenarioId: resolvedScenarioId,
-    onProgressUpdate,
-    onStepRecord
-  });
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: abortSignal
-    });
-
-    if (!res.ok || !res.body) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || 'Ошибка выполнения сценария');
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalData: any = null;
-    let stoppedData: any = null;
-
-    const processEvent = (evt: any) => {
-      if (!evt || typeof evt !== 'object') return;
-      if (evt.type === 'error') {
-        throw new Error(evt.error || 'Ошибка выполнения сценария');
-      }
-      if (evt.type === 'stopped') {
-        stoppedData = {
-          stopped: true,
-          cost: 0,
-          noCharge: true,
-          message:
-            evt.message || 'Запуск сценария остановлен пользователем. Иирки не списаны.'
-        };
-        return;
-      }
-      if (evt.type === 'init' && Array.isArray(evt.steps)) {
-        onProgressUpdate((prev) =>
-          prev
-            ? {
-                ...prev,
-                percent: Math.max(prev.percent, Number(evt.percent || 4)),
-                steps: evt.steps
-              }
-            : prev
-        );
-      } else if (evt.type === 'step_start') {
-        onProgressUpdate((prev) =>
-          prev
-            ? {
-                ...prev,
-                percent: Math.max(prev.percent, Number(evt.percent || prev.percent)),
-                activeNodeId: evt.nodeId,
-                activeNodeTitle: evt.nodeTitle || '',
-                statusText: evt.detail || `Работает: ${evt.nodeTitle}`,
-                steps: prev.steps.map((s) =>
-                  s.nodeId === evt.nodeId
-                    ? {
-                        ...s,
-                        status: 'running',
-                        stepPercent: Math.max(s.stepPercent || 0, Number(evt.stepPercent || 10))
-                      }
-                    : s
-                )
-              }
-            : prev
-        );
-      } else if (evt.type === 'step_progress') {
-        onProgressUpdate((prev) =>
-          prev
-            ? {
-                ...prev,
-                percent: Math.max(prev.percent, Number(evt.percent || prev.percent)),
-                activeNodeId: evt.nodeId,
-                activeNodeTitle: evt.nodeTitle || prev.activeNodeTitle,
-                statusText: evt.detail || prev.statusText,
-                steps: prev.steps.map((s) =>
-                  s.nodeId === evt.nodeId
-                    ? {
-                        ...s,
-                        status: 'running',
-                        stepPercent: Math.max(s.stepPercent || 0, Number(evt.stepPercent || s.stepPercent))
-                      }
-                    : s
-                )
-              }
-            : prev
-        );
-      } else if (evt.type === 'step_done') {
-        if (evt.record) onStepRecord(evt.nodeId, evt.record);
-        onProgressUpdate((prev) =>
-          prev
-            ? {
-                ...prev,
-                percent: Math.max(prev.percent, Number(evt.percent || prev.percent)),
-                statusText: evt.message || `Готово: ${evt.nodeTitle}`,
-                steps: prev.steps.map((s) =>
-                  s.nodeId === evt.nodeId
-                    ? { ...s, status: 'done', stepPercent: 100, cost: evt.cost, message: evt.message }
-                    : s
-                )
-              }
-            : prev
-        );
-      } else if (evt.type === 'step_skipped' && Array.isArray(evt.skippedIds)) {
-        onProgressUpdate((prev) =>
-          prev
-            ? {
-                ...prev,
-                statusText: evt.detail || prev.statusText,
-                steps: prev.steps.map((s) =>
-                  evt.skippedIds.includes(s.nodeId)
-                    ? { ...s, status: 'skipped', message: evt.detail }
-                    : s
-                )
-              }
-            : prev
-        );
-      } else if (evt.type === 'complete') {
-        finalData = evt.result;
-        onProgressUpdate((prev) =>
-          prev ? { ...prev, percent: 100, statusText: 'Выполнение завершено (100%)' } : prev
-        );
-      }
-    };
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed) processEvent(JSON.parse(trimmed));
-      }
-    }
-    if (buffer.trim()) {
-      processEvent(JSON.parse(buffer.trim()));
-    }
-    if (stoppedData) {
-      return stoppedData;
-    }
-    if (!finalData) {
-      throw new Error('Не получен итоговый ответ тестирования от сервера');
-    }
-    return finalData;
-  } catch (err: any) {
-    if (abortSignal?.aborted || err?.name === 'AbortError') {
-      return {
-        stopped: true,
-        cost: 0,
-        noCharge: true,
-        message: 'Запуск сценария остановлен пользователем. Иирки не списаны.'
-      };
-    }
-    throw err;
-  } finally {
-    stopLivePoller();
-  }
-}

@@ -129,18 +129,53 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
             </div>
           ) : settings ? (
             <div className="space-y-4">
-              {/* 2. Модели генерации картинок (787 / 621 / 784 / 791) и тарифы в Иирках */}
+              {/* 2. Модели генерации картинок (829 🍌🍌🍌 / 787 Free / 621 Grok / 826 Flux / 818 Muse / 791 GPT) и тарифы в Иирках */}
               <CollapsibleSection
-                title="Генерация картинок (функции 787, 621, 784, 791)"
-                summary={`787: ${settings.costImage787Iirky ?? 0} · 621: ${settings.costImage621Iirky ?? 5} · 784: ${settings.costImage784Iirky ?? 10} · 791: ${settings.costImage791Iirky ?? 15} Иирок`}
+                title="Генерация картинок (829 🍌🍌🍌, 787 Free, 621 Grok, 826 Flux, 818 Muse, 791 GPT)"
+                summary={`829 🍌🍌🍌: ${settings.costImage829Iirky ?? 8} · 787 Free: ${settings.costImage787Iirky ?? 0} · 621 Grok: ${settings.costImage621Iirky ?? 5} · 826 Flux: ${settings.costImage826Iirky ?? 7} · 818 Muse: ${settings.costImage818Iirky ?? 9} · 791 GPT: ${settings.costImage791Iirky ?? 15} Иирок`}
                 icon={<Sparkles size={18} />}
                 defaultOpen={true}
               >
                 <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
                       <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
-                        <span className="block text-[14px] font-bold text-slate-900">787 · Без текста</span>
+                        <span className="block text-[14px] font-bold text-slate-900">829 🍌🍌🍌 · Основная (Nano Banana 3)</span>
+                        <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={settings.costImage829Iirky ?? 8}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              ...settings,
+                              costImage829Iirky: Math.max(0, parseInt(e.target.value || '0', 10) || 0)
+                            })
+                          }
+                          className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] font-bold text-slate-900 focus:outline-none"
+                        />
+                        <label className="block text-[14px] text-slate-700">Номер функции</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={settings.function829Id ?? 829}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              ...settings,
+                              function829Id: parseInt(e.target.value || '829', 10) || 829
+                            })
+                          }
+                          className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] font-bold text-slate-900 focus:outline-none"
+                        />
+                        <div className="text-[14px] text-slate-700">
+                          Режим: 1к · jpg · до 14 референсов · кириллица
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
+                      <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
+                        <span className="block text-[14px] font-bold text-slate-900">787 Free · Быстрая</span>
                         <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
                         <input
                           type="number"
@@ -172,7 +207,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
 
                     <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
                       <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
-                        <span className="block text-[14px] font-bold text-slate-900">621 · Иллюстрация</span>
+                        <span className="block text-[14px] font-bold text-slate-900">621 Grok · Иллюстрация</span>
                         <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
                         <input
                           type="number"
@@ -204,16 +239,16 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
 
                     <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
                       <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
-                        <span className="block text-[14px] font-bold text-slate-900">784 · Заголовок</span>
+                        <span className="block text-[14px] font-bold text-slate-900">826 Flux · Текст и фото</span>
                         <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
                         <input
                           type="number"
                           min="0"
-                          value={settings.costImage784Iirky ?? 10}
+                          value={settings.costImage826Iirky ?? 7}
                           onChange={(e) =>
                             onChangeSettings({
                               ...settings,
-                              costImage784Iirky: Math.max(0, parseInt(e.target.value || '0', 10) || 0)
+                              costImage826Iirky: Math.max(0, parseInt(e.target.value || '0', 10) || 0)
                             })
                           }
                           className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] font-bold text-slate-900 focus:outline-none"
@@ -222,11 +257,46 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
                         <input
                           type="number"
                           min="1"
-                          value={settings.function784Id ?? 784}
+                          value={settings.function826Id ?? 826}
                           onChange={(e) =>
                             onChangeSettings({
                               ...settings,
-                              function784Id: parseInt(e.target.value || '784', 10) || 784
+                              function826Id: parseInt(e.target.value || '826', 10) || 826
+                            })
+                          }
+                          className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] text-slate-900 focus:outline-none"
+                        />
+                        <div className="text-[14px] text-slate-700">
+                          Режим: 1к · low · png · до 10 фото
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
+                      <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
+                        <span className="block text-[14px] font-bold text-slate-900">818 Muse · Текст и фото</span>
+                        <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={settings.costImage818Iirky ?? 9}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              ...settings,
+                              costImage818Iirky: Math.max(0, parseInt(e.target.value || '0', 10) || 0)
+                            })
+                          }
+                          className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] font-bold text-slate-900 focus:outline-none"
+                        />
+                        <label className="block text-[14px] text-slate-700">Номер функции</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={settings.function818Id ?? 818}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              ...settings,
+                              function818Id: parseInt(e.target.value || '818', 10) || 818
                             })
                           }
                           className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-[14px] text-slate-900 focus:outline-none"
@@ -236,7 +306,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
 
                     <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
                       <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 p-3 space-y-2">
-                        <span className="block text-[14px] font-bold text-slate-900">791 · Инфографика и кириллица</span>
+                        <span className="block text-[14px] font-bold text-slate-900">791 GPT · Инфографика и кириллица</span>
                         <label className="block text-[14px] text-slate-700">Стоимость (Иирки)</label>
                         <input
                           type="number"
@@ -267,7 +337,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
                     </div>
                   </div>
                   <p className="text-[14px] text-slate-700 leading-relaxed break-words">
-                    Все четыре функции передают идентификатор вида img791_идентификатор в поле журнала и автоматически сохраняют сгенерированные кадры в галерею пользователя.
+                    Все шесть функций автоматически сохраняют сгенерированные кадры в галерею пользователя и передают идентификатор журнала (для 829 🍌🍌🍌 — фиксированное разрешение 1к, журнал banana+id и режим фона по умолчанию без прозрачности; для 826 Flux — 1к, low, png; для 818 Muse — muse+id; для 791 GPT — img791_id).
                   </p>
                 </div>
               </CollapsibleSection>

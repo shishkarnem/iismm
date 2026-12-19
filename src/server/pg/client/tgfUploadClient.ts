@@ -23,30 +23,43 @@ export async function uploadBufferToProTalkTgf(params: {
   const mimeType = params.mimeType || 'application/octet-stream';
   const filename = params.filename || `file_${Date.now()}.bin`;
 
-  // Use native Web FormData + Blob when available in Node 22+, fallback to form-data buffer
-  const form = new globalThis.FormData();
-  const blob = new Blob([new Uint8Array(params.buffer)], { type: mimeType });
-  form.append('file', blob, filename);
+  const sizeMb = params.buffer.length / (1024 * 1024);
+  const uploadTimeoutMs = Math.min(180000, Math.max(45000, 35000 + Math.ceil(sizeMb * 7000)));
 
-  const response = await fetch(PROTALK_DB_CONFIG.tgfUploadUrl, {
-    method: 'POST',
-    headers: {
-      'X-Upload-Token': token,
-      'X-Preserve-Alpha': 'true'
-    },
-    body: form as any
-  });
+  let response: Response | null = null;
+  let text = '';
+  let lastFetchErr: any = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const form = new globalThis.FormData();
+      const blob = new Blob([new Uint8Array(params.buffer)], { type: mimeType });
+      form.append('file', blob, filename);
+      response = await fetch(PROTALK_DB_CONFIG.tgfUploadUrl, {
+        method: 'POST',
+        headers: {
+          'X-Upload-Token': token,
+          'X-Preserve-Alpha': 'true'
+        },
+        body: form as any,
+        signal: AbortSignal.timeout(uploadTimeoutMs)
+      });
+      text = await response.text();
+      if (response.ok) break;
+    } catch (err) {
+      lastFetchErr = err;
+      if (attempt === 1) await new Promise((r) => setTimeout(r, 900));
+    }
+  }
 
-  const text = await response.text();
   let json: any = null;
   try {
-    json = JSON.parse(text);
+    json = text ? JSON.parse(text) : null;
   } catch {
-    throw new Error(`Ошибка ответа ProTalk Storage (${response.status}): ${text.slice(0, 200)}`);
+    json = null;
   }
 
   const uploadedUrl = json?.url || json?.file_url || json?.data?.url;
-  if (!response.ok || !uploadedUrl) {
+  if (!response?.ok || !uploadedUrl) {
     // Fallback via form-data package if native FormData failed
     const legacyForm = new FormData();
     legacyForm.append('file', params.buffer, { filename, contentType: mimeType });
@@ -57,13 +70,16 @@ export async function uploadBufferToProTalkTgf(params: {
         'X-Upload-Token': token,
         'X-Preserve-Alpha': 'true'
       },
-      body: legacyForm.getBuffer() as any
+      body: legacyForm.getBuffer() as any,
+      signal: AbortSignal.timeout(uploadTimeoutMs)
     });
     const fallbackJson: any = await fallbackRes.json().catch(() => null);
     const fallbackUrl = fallbackJson?.url || fallbackJson?.file_url || fallbackJson?.data?.url;
     if (!fallbackRes.ok || !fallbackUrl) {
       throw new Error(
-        `Не удалось загрузить файл в ProTalk Storage: ${json?.error || fallbackJson?.error || response.status}`
+        `Не удалось загрузить файл в ProTalk Storage: ${
+          json?.error || fallbackJson?.error || lastFetchErr?.message || response?.status || 'timeout'
+        }`
       );
     }
     return {

@@ -68,7 +68,15 @@ export const ChannelBotAddWizard: React.FC<ChannelBotAddWizardProps> = ({
         })
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error('Сервер вернул некорректный ответ при проверке канала');
+        }
+      }
       if (!response.ok) {
         throw new Error(data.error || 'Не удалось проверить бота на канале');
       }

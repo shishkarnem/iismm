@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Upload, Image as ImageIcon, Sparkles, Loader2, Check } from 'lucide-react';
 import { GallerySelectModal } from '../GallerySelectModal';
 import { ImageBuilderModal } from '../image-builder';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export interface ChannelAvatarUploaderProps {
   value: string;
@@ -116,7 +117,7 @@ export const ChannelAvatarUploader: React.FC<ChannelAvatarUploaderProps> = ({
         {value ? (
           <div className="relative group shrink-0">
             <img
-              src={value}
+              src={toBrowserMediaProxyUrl(value) || value}
               alt=""
               className="w-11 h-11 rounded-xl object-cover border border-pink-200 shadow-2xs"
             />
@@ -184,7 +185,7 @@ export const ChannelAvatarUploader: React.FC<ChannelAvatarUploaderProps> = ({
         <div className="p-3 rounded-2xl bg-white/90 border border-pink-200 shadow-2xs flex items-center gap-3">
           <div className="relative shrink-0">
             <img
-              src={value}
+              src={toBrowserMediaProxyUrl(value) || value}
               alt={channelName}
               className="w-16 h-16 rounded-2xl object-cover border border-pink-300 shadow-xs"
             />
@@ -232,7 +233,7 @@ export const ChannelAvatarUploader: React.FC<ChannelAvatarUploaderProps> = ({
         allowMultiple={false}
         initialPrompt={`Стильный профессиональный логотип и аватар Telegram канала «${channelName}». Экспертный контент, чистый дизайн.`}
         initialAspectRatio="1:1"
-        initialMode="func_621"
+        initialMode="func_829"
         userId={userId}
         onSelectImage={(url) => {
           onChange(url);

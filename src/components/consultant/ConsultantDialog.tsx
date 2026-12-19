@@ -5,6 +5,7 @@ import { NeuralSphere } from '../NeuralSphere';
 import { NeurosphereLoader } from '../loaders/NeurosphereLoader';
 import { ConsultantMessageBubble } from './ConsultantMessageBubble';
 import { ConsultantUiMessage } from './useAiConsultant';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface ConsultantDialogProps {
   isOpen: boolean;
@@ -223,7 +224,7 @@ export const ConsultantDialog: React.FC<ConsultantDialogProps> = ({
                       key={`${img}_${idx}`}
                       className="relative w-14 h-14 rounded-xl overflow-hidden border border-pink-400 shadow-2xs"
                     >
-                      <img src={img} alt="Вложение" className="w-full h-full object-cover" />
+                      <img src={toBrowserMediaProxyUrl(img) || img} alt="Вложение" className="w-full h-full object-cover" />
                       <button
                         type="button"
                         onClick={() => onRemoveAttachedImage(idx)}
@@ -304,7 +305,7 @@ export const ConsultantDialog: React.FC<ConsultantDialogProps> = ({
           >
             <div className="rounded-[22px] bg-gradient-to-r from-sky-50/90 via-pink-50/90 via-orange-50/90 via-pink-50/90 to-sky-50/90 p-3 flex flex-col items-center gap-3">
               <img
-                src={previewImageUrl}
+                src={toBrowserMediaProxyUrl(previewImageUrl) || previewImageUrl}
                 alt="Просмотр"
                 className="max-h-[75dvh] w-auto rounded-2xl object-contain"
               />

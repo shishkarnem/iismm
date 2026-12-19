@@ -643,7 +643,9 @@ export const BeautyPostConfig: React.FC<BeautyPostConfigProps> = ({
               { key: 'richUseBlockquote', label: 'Глубокая врезка-цитата >', defVal: true },
               { key: 'richUseChecklist', label: 'Интерактивный чек-лист [x] / [ ]', defVal: true },
               { key: 'richUseTable', label: 'Сравнительная таблица показателей', defVal: false },
-              { key: 'richUseDividers', label: 'Горизонтальные разделители глав ---', defVal: true }
+              { key: 'richUseDividers', label: 'Горизонтальные разделители глав ---', defVal: true },
+              { key: 'richFormatLinksClean', label: 'Аккуратные гиперссылки [текст](url)', defVal: true },
+              { key: 'richIncludeButtons', label: 'Встроенные Rich-кнопки <tg-button>', defVal: true }
             ].map((item) => {
               const checked =
                 config?.[item.key] === undefined ? item.defVal : Boolean(config[item.key]);

@@ -16,11 +16,14 @@ export const ImageBuilderModal: React.FC<ImageBuilderModalProps> = ({
   allowMultiple = true,
   initialCount,
   initialPrompt = '',
-  initialMode = 'func_621',
-  initialAspectRatio = '16:9',
+  initialMode = 'func_829',
+  initialAspectRatio = 'auto',
   initialReferenceUrl = '',
+  initialFunc829Config,
   initialFunc787Config,
+  initialFunc826Config,
   initialFunc791Config,
+  initialFunc818Config,
   title = 'Генератор изображений',
   userId,
   userBalance,
@@ -77,8 +80,11 @@ export const ImageBuilderModal: React.FC<ImageBuilderModalProps> = ({
             initialMode={initialMode}
             initialAspectRatio={initialAspectRatio}
             initialReferenceUrl={initialReferenceUrl}
+            initialFunc829Config={initialFunc829Config}
             initialFunc787Config={initialFunc787Config}
+            initialFunc826Config={initialFunc826Config}
             initialFunc791Config={initialFunc791Config}
+            initialFunc818Config={initialFunc818Config}
             saveConfigButtonLabel={saveConfigButtonLabel}
             userId={userId}
             userBalance={userBalance}

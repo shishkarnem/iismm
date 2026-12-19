@@ -321,7 +321,11 @@ export async function executeIirkaScenarioAssistant(
 
   if (balanceInfo.inMemUser) {
     try {
-      const synced = DB.updateUser(balanceInfo.inMemUser.id, { balance: updatedBalance });
+      const synced = DB.updateUser(
+        balanceInfo.inMemUser.id,
+        { balance: updatedBalance },
+        { skipPgSync: true }
+      );
       updatedBalance = synced.balance;
     } catch {}
   }

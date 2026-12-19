@@ -14,6 +14,7 @@ import {
   isAmbiguousNetworkTimeout,
   isPromoSlotCompletedOrTerminal,
   recordPromoRetryFailure,
+  resetPromoReminderInPg,
   sendDeduplicatedAlert,
   sentPromoReminderKeys
 } from './promoDeliveryLock';
@@ -69,7 +70,8 @@ async function notifyFolderDispatchError(db: any, folder: any, p: any, channelTa
       title: 'Ошибка отправки папки на канал',
       message: `Не удалось отправить папку «${folder.title}» на канал ${p.channel_name || channelTarget}. Причина: ${errMsg}`,
       type: 'publish',
-      link: `/folders?tab=folders&folderId=${folder.id}`
+      link: `/folders?tab=folders&folderId=${folder.id}`,
+      dedupKey: `fld_err_bell:${folder.id}:${p.id}`
     });
   }
 }
@@ -128,20 +130,38 @@ async function sendFolderLaunchReminders(db: any, folder: any, participants: any
     } catch {}
   }
 
+  let attemptedCount = 0;
+  let deliveredCount = 0;
   for (const [tgId, grp] of userGroups.entries()) {
     const userRemKey = `fld_rem_user_${folder.id}_${folder.scheduled_at || ''}_${tgId}`;
     if (sentPromoReminderKeys.has(userRemKey)) continue;
     sentPromoReminderKeys.add(userRemKey);
+    attemptedCount++;
 
     const channelsLabel = grp.channelNames.map((n) => `«${n}»`).join(', ');
     const notesText = grp.notes.length > 0 ? `\n${grp.notes.join('\n')}` : '';
 
-    sendPrivateTelegramNotification(
+    const ok = await sendPrivateTelegramNotification(
       tgId,
       `🔔 <b>Напоминание о выходе папки «${folder.title}»</b>\n\nОбщее время публикации: ${dateReadable}.${notesText}\n\nПожалуйста, убедитесь, что бот назначен администратором ${grp.channelNames.length > 1 ? 'ваших каналов' : 'вашего канала'} ${channelsLabel}.`,
       replyMarkup,
-      { category: 'folders', title: `Напоминание о папке «${folder.title}»` }
-    ).catch(() => {});
+      {
+        category: 'folders',
+        title: `Напоминание о папке «${folder.title}»`,
+        dedupKey: userRemKey
+      }
+    ).catch(() => false);
+    if (ok) {
+      deliveredCount++;
+    } else {
+      sentPromoReminderKeys.delete(userRemKey);
+    }
+  }
+
+  if (attemptedCount > 0 && deliveredCount === 0) {
+    sentPromoReminderKeys.delete(fldRemKey);
+    folder.reminder_sent = 0;
+    await resetPromoReminderInPg('promo_folders', String(folder.id), db);
   }
 }
 

@@ -2,7 +2,10 @@
  * Постобработчик структуры текста для форматов Telegram v2 и Rich.
  * Правила абзацев для промптов ИИ хранятся исключительно в таблице PostgreSQL scenario_block_prompts.
  */
-import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
+import {
+  hasTitleOrHeadingInBody,
+  repairMalformedInlineHtmlTags
+} from '../../utils/formatting/postTitleAndTagHelpers';
 
 export function sanitizeV2NoMarkdownHeadings(text: string): string {
   if (!text) return '';
@@ -415,12 +418,14 @@ export function enforceParagraphsAndRichBlocks(
   if (!rawText || typeof rawText !== 'string') return '';
 
   // Unescape literal "\n" sequences if an LLM double-escaped newlines inside JSON
-  let text = repairAiCodeFences(
-    rawText
-      .replace(/\r\n/g, '\n')
-      .replace(/\\n/g, '\n')
-      .replace(/[\u2028\u2029]/g, '\n')
-      .trim()
+  let text = repairMalformedInlineHtmlTags(
+    repairAiCodeFences(
+      rawText
+        .replace(/\r\n/g, '\n')
+        .replace(/\\n/g, '\n')
+        .replace(/[\u2028\u2029]/g, '\n')
+        .trim()
+    )
   );
 
   const isRich = String(format).toLowerCase() === 'rich';

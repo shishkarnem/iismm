@@ -156,7 +156,11 @@ export class UserDomain {
     }
   }
 
-  public static updateUser(id: string, updated: Partial<User>): User {
+  public static updateUser(
+    id: string,
+    updated: Partial<User>,
+    options?: { skipPgSync?: boolean }
+  ): User {
     const users = this.getUsers();
     const canonicalId = normalizeUserId(id);
     const targetTg =
@@ -184,48 +188,52 @@ export class UserDomain {
     }
     userCache = users;
 
-    const sqlRow: Record<string, any> = {};
-    if (updatedUser.email !== undefined) sqlRow.email = updatedUser.email;
-    if (updatedUser.passwordHash !== undefined) sqlRow.password_hash = updatedUser.passwordHash;
-    if (updatedUser.role !== undefined) sqlRow.role = updatedUser.role;
-    if (updatedUser.telegramId !== undefined) sqlRow.telegram_id = updatedUser.telegramId;
-    if (updatedUser.firstName !== undefined) sqlRow.first_name = updatedUser.firstName;
-    if (updatedUser.lastName !== undefined) sqlRow.last_name = updatedUser.lastName;
-    if (updatedUser.username !== undefined) sqlRow.username = updatedUser.username;
-    if (updatedUser.photoUrl !== undefined) {
-      const normalizedPhoto = normalizeProTalkMediaUrl(updatedUser.photoUrl);
-      sqlRow.photo_url = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
-    }
-    if (updatedUser.userAvatar !== undefined || (updatedUser as any).user_avatar !== undefined) {
-      const rawUA = updatedUser.userAvatar ?? (updatedUser as any).user_avatar ?? '';
-      const normalizedUA = normalizeProTalkMediaUrl(rawUA);
-      sqlRow.user_avatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
-    }
-    if (updated.balance !== undefined) sqlRow.balance = updated.balance;
-    if (updatedUser.referredBy !== undefined) sqlRow.referred_by = updatedUser.referredBy;
-    if (updatedUser.referralRewardBalance !== undefined) {
-      sqlRow.referral_reward_balance = updatedUser.referralRewardBalance;
-    }
-    if (updatedUser.timezone !== undefined) sqlRow.timezone = updatedUser.timezone;
-    if (updatedUser.bio !== undefined) sqlRow.bio = updatedUser.bio;
-    if (updatedUser.is_premium !== undefined) {
-      sqlRow.is_premium = Number(updatedUser.is_premium) ? 1 : 0;
-    } else if (updatedUser.isPremium !== undefined) {
-      sqlRow.is_premium = updatedUser.isPremium ? 1 : 0;
-    }
-    if (updatedUser.tgPhotoUniqueId !== undefined || updatedUser.tg_photo_unique_id !== undefined) {
-      sqlRow.tg_photo_unique_id = updatedUser.tgPhotoUniqueId ?? updatedUser.tg_photo_unique_id ?? '';
-    }
-    if (updatedUser.email_marketing_consent !== undefined) {
-      sqlRow.email_marketing_consent = Number(updatedUser.email_marketing_consent) ? 1 : 0;
-    } else if (updatedUser.emailMarketingConsent !== undefined) {
-      sqlRow.email_marketing_consent = updatedUser.emailMarketingConsent ? 1 : 0;
-    }
-    if (updatedUser.emailUnsubscribeToken !== undefined) {
-      sqlRow.email_unsubscribe_token = updatedUser.emailUnsubscribeToken;
-    }
+    if (!options?.skipPgSync) {
+      const sqlRow: Record<string, any> = {};
+      if (updatedUser.email !== undefined) sqlRow.email = updatedUser.email;
+      if (updatedUser.passwordHash !== undefined) sqlRow.password_hash = updatedUser.passwordHash;
+      if (updatedUser.role !== undefined) sqlRow.role = updatedUser.role;
+      if (updatedUser.telegramId !== undefined) sqlRow.telegram_id = updatedUser.telegramId;
+      if (updatedUser.firstName !== undefined) sqlRow.first_name = updatedUser.firstName;
+      if (updatedUser.lastName !== undefined) sqlRow.last_name = updatedUser.lastName;
+      if (updatedUser.username !== undefined) sqlRow.username = updatedUser.username;
+      if (updatedUser.photoUrl !== undefined) {
+        const normalizedPhoto = normalizeProTalkMediaUrl(updatedUser.photoUrl);
+        sqlRow.photo_url = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
+      }
+      if (updatedUser.userAvatar !== undefined || (updatedUser as any).user_avatar !== undefined) {
+        const rawUA = updatedUser.userAvatar ?? (updatedUser as any).user_avatar ?? '';
+        const normalizedUA = normalizeProTalkMediaUrl(rawUA);
+        sqlRow.user_avatar = isDefaultBrandAvatarUrl(normalizedUA) ? '' : normalizedUA;
+      }
+      if (updated.balance !== undefined) sqlRow.balance = updated.balance;
+      if (updatedUser.referredBy !== undefined) sqlRow.referred_by = updatedUser.referredBy;
+      if (updatedUser.referralRewardBalance !== undefined) {
+        sqlRow.referral_reward_balance = updatedUser.referralRewardBalance;
+      }
+      if (updatedUser.timezone !== undefined) sqlRow.timezone = updatedUser.timezone;
+      if (updatedUser.bio !== undefined) sqlRow.bio = updatedUser.bio;
+      if (updatedUser.is_premium !== undefined) {
+        sqlRow.is_premium = Number(updatedUser.is_premium) ? 1 : 0;
+      } else if (updatedUser.isPremium !== undefined) {
+        sqlRow.is_premium = updatedUser.isPremium ? 1 : 0;
+      }
+      if (updatedUser.tgPhotoUniqueId !== undefined || updatedUser.tg_photo_unique_id !== undefined) {
+        sqlRow.tg_photo_unique_id = updatedUser.tgPhotoUniqueId ?? updatedUser.tg_photo_unique_id ?? '';
+      }
+      if (updatedUser.email_marketing_consent !== undefined) {
+        sqlRow.email_marketing_consent = Number(updatedUser.email_marketing_consent) ? 1 : 0;
+      } else if (updatedUser.emailMarketingConsent !== undefined) {
+        sqlRow.email_marketing_consent = updatedUser.emailMarketingConsent ? 1 : 0;
+      }
+      if (updatedUser.emailUnsubscribeToken !== undefined) {
+        sqlRow.email_unsubscribe_token = updatedUser.emailUnsubscribeToken;
+      }
 
-    void updateRow('users', updatedUser.id, sqlRow).catch(() => null);
+      if (Object.keys(sqlRow).length > 0) {
+        void updateRow('users', updatedUser.id, sqlRow).catch(() => null);
+      }
+    }
 
     return updatedUser;
   }

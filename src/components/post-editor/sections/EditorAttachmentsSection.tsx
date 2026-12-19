@@ -20,6 +20,7 @@ import { ResponsiveActionBtn } from '../../ui-kit/ResponsiveActionBtn';
 import { FileUpload } from '../../FileUpload';
 import { CachedMediaImage } from '../../CachedMediaImage';
 import { formatAbsoluteUrl, isVideoMediaUrl } from '../../../utils/urlUtils';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { resolveRichExternalAttachmentDisplay } from '../../../utils/formatting/richAttachmentPreviewSync';
 import type { RichMediaInsertTab } from '../modals/EditorMediaModal';
 
@@ -254,7 +255,7 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
                 <ResponsiveActionBtn
                   icon={<Sparkles size={16} />}
                   label="Нейроконструктор картинки"
-                  title="Сгенерировать обложку (модели 787, 621, 784, 791)"
+                  title="Сгенерировать обложку (829 🍌🍌🍌, 787 Free, 621 Grok, 826 Flux, 818 Muse, 791 GPT)"
                   variant="vivid"
                   onClick={onOpenImageBuilderForCover}
                 />
@@ -298,14 +299,14 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
 
             {attachmentType === 'video' && attachmentUrl && (
               <div className="rounded-xl overflow-hidden border border-pink-300/80 max-w-sm bg-white/75">
-                <video src={attachmentUrl} controls className="w-full max-h-56 object-contain" />
+                <video src={toBrowserMediaProxyUrl(attachmentUrl)} controls className="w-full max-h-56 object-contain" />
               </div>
             )}
 
             {attachmentType === 'video_note' && attachmentUrl && (
               <div className="flex justify-start">
                 <video
-                  src={attachmentUrl}
+                  src={toBrowserMediaProxyUrl(attachmentUrl)}
                   controls
                   className="w-36 h-36 rounded-full object-cover border-2 border-pink-400 shadow-sm"
                 />
@@ -313,7 +314,7 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
             )}
 
             {(attachmentType === 'audio' || attachmentType === 'voice') && attachmentUrl && (
-              <audio src={attachmentUrl} controls className="w-full max-w-md" />
+              <audio src={toBrowserMediaProxyUrl(attachmentUrl)} controls className="w-full max-w-md" />
             )}
 
             {attachmentType === 'document' && attachmentUrl && (
@@ -385,7 +386,7 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
                   {url.trim() &&
                     (isVideoMediaUrl(url) ? (
                       <video
-                        src={url}
+                        src={toBrowserMediaProxyUrl(url)}
                         muted
                         playsInline
                         preload="metadata"
@@ -429,6 +430,11 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
                 variant="outline"
                 onClick={() => onChangeAttachmentUrls([...attachmentUrls, ''])}
               />
+            )}
+            {!isRich && (
+              <div className="p-2.5 rounded-xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 to-sky-100/80 border border-pink-300/80 text-[14px] text-slate-800 leading-snug">
+                Для альбома в формате v2 Telegram не поддерживает инлайн-кнопки — блок кнопок автоматически скрыт.
+              </div>
             )}
           </div>
         )}

@@ -503,7 +503,8 @@ export function checkAndSyncReferralTransactions(db: Database): { syncedCount: n
           description: `Партнерское вознаграждение за приглашение ${refName} (+300 ИИрок)`,
           comment: `Реферал: ${ref.id} (TG: ${ref.telegram_id || '-'})`,
           status: 'Завершено',
-          createdAt
+          createdAt,
+          skipTelegramNotify: true
         });
         syncedCount++;
         details.push(`Начислен реферальный бонус для ${referrer.id} от реферала ${ref.id} (${refName})`);

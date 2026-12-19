@@ -5,12 +5,13 @@ import {
   ChevronRight,
   Image as ImageIcon,
   Paperclip,
-  Volume2
+  Volume2,
+  ZoomIn
 } from 'lucide-react';
 import type { BlogPostData } from '../PostCardRenderer';
 import { TelegramAlbumCollage } from '../TelegramAlbumCollage';
 import { CachedMediaImage } from '../CachedMediaImage';
-import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { markProTalkMediaUrlFailed, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 import { isVideoMediaUrl } from '../../utils/urlUtils';
 import { stripDuplicateTitleFromPostContent } from '../../utils/formatting/postTitleAndTagHelpers';
 import { parseRichBlocks, parseV2Blocks } from '../markdown/markdownParsers';
@@ -226,18 +227,21 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
               className="w-full flex justify-center cursor-pointer bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70"
             >
               <img
-                src={effectiveAttachmentUrl}
+                src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
                 alt={post.title || 'Вложение'}
                 className="max-h-60 w-full object-contain rounded-lg"
                 loading="lazy"
-                onError={() => setImageError(true)}
+                onError={() => {
+                  markProTalkMediaUrlFailed(effectiveAttachmentUrl);
+                  setImageError(true);
+                }}
               />
             </div>
           )}
 
           {effectiveAttachmentType === 'video' && effectiveAttachmentUrl && (
             <video
-              src={effectiveAttachmentUrl}
+              src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
               controls
               className="max-h-60 w-full object-contain rounded-lg bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80"
               preload="metadata"
@@ -247,7 +251,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
           {effectiveAttachmentType === 'video_note' && effectiveAttachmentUrl && (
             <div className="w-36 h-36 rounded-full overflow-hidden border-2 border-pink-400 shadow-md bg-gradient-to-br from-sky-100 via-pink-100 to-orange-100 mx-auto my-3 shrink-0">
               <video
-                src={effectiveAttachmentUrl}
+                src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
                 autoPlay
                 loop
                 muted
@@ -266,7 +270,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
           {effectiveAttachmentType === 'audio' && effectiveAttachmentUrl && (
             <div className="p-3 flex items-center space-x-3">
               <Volume2 className="w-6 h-6 text-pink-600 shrink-0" />
-              <audio src={effectiveAttachmentUrl} controls className="w-full h-9" />
+              <audio src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)} controls className="w-full h-9" />
             </div>
           )}
 
@@ -279,7 +283,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                 </span>
               </div>
               <a
-                href={effectiveAttachmentUrl}
+                href={toBrowserMediaProxyUrl(effectiveAttachmentUrl, { silent: false })}
                 download
                 target="_blank"
                 rel="noreferrer"
@@ -329,7 +333,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                     >
                       {isVideoMediaUrl(cleanU) ? (
                         <video
-                          src={cleanU}
+                          src={toBrowserMediaProxyUrl(cleanU)}
                           muted
                           playsInline
                           preload="metadata"
@@ -372,7 +376,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                 <div className="relative aspect-video rounded-xl overflow-hidden bg-white/70 border border-pink-200 flex items-center justify-center">
                   {isVideoMediaUrl(currentUrl) ? (
                     <video
-                      src={currentUrl}
+                      src={toBrowserMediaProxyUrl(currentUrl)}
                       controls
                       muted
                       playsInline
@@ -484,32 +488,47 @@ export const SinglePostAttachmentViewer: React.FC<{
   title?: string;
   imageError: boolean;
   onImageError: () => void;
+  onImageClick?: (url: string, alt?: string) => void;
 }> = ({
   effectiveAttachmentType,
   effectiveAttachmentUrl,
   effectiveAttachmentUrls,
   title,
   imageError,
-  onImageError
+  onImageError,
+  onImageClick
 }) => {
   if (effectiveAttachmentType === 'none') return null;
+  const cleanCoverUrl = effectiveAttachmentUrl ? (normalizeProTalkMediaUrl(effectiveAttachmentUrl) || effectiveAttachmentUrl) : '';
   return (
     <div className="rounded-xl overflow-hidden border border-pink-200/80 bg-white/40">
-      {effectiveAttachmentType === 'photo' && effectiveAttachmentUrl && !imageError && (
-        <div className="w-full flex justify-center bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70">
+      {effectiveAttachmentType === 'photo' && cleanCoverUrl && !imageError && (
+        <div
+          onClick={onImageClick ? () => onImageClick(cleanCoverUrl, title || 'Изображение') : undefined}
+          className={`group relative w-full flex justify-center bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70 ${onImageClick ? 'cursor-zoom-in' : ''}`}
+        >
           <img
-            src={effectiveAttachmentUrl}
+            src={cleanCoverUrl}
             alt={title || 'Вложение'}
             className="max-h-[500px] w-full object-contain rounded-lg"
             loading="lazy"
-            onError={onImageError}
+            onError={() => {
+              markProTalkMediaUrlFailed(cleanCoverUrl);
+              onImageError();
+            }}
           />
+          {onImageClick && (
+            <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-xl text-white text-[14px] font-bold shadow-md bg-gradient-to-r from-sky-400/95 via-pink-500/95 to-orange-400/95 flex items-center gap-1 pointer-events-none opacity-95 group-hover:opacity-100 transition-opacity">
+              <ZoomIn className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Увеличить</span>
+            </span>
+          )}
         </div>
       )}
 
       {effectiveAttachmentType === 'video' && effectiveAttachmentUrl && (
         <video
-          src={effectiveAttachmentUrl}
+          src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
           controls
           className="max-h-[460px] w-full object-contain rounded-lg bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70"
           preload="metadata"
@@ -519,7 +538,7 @@ export const SinglePostAttachmentViewer: React.FC<{
       {effectiveAttachmentType === 'video_note' && effectiveAttachmentUrl && (
         <div className="w-40 h-40 rounded-full overflow-hidden border-2 border-pink-400 shadow-lg bg-gradient-to-br from-sky-100 via-pink-100 to-orange-100 mx-auto my-3 shrink-0">
           <video
-            src={effectiveAttachmentUrl}
+            src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
             autoPlay
             loop
             muted
@@ -536,7 +555,7 @@ export const SinglePostAttachmentViewer: React.FC<{
       {effectiveAttachmentType === 'audio' && effectiveAttachmentUrl && (
         <div className="p-3 flex items-center space-x-3">
           <Volume2 className="w-6 h-6 text-pink-600 shrink-0" />
-          <audio src={effectiveAttachmentUrl} controls className="w-full h-9" />
+          <audio src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)} controls className="w-full h-9" />
         </div>
       )}
 
@@ -549,7 +568,7 @@ export const SinglePostAttachmentViewer: React.FC<{
             </span>
           </div>
           <a
-            href={effectiveAttachmentUrl}
+            href={toBrowserMediaProxyUrl(effectiveAttachmentUrl, { silent: false })}
             download
             target="_blank"
             rel="noreferrer"

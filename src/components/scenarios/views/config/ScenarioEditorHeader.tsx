@@ -15,7 +15,9 @@ import {
   CheckCircle2,
   Clock,
   Eye,
-  Square
+  Square,
+  Power,
+  Sparkles
 } from 'lucide-react';
 import {
   Scenario,
@@ -26,6 +28,10 @@ import { NeuralSphere } from '../../../NeuralSphere';
 import { GradientSelect } from '../../../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../../../ui-kit/ResponsiveActionBtn';
 import { summarizeStepLivePreview } from '../../edges/edgeOperations';
+import { formatScenarioFormatLabel, ScenarioStoredFormat } from '../../../../utils/formatting/scenarioFormatMode';
+import { getEffectiveScenarioPauseStatus } from '../../../../shared/scenarios/pauseScheduleHelpers';
+import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
+import { AcademyHelpButton } from '../../../academy/AcademyHelpModal';
 
 interface ScenarioTopNavBannerProps {
   activeTab: 'list' | 'editor' | 'logs';
@@ -33,6 +39,7 @@ interface ScenarioTopNavBannerProps {
   logsCount: number;
   currentScenario: Scenario | null;
   currentScenarioFormat: 'v2' | 'rich';
+  storedFormat?: ScenarioStoredFormat;
   statusMessage: { type: 'success' | 'error'; text: string } | null;
   onChangeTab: (tab: 'list' | 'editor' | 'logs') => void;
   onClearStatus: () => void;
@@ -44,10 +51,13 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
   logsCount,
   currentScenario,
   currentScenarioFormat,
+  storedFormat,
   statusMessage,
   onChangeTab,
   onClearStatus
 }) => {
+  const effectiveFmt = storedFormat || currentScenarioFormat;
+  const fmtBadge = effectiveFmt === 'auto' ? 'Авто' : effectiveFmt === 'rich' ? 'Rich' : 'v2';
   const navOptions = [
     {
       value: 'list',
@@ -58,7 +68,7 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
       ? [
           {
             value: 'editor',
-            label: `Конструктор ${currentScenarioFormat === 'rich' ? 'Rich' : 'v2'}: ${currentScenario.name}`,
+            label: `Конструктор (${fmtBadge}): ${currentScenario.name}`,
             icon: <Sliders size={16} />
           }
         ]
@@ -107,7 +117,7 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
               icon={opt.icon || <Layers size={16} />}
               label={
                 opt.value === 'editor'
-                  ? `Конструктор ${currentScenarioFormat === 'rich' ? 'Rich' : 'v2'}`
+                  ? `Конструктор (${fmtBadge})`
                   : opt.label
               }
               onClick={() => onChangeTab(opt.value as 'list' | 'editor' | 'logs')}
@@ -141,7 +151,13 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
 
 interface ScenarioEditorToolbarProps {
   scenarioName: string;
+  scenarioEnabled?: boolean;
+  pausedUntil?: string | null;
+  pauseReason?: string | null;
+  isTogglingEnabled?: boolean;
   currentScenarioFormat: 'v2' | 'rich';
+  storedFormat?: ScenarioStoredFormat;
+  isRssScenario?: boolean;
   nameError: string | null;
   isCheckingName: boolean;
   editorViewMode: 'canvas' | 'list';
@@ -149,17 +165,25 @@ interface ScenarioEditorToolbarProps {
   isSavingScenario: boolean;
   totalWorkflowCost: number;
   onNameChange: (val: string) => void;
+  onToggleScenarioEnabled?: () => void;
   onChangeViewMode: (mode: 'canvas' | 'list') => void;
   onOpenIirkaEditor: () => void;
   onOpenCatalog: () => void;
   onRunScenario: () => void;
+  onOpenCustomRun?: () => void;
   onStopScenario?: () => void;
   onSaveScenario: () => void;
 }
 
 export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
   scenarioName,
+  scenarioEnabled,
+  pausedUntil,
+  pauseReason,
+  isTogglingEnabled,
   currentScenarioFormat,
+  storedFormat,
+  isRssScenario,
   nameError,
   isCheckingName,
   editorViewMode,
@@ -167,13 +191,21 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
   isSavingScenario,
   totalWorkflowCost,
   onNameChange,
+  onToggleScenarioEnabled,
   onChangeViewMode,
   onOpenIirkaEditor,
   onOpenCatalog,
   onRunScenario,
+  onOpenCustomRun,
   onStopScenario,
   onSaveScenario
 }) => {
+  const effectiveStoredFormat: ScenarioStoredFormat = storedFormat || currentScenarioFormat;
+  const pauseInfo = getEffectiveScenarioPauseStatus({
+    enabled: scenarioEnabled,
+    pausedUntil,
+    pauseReason
+  });
   return (
     <div className="bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 rounded-3xl p-3.5 sm:p-4 shadow-sm space-y-2.5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -200,7 +232,7 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
 
           <UnboxedMetaLine
             items={[
-              `Формат ${currentScenarioFormat === 'rich' ? 'Rich' : 'v2'}`,
+              formatScenarioFormatLabel(effectiveStoredFormat, { isRss: isRssScenario }),
               totalWorkflowCost > 0 ? `${totalWorkflowCost} Иирок / запуск` : 'Бесплатно'
             ]}
             className="shrink-0"
@@ -209,6 +241,40 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
 
         {/* Ergonomic Action Bar: Icon-only >=40x40px on mobile, Icon + Label on desktop */}
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleScenarioEnabled && (
+            <button
+              type="button"
+              disabled={Boolean(isTogglingEnabled)}
+              onClick={onToggleScenarioEnabled}
+              title={
+                !pauseInfo.isPaused
+                  ? 'Сценарий активен — нажмите, чтобы поставить на паузу или выбрать время автозапуска'
+                  : pauseInfo.isTimedPause
+                  ? `На паузе до ${pauseInfo.resumeAtLabelMsk} — нажмите, чтобы возобновить или изменить время`
+                  : 'Сценарий на паузе — нажмите, чтобы возобновить'
+              }
+              className={`min-h-[40px] px-3 py-2 rounded-xl text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all border shrink-0 disabled:opacity-60 ${
+                !pauseInfo.isPaused
+                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-transparent shadow-2xs hover:opacity-95'
+                  : 'bg-white/90 text-slate-800 border-pink-300 hover:bg-white'
+              }`}
+            >
+              {isTogglingEnabled ? (
+                <Loader2 size={15} className="animate-spin shrink-0" />
+              ) : pauseInfo.isPaused ? (
+                <Clock size={15} className="shrink-0 text-pink-600" />
+              ) : (
+                <Power size={15} className="shrink-0" />
+              )}
+              <span>
+                {!pauseInfo.isPaused
+                  ? 'Активен'
+                  : pauseInfo.isTimedPause
+                  ? 'Пауза (таймер)'
+                  : 'На паузе'}
+              </span>
+            </button>
+          )}
           <ResponsiveActionBtn
             variant={editorViewMode === 'canvas' ? 'vivid' : 'outline'}
             showLabelFrom="md"
@@ -255,21 +321,34 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
               onClick={onStopScenario}
             />
           ) : (
-            <ResponsiveActionBtn
-              variant="outline"
-              showLabelFrom="md"
-              icon={
-                isExecutingWorkflow ? (
-                  <Loader2 size={16} className="animate-spin" />
-                ) : (
-                  <Play size={16} />
-                )
-              }
-              label={`Запуск (${totalWorkflowCost})`}
-              title={`Запустить весь сценарий (${totalWorkflowCost} Иирок)`}
-              disabled={isExecutingWorkflow || Boolean(nameError)}
-              onClick={onRunScenario}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenCustomRun && (
+                <ResponsiveActionBtn
+                  variant="outline"
+                  showLabelFrom="md"
+                  icon={<Sparkles size={16} />}
+                  label="Свой запуск"
+                  title="Запустить сценарий вручную со своим текстом, форматом (v2 / Rich) и до 10 медиафайлов"
+                  disabled={isExecutingWorkflow || Boolean(nameError)}
+                  onClick={onOpenCustomRun}
+                />
+              )}
+              <ResponsiveActionBtn
+                variant="outline"
+                showLabelFrom="md"
+                icon={
+                  isExecutingWorkflow ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Play size={16} />
+                  )
+                }
+                label={`Запуск (${totalWorkflowCost})`}
+                title={`Запустить весь сценарий (${totalWorkflowCost} Иирок)`}
+                disabled={isExecutingWorkflow || Boolean(nameError)}
+                onClick={onRunScenario}
+              />
+            </div>
           )}
 
           <ResponsiveActionBtn
@@ -281,8 +360,31 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
             disabled={isSavingScenario || Boolean(nameError)}
             onClick={onSaveScenario}
           />
+          <AcademyHelpButton sectionSlug="automation-scenarios" />
         </div>
       </div>
+
+      {pauseInfo.isPaused && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[14px] font-medium text-slate-900 bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90 border border-pink-300 rounded-2xl px-3.5 py-2.5">
+          <div className="min-w-0 break-words">
+            <span className="font-bold text-pink-700">
+              {pauseInfo.isTimedPause
+                ? `Автоматический запуск запланирован на ${pauseInfo.resumeAtLabelMsk} (осталось ${pauseInfo.remainingText}).`
+                : 'Сценарий остановлен на ручной паузе — фоновые запуски и опросы не выполняются.'}
+            </span>
+            {pauseInfo.reason && <span className="block text-slate-700">Причина: {pauseInfo.reason}</span>}
+          </div>
+          {onToggleScenarioEnabled && (
+            <button
+              type="button"
+              onClick={onToggleScenarioEnabled}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white font-bold text-[14px] cursor-pointer shrink-0"
+            >
+              Управлять паузой
+            </button>
+          )}
+        </div>
+      )}
 
       {nameError && (
         <div className="flex items-center gap-2 text-[14px] font-semibold text-rose-800 bg-rose-100/80 border border-rose-300 rounded-xl px-3.5 py-2">
@@ -384,7 +486,7 @@ export const ScenarioLiveTestBanner: React.FC<{
                     <div className="flex items-center gap-1.5 min-w-0">
                       {livePreview.imageUrl && (
                         <img
-                          src={livePreview.imageUrl}
+                          src={toBrowserMediaProxyUrl(livePreview.imageUrl)}
                           alt=""
                           className="w-7 h-7 rounded-md object-cover border border-pink-300 shrink-0"
                         />

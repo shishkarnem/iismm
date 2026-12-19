@@ -328,7 +328,7 @@ export const AdminPromptsTab: React.FC<AdminPromptsTabProps> = ({ triggerToast }
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Например: тема, Rich, 791, кнопки..."
+                    placeholder="Например: тема, Rich, 826 Flux, 818 Muse, 791 GPT, кнопки..."
                     className="w-full bg-transparent text-[14px] font-medium text-slate-900 focus:outline-none min-w-0"
                   />
                 </div>

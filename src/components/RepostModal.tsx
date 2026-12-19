@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { 
   Send, 
   Radio, 
@@ -866,7 +866,7 @@ export default function RepostModal({
             <div className="p-3.5 rounded-2xl bg-white/85 border border-pink-200 text-slate-800 space-y-1.5 text-left shadow-2xs">
               <div className="flex items-center gap-2">
                 <img 
-                  src={currentUserAvatar} 
+                  src={toBrowserMediaProxyUrl(currentUserAvatar) || currentUserAvatar} 
                   alt="avatar" 
                   className="w-7 h-7 rounded-full object-cover border border-pink-300 shrink-0" 
                 />
@@ -927,7 +927,7 @@ export default function RepostModal({
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <img 
-                            src={normalizeProTalkMediaUrl(c.avatar) || BRAND_ASSETS.heartAvatar} 
+                            src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(c.avatar) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(c.avatar) || BRAND_ASSETS.heartAvatar)} 
                             alt={c.name} 
                             className="w-8 h-8 rounded-full object-cover border border-pink-300 shrink-0" 
                           />
@@ -1034,7 +1034,7 @@ export default function RepostModal({
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <img 
-                              src={normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar} 
+                              src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.heartAvatar)} 
                               alt={sub.targetName} 
                               className="w-8 h-8 rounded-full object-cover border border-pink-300 shrink-0" 
                             />

@@ -49,13 +49,13 @@ async function requestJson<T = any>(url: string, init?: RequestInit): Promise<T>
 }
 
 // 1. Triggers
-export async function listProTalkTriggers(): Promise<any[]> {
-  const data = await requestJson<any>(getProTalkDbApiUrl('triggers'));
+export async function listProTalkTriggers(baseUrl?: string): Promise<any[]> {
+  const data = await requestJson<any>(getProTalkDbApiUrl('triggers', baseUrl));
   return Array.isArray(data) ? data : data?.triggers || [];
 }
 
-export async function createProTalkTrigger(spec: ProTalkTriggerSpec): Promise<any> {
-  return requestJson(getProTalkDbApiUrl('triggers'), {
+export async function createProTalkTrigger(spec: ProTalkTriggerSpec, baseUrl?: string): Promise<any> {
+  return requestJson(getProTalkDbApiUrl('triggers', baseUrl), {
     method: 'POST',
     body: JSON.stringify({
       schema: 'public',
@@ -64,41 +64,44 @@ export async function createProTalkTrigger(spec: ProTalkTriggerSpec): Promise<an
   });
 }
 
-export async function deleteProTalkTrigger(schema: string, table: string, trigger: string): Promise<any> {
+export async function deleteProTalkTrigger(schema: string, table: string, trigger: string, baseUrl?: string): Promise<any> {
   return requestJson(
-    getProTalkDbApiUrl(`triggers/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/${encodeURIComponent(trigger)}`),
+    getProTalkDbApiUrl(
+      `triggers/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/${encodeURIComponent(trigger)}`,
+      baseUrl
+    ),
     { method: 'DELETE' }
   );
 }
 
 // 2. Cron Jobs
-export async function listProTalkCronJobs(): Promise<any[]> {
-  const data = await requestJson<any>(getProTalkDbApiUrl('cron'));
+export async function listProTalkCronJobs(baseUrl?: string): Promise<any[]> {
+  const data = await requestJson<any>(getProTalkDbApiUrl('cron', baseUrl));
   return Array.isArray(data) ? data : data?.jobs || data?.cron || [];
 }
 
-export async function upsertProTalkCronJob(spec: ProTalkCronSpec): Promise<any> {
-  return requestJson(getProTalkDbApiUrl('cron'), {
+export async function upsertProTalkCronJob(spec: ProTalkCronSpec, baseUrl?: string): Promise<any> {
+  return requestJson(getProTalkDbApiUrl('cron', baseUrl), {
     method: 'POST',
     body: JSON.stringify(spec)
   });
 }
 
-export async function runProTalkCronJobNow(id: string | number): Promise<any> {
-  return requestJson(getProTalkDbApiUrl(`cron/${encodeURIComponent(String(id))}/run`), {
+export async function runProTalkCronJobNow(id: string | number, baseUrl?: string): Promise<any> {
+  return requestJson(getProTalkDbApiUrl(`cron/${encodeURIComponent(String(id))}/run`, baseUrl), {
     method: 'POST',
     body: JSON.stringify({})
   });
 }
 
 // 3. Edge / Express Functions
-export async function listProTalkEdgeFunctions(): Promise<any[]> {
-  const data = await requestJson<any>(getProTalkDbApiUrl('functions'));
+export async function listProTalkEdgeFunctions(baseUrl?: string): Promise<any[]> {
+  const data = await requestJson<any>(getProTalkDbApiUrl('functions', baseUrl));
   return Array.isArray(data) ? data : data?.functions || [];
 }
 
-export async function deployProTalkEdgeFunction(spec: ProTalkEdgeFunctionSpec): Promise<any> {
-  return requestJson(getProTalkDbApiUrl('functions'), {
+export async function deployProTalkEdgeFunction(spec: ProTalkEdgeFunctionSpec, baseUrl?: string): Promise<any> {
+  return requestJson(getProTalkDbApiUrl('functions', baseUrl), {
     method: 'POST',
     body: JSON.stringify({
       runtime: 'edge',
@@ -107,8 +110,9 @@ export async function deployProTalkEdgeFunction(spec: ProTalkEdgeFunctionSpec): 
   });
 }
 
-export function getPublicEdgeFunctionUrl(slug: string): string {
-  return `${PROTALK_DB_CONFIG.baseUrl}/api/functions/${PROTALK_DB_CONFIG.database}/${slug}`;
+export function getPublicEdgeFunctionUrl(slug: string, baseUrl?: string): string {
+  const origin = (baseUrl || PROTALK_DB_CONFIG.baseUrl).replace(/\/+$/, '');
+  return `${origin}/api/functions/${PROTALK_DB_CONFIG.database}/${slug}`;
 }
 
 // 4. Snapshots & Native Auto-Backup

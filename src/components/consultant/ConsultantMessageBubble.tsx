@@ -3,6 +3,7 @@ import { Copy, Check, Database } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { NeuralSphere } from '../NeuralSphere';
 import { ConsultantUiMessage } from './useAiConsultant';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface ConsultantMessageBubbleProps {
   message: ConsultantUiMessage;
@@ -81,7 +82,7 @@ export const ConsultantMessageBubble: React.FC<ConsultantMessageBubbleProps> = (
                   className="relative rounded-2xl overflow-hidden border border-pink-300/80 cursor-pointer block w-full max-h-48"
                 >
                   <img
-                    src={imgUrl}
+                    src={toBrowserMediaProxyUrl(imgUrl) || imgUrl}
                     alt="Вложение"
                     className="w-full h-full max-h-48 object-cover"
                   />

@@ -1,18 +1,28 @@
+async function parseJsonSafe(res: Response): Promise<any> {
+  const txt = await res.text();
+  if (!txt) return {};
+  try {
+    return JSON.parse(txt);
+  } catch {
+    return { error: 'Сервер вернул некорректный ответ' };
+  }
+}
+
 export async function apiFetchFolders(userId: string) {
   const res = await fetch(`/api/promo-folders?userId=${encodeURIComponent(userId)}`);
-  return res.json();
+  return parseJsonSafe(res);
 }
 
 export async function apiFetchSelections(userId: string) {
   const res = await fetch(`/api/promo-selections?userId=${encodeURIComponent(userId)}`);
-  return res.json();
+  return parseJsonSafe(res);
 }
 
 export async function apiFetchInvitations(userId: string) {
   const res = await fetch(`/api/promo-invitations?userId=${encodeURIComponent(userId)}`, {
     headers: { 'x-user-id': userId }
   });
-  return res.ok ? res.json() : { folders: [], selections: [] };
+  return res.ok ? parseJsonSafe(res) : { folders: [], selections: [] };
 }
 
 export async function apiRespondInvitation(
@@ -32,7 +42,7 @@ export async function apiRespondInvitation(
     headers: { 'Content-Type': 'application/json', 'x-user-id': userId },
     body: JSON.stringify(body)
   });
-  const data = await res.json();
+  const data = await parseJsonSafe(res);
   if (!res.ok) throw new Error(data.error || 'Ошибка обработки приглашения');
   return data;
 }
@@ -44,7 +54,7 @@ export async function apiDeletePromo(type: 'folder' | 'selection', id: string, u
     headers: { 'Content-Type': 'application/json', 'x-user-id': String(userId || '') },
     body: JSON.stringify({ userId })
   });
-  const data = await res.json();
+  const data = await parseJsonSafe(res);
   return { ok: res.ok && data.success, data };
 }
 
@@ -54,7 +64,7 @@ export async function apiSaveFolderLink(folderId: string, telegramFolderLink: st
     headers: { 'Content-Type': 'application/json', 'x-user-id': String(userId || '') },
     body: JSON.stringify({ telegramFolderLink, userId })
   });
-  const data = await res.json();
+  const data = await parseJsonSafe(res);
   return { ok: res.ok && data.success, data };
 }
 

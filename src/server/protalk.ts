@@ -9,8 +9,7 @@ import {
   getRequiredScenarioPrompt,
   renderPromptTemplate
 } from './scenarios/prompts/scenarioPromptsRepo';
-import { clampV2MediaCaptionText } from './scenarios/scenarioGraphHelpers';
-import { getVisibleCharCount, truncateToLastSentenceFit } from '../shared/humanPrompts/sentenceClamp';
+import { truncateToLastSentenceFit } from '../shared/humanPrompts/sentenceClamp';
 import { sanitizeSlopCliches } from '../shared/humanPrompts/antiSlopRules';
 import {
   composeAbortSignal,
@@ -23,6 +22,14 @@ import {
   sleepWithSignal,
   throwIfAborted
 } from './protalk/protalkBotTransport';
+import { buildAiDedupSignature, runWithAiHourlyDedup } from './notifications/aiCallDedupGuard';
+import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
+import { moderateImagePromptWith763 } from './protalk/protalkModeration';
+import {
+  condenseTextSemanticallyIfOverLimit,
+  enforceTelegramHardCeiling,
+  extractExpectedFooterFromExample
+} from './protalk/semanticLengthGuard';
 
 export interface ProTalkResponse {
   title: string;
@@ -30,9 +37,6 @@ export interface ProTalkResponse {
   imagePrompt?: string;
 }
 
-/**
- * Generate a new topic by analyzing historical posts strictly via DB prompt `ai_generate_topic`
- */
 export async function generateTopicFromHistory(
   topicCategory: string,
   recentPublications: string[],
@@ -91,11 +95,6 @@ export async function generateTopicFromHistory(
   return clean;
 }
 
-/**
- * Direct call to ProTalk Bot API using send_message_async & get_last_reply polling protocol
- * with isolated one-shot sessions by default (prevents multi-thousand token history accumulation),
- * automatic error detection ("[##ERROR## completion]", etc.), /restart + max 1 retry, and AbortSignal cancellation.
- */
 export async function callProTalkBotApi(
   promptText: string,
   botId?: string,
@@ -110,11 +109,9 @@ export async function callProTalkBotApi(
   const settings = DB.getSettings();
   const rawId = botId || settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const token = botToken || settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
-
   if (!rawId || !token) {
     throw new Error('ProTalk API не настроен. Укажите ID бота (bot_id) и Токен API (bot_token) в Настройках системы.');
   }
-
   return executeProTalkBotCall({
     promptText,
     botId: rawId,
@@ -125,17 +122,10 @@ export async function callProTalkBotApi(
     preserveChatSession: options?.preserveChatSession
   });
 }
-
 export function removeMarkdownEscaping(text: string): string {
   if (!text) return '';
-  // Removes escaping backslashes before markdown symbols: \_, \*, \[, \], \(, \), \~, \`, \>, \#, \+, \-, \=, \|, \{, \}, \., \!
   return text.replace(/\\([_*\\[\]()~`>#+\-=|{}.!\\])/g, '$1');
 }
-
-/**
- * Generate Prokhor Prompt / Post using ProTalk API & System Prompts from DB
- */
-
 export async function generateProkhorPrompt(
   dayOfWeek: string,
   category: string,
@@ -147,6 +137,8 @@ export async function generateProkhorPrompt(
     currentText?: string;
     minChars?: number;
     maxChars?: number;
+    hardCeiling?: number;
+    hasMediaCaption?: boolean;
     messageFormat?: string;
     escapeMode?: boolean;
     postStyle?: string;
@@ -187,7 +179,10 @@ export async function generateProkhorPrompt(
 
   // Calculate character bounds (honoring explicit minChars & explicit character targets in instructions)
   const maxCharsVal = extraParams?.maxChars ? Number(extraParams.maxChars) : 2500;
-  const isCompactMediaCaption = maxCharsVal <= 1024;
+  const isCompactMediaCaption =
+    extraParams?.hasMediaCaption !== undefined
+      ? Boolean(extraParams.hasMediaCaption)
+      : maxCharsVal <= 1024;
   let minCharsVal =
     extraParams?.minChars !== undefined && extraParams?.minChars !== null && Number(extraParams.minChars) > 0
       ? Math.min(maxCharsVal, Math.max(100, Number(extraParams.minChars)))
@@ -218,13 +213,14 @@ export async function generateProkhorPrompt(
   minCharsVal = Math.min(maxCharsVal, Math.max(100, minCharsVal));
 
   const currentTextVal = extraParams?.currentText?.trim() || '';
-  const isNoneStyle = extraParams?.postStyle === 'Не выбрано';
+  const rawStyleParam = String(extraParams?.postStyle || '').trim();
+  const isNoneStyle = !rawStyleParam || rawStyleParam.toLowerCase() === 'не выбрано';
   const styleVal = isNoneStyle
     ? 'Не выбрано (свободный формат)'
-    : extraParams?.postStyle || 'Стандартный SMM';
+    : rawStyleParam;
   const styleDescVal = isNoneStyle
     ? String(extraParams?.styleDesc || '').trim()
-    : extraParams?.styleDesc || 'Экспертный и увлекательный стиль';
+    : String(extraParams?.styleDesc || '').trim() || 'Экспертный и увлекательный стиль';
   const userChatId = extraParams?.userId ? String(extraParams.userId) : '16926299042';
   const isRichFormat = extraParams?.messageFormat === 'rich';
   const sFlags = extraParams?.structureFlags;
@@ -430,53 +426,45 @@ ${parsedContent}
       // Sanitize any lingering AI slop phrases before budget guards
       parsedContent = sanitizeSlopCliches(parsedContent);
 
-      // Upper-bound, maxChars sentence-boundary clamp & fixed-footer integrity guard
+      // Upper-bound platform ceiling & fixed-footer integrity guard (soft maxChars is handled semantically by AI)
       if (!extraParams?.deferBudgetGuard) {
-        const strictMaxTarget = isRichFormat
-          ? Math.min(32000, Math.max(120, maxCharsVal))
-          : Math.min(isCompactMediaCaption ? 1024 : 4096, Math.max(120, maxCharsVal));
+        const telegramHardLimit = extraParams?.hardCeiling
+          ? Math.max(200, Number(extraParams.hardCeiling))
+          : isRichFormat
+          ? 32000
+          : isCompactMediaCaption
+          ? 1024
+          : 4096;
 
-        if (!isRichFormat) {
-          const rawExampleTxt = String(extraParams?.beautyVars?.exampleSection || '');
-          const quotedExampleMatch = rawExampleTxt.match(/"""\r?\n([\s\S]+?)\r?\n"""\s*$/);
-          const actualExampleBody = quotedExampleMatch?.[1] || '';
-          const allFooterMatches = Array.from(actualExampleBody.matchAll(/(?:🔻){3,}/gu));
-          const lastFooterMatch = allFooterMatches[allFooterMatches.length - 1];
-          const expectedFooter =
-            lastFooterMatch && typeof lastFooterMatch.index === 'number'
-              ? actualExampleBody.slice(lastFooterMatch.index).trim()
-              : '';
-          const visibleV2Len = (txt: string) => getVisibleCharCount(txt, 'v2');
-          const telegramHardLimit = isCompactMediaCaption ? 1024 : 4096;
-          const effectiveV2Ceiling = Math.min(strictMaxTarget, telegramHardLimit);
-          const footerTailToken = expectedFooter
-            ? expectedFooter.replace(/[\s`]+/g, '').slice(-12)
-            : '';
-          const matchesFooter = (txt: string) =>
-            !expectedFooter ||
-            (txt.includes('🔻🔻🔻') &&
-              (!footerTailToken || txt.replace(/[\s`]+/g, '').includes(footerTailToken)));
-          const hasFullExpectedFooter = matchesFooter(parsedContent);
-          const curVisibleLen = visibleV2Len(parsedContent);
+        const expectedFooter = !isRichFormat
+          ? extractExpectedFooterFromExample(String(extraParams?.beautyVars?.exampleSection || ''))
+          : '';
 
-          if (!hasFullExpectedFooter && expectedFooter) {
-            const withoutPartialFooter = parsedContent.replace(/\r?\n*🔻[\s\S]*$/u, '').trim();
-            if (visibleV2Len(withoutPartialFooter) + visibleV2Len(expectedFooter) + 2 <= effectiveV2Ceiling) {
-              parsedContent = `${withoutPartialFooter}\n${expectedFooter}`;
-            } else {
-              const bodyAllowance = Math.max(200, effectiveV2Ceiling - visibleV2Len(expectedFooter) - 4);
-              const trimmedHead = truncateToLastSentenceFit(withoutPartialFooter, bodyAllowance, 'v2');
-              parsedContent = `${trimmedHead}\n${expectedFooter}`;
-            }
-          } else if (curVisibleLen > effectiveV2Ceiling) {
-            parsedContent = truncateToLastSentenceFit(parsedContent, effectiveV2Ceiling, 'v2');
-          }
-        } else if (getVisibleCharCount(parsedContent, 'rich') > strictMaxTarget) {
-          parsedContent = truncateToLastSentenceFit(parsedContent, strictMaxTarget, 'rich');
-        }
+        parsedContent = await condenseTextSemanticallyIfOverLimit({
+          text: parsedContent,
+          format: isRichFormat ? 'rich' : 'v2',
+          targetMaxChars: maxCharsVal,
+          hardLimit: telegramHardLimit,
+          expectedFooter,
+          extraNotes: extraParams?.beautyVars?.extraWishes,
+          invokeAi: (condensePrompt) =>
+            callProTalkBotApi(condensePrompt, protalkBotId, protalkBotToken, userChatId, {
+              signal: extraParams?.signal
+            }),
+          normalizeOutput: (rawStr) =>
+            sanitizeSlopCliches(normalizeCandidateContent(rawStr, resolvedParsedTitle)),
+          signal: extraParams?.signal
+        });
+
+        parsedContent = enforceTelegramHardCeiling({
+          text: parsedContent,
+          format: isRichFormat ? 'rich' : 'v2',
+          hardLimit: telegramHardLimit,
+          expectedFooter
+        });
       }
 
-      // Clean and cap image prompt according to downstream model capacity (up to 5000 for 791, ~450-500 otherwise)
+      // Clean and cap image prompt according to downstream model capacity (up to 5000 for 791 GPT / 818 Muse / 826 Flux, ~450-500 otherwise)
       parsedImagePrompt = parsedImagePrompt
         .replace(/[\u2028\u2029]/g, ' ')
         .replace(/\s+/g, ' ')
@@ -554,183 +542,196 @@ export async function callProTalkFunction621(options: {
   fileSize?: number;
   tokensUsed: number;
   costRub: number;
+  fromDedupCache?: boolean;
 }> {
-  const { 
-    prompt, 
-    aspectRatio = '16:9', 
-    outputFormat = 'png', 
-    userId = '16926299042',
-    model = 'flux',
-    skipGallerySave = false,
-    skipHiddenRule = false,
-    hostProtocol,
-    signal
+  const {
+    prompt, aspectRatio = '16:9', outputFormat = 'png', userId = '16926299042',
+    model = 'flux', skipGallerySave = false, skipHiddenRule = false, hostProtocol, signal
   } = options;
 
   throwIfAborted(signal);
-
-  const { formatImageLogChatId, persistGeneratedImageToGallery } = await import(
-    './image-gen/persistGeneratedImageToGallery'
-  );
-
+  const { formatImageLogChatId, persistGeneratedImageToGallery } = await import('./image-gen/persistGeneratedImageToGallery');
   const settings = DB.getSettings();
   const protalkBotId = settings?.protalkBotId?.trim() || process.env.PROTALK_BOT_ID || '66275';
   const protalkBotToken = settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
-
   const effectiveLogChatId = formatImageLogChatId(621, userId);
   const effectiveLogUrl = options.logUrl || settings?.moderationLogUrl || 'https://docs.google.com/spreadsheets/d/1C04sirbTrOfW4aj70PLM4xzSri1UYPDlH7NKH8Z2_9A/edit?usp=sharing';
 
-  console.log(`[ProTalk Function 621] Running image generation for prompt: "${prompt.slice(0, 60)}..." (model: ${model}, chat_id: ${effectiveLogChatId})`);
+  const mod621 = await moderateImagePromptWith763({ prompt: String(prompt || '').trim(), userId, context: 'func_621' });
+  if (!mod621.ok) {
+    throw new ProTalkBotError(mod621.reason || 'Промпт изображения отклонен модератором (Функция 763). Иирки не списаны.', 'MODERATION_763_VIOLATION');
+  }
 
-  const base621Prompt = (prompt || '')
-    .replace(/[\u2028\u2029]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 1100) || 'A beautiful futuristic concept art, high detailed 8k';
+  console.log(`[ProTalk Function 621] Running image generation for prompt: "${prompt.slice(0, 60)}..." (model: ${model}, chat_id: ${effectiveLogChatId})`);
+  const base621Prompt = (prompt || '').replace(/[\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1100) || 'A beautiful futuristic concept art, high detailed 8k';
   const hiddenRule621 = 'Избегать текста и избегать инфографики.';
   const outbound621Prompt =
     skipHiddenRule || base621Prompt.toLowerCase().includes('избегать текста и избегать инфографики')
       ? base621Prompt
       : `${base621Prompt.replace(/[.!?\s]+$/, '')}. Обязательное правило: ${hiddenRule621}`;
 
-  try {
-    const payload = {
-      function_id: 621,
-      functions_base_id: "appkq3HrzrxYxoAV8",
-      bot_id: Number(protalkBotId) || 66275,
-      bot_token: protalkBotToken,
-      arguments: {
-        prompt: outbound621Prompt,
-        aspect_ratio: aspectRatio,
-        output_format: outputFormat,
-        log_url: effectiveLogUrl,
-        log_chat_id: effectiveLogChatId
-      }
-    };
+  const dedupKey621 = buildAiDedupSignature({
+    fn: 'fn_621',
+    userId,
+    prompt: outbound621Prompt,
+    extra: { aspectRatio, outputFormat, model }
+  });
 
-    let resData: any = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      throwIfAborted(signal);
-      const { signal: reqSignal, cleanup } = composeAbortSignal(75000, signal);
+  const { value: result621, fromDedupCache } = await runWithAiHourlyDedup({
+    dedupKey: dedupKey621,
+    signal,
+    executor: async () => {
       try {
-        const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: reqSignal
-        });
-        if (res.ok) {
-          resData = await res.json();
-          const fnErr = extractProTalkFunctionError(resData);
-          if (fnErr) {
-            throw new ProTalkBotError(`Функция 621 вернула ошибку: ${fnErr}`, fnErr);
-          }
-          break;
-        }
-        const errText = await res.text().catch(() => '');
-        const aiErr = isAiErrorResponse(errText);
-        if (aiErr) {
-          throw new ProTalkBotError(`Функция 621 вернула ошибку: ${aiErr}`, aiErr);
-        }
-        if (attempt < 2 && res.status >= 500) {
-          await sleepWithSignal(900 * attempt, signal);
-          continue;
-        }
-        throw new ProTalkBotError(`Функция 621 вернула статус ${res.status}`, errText.slice(0, 200));
-      } catch (innerErr: any) {
-        if (isScenarioAbortedError(innerErr) || signal?.aborted) {
-          throwIfAborted(signal);
-          throw innerErr;
-        }
-        if (isProTalkBotError(innerErr)) {
-          throw innerErr;
-        }
-        if (attempt < 2 && !String(innerErr?.name || '').includes('Timeout')) {
-          await sleepWithSignal(900 * attempt, signal);
-          continue;
-        }
-        throw innerErr;
-      } finally {
-        cleanup();
-      }
-    }
-
-    const imgObj = resData?.images?.[0] || resData?.result?.images?.[0] || resData?.data?.[0];
-    const rawOriginalUrl = imgObj?.url || resData?.url || resData?.result?.url;
-    const rawAiErr = isAiErrorResponse(rawOriginalUrl);
-    if (rawAiErr) {
-      throw new ProTalkBotError(`Функция 621 вернула ошибку: ${rawAiErr}`, String(rawOriginalUrl || ''));
-    }
-    const originalUrl = rawOriginalUrl
-      ? String(rawOriginalUrl).trim().replace(/^https?:\/\/filestore\.pro-talk\.ru\//i, 'https://file.pro-talk.ru/tgf/')
-      : '';
-
-    if (originalUrl) {
-      const tokensUsed = Number(resData?.usage?.total_tokens || resData?.result?.usage?.total_tokens || 1000);
-      const costRub = Number(resData?.usage?.cost_rub || resData?.result?.usage?.cost_rub || 2.0);
-      const defaultW = aspectRatio === '9:16' ? 768 : aspectRatio === '1:1' ? 1024 : 1344;
-      const defaultH = aspectRatio === '9:16' ? 1344 : aspectRatio === '1:1' ? 1024 : 768;
-
-      try {
-        const { insertModerationLog } = await import('./db/postgres');
-        insertModerationLog({
-          level: 'info',
-          message: `[Генерация картинок 621] Изображение создано (${costRub} ₽, ${tokensUsed} токенов, ${aspectRatio})`,
-          details: JSON.stringify({
-            function_id: 621,
-            prompt: prompt.slice(0, 200),
-            aspect_ratio: aspectRatio,
-            log_chat_id: effectiveLogChatId,
-            url: originalUrl,
-            tokens_used: tokensUsed,
-            cost_rub: costRub,
-            model: resData?.model || model
-          }),
-          tokens_used: tokensUsed,
-          cost_rub: costRub,
-          chat_id: effectiveLogChatId,
-          user_id: String(userId),
+        const payload = {
           function_id: 621,
-          decision: 'OK'
-        });
-      } catch (logErr) {}
+          functions_base_id: "appkq3HrzrxYxoAV8",
+          bot_id: Number(protalkBotId) || 66275,
+          bot_token: protalkBotToken,
+          arguments: {
+            prompt: outbound621Prompt,
+            aspect_ratio: aspectRatio,
+            output_format: outputFormat,
+            log_url: effectiveLogUrl,
+            log_chat_id: effectiveLogChatId
+          }
+        };
 
-      let finalPublicUrl = originalUrl;
-      if (!skipGallerySave) {
-        const saved = await persistGeneratedImageToGallery({
-          imageUrl: originalUrl,
-          originalUrl,
-          userId,
-          fnNumber: 621,
-          width: imgObj?.width || defaultW,
-          height: imgObj?.height || defaultH,
-          hostProtocol
-        });
-        if (saved.publicUrl) finalPublicUrl = saved.publicUrl;
+        let resData: any = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          throwIfAborted(signal);
+          const { signal: reqSignal, cleanup } = composeAbortSignal(75000, signal);
+          try {
+            const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+              signal: reqSignal
+            });
+            if (res.ok) {
+              resData = await res.json();
+              const fnErr = extractProTalkFunctionError(resData);
+              if (fnErr) {
+                if (/502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr) && attempt < 3) {
+                  await sleepWithSignal(1200 * attempt, signal);
+                  continue;
+                }
+                throw new ProTalkBotError(`Функция 621 вернула ошибку: ${fnErr}`, fnErr);
+              }
+              break;
+            }
+            const errText = await res.text().catch(() => '');
+            const aiErr = isAiErrorResponse(errText);
+            const isTransient =
+              res.status === 429 ||
+              res.status >= 500 ||
+              /502|503|504|gateway|time-out|timeout/i.test(errText);
+            if (isTransient && attempt < 3) {
+              await sleepWithSignal(1200 * attempt, signal);
+              continue;
+            }
+            if (aiErr) {
+              throw new ProTalkBotError(`Функция 621 вернула ошибку: HTTP ${res.status} (${aiErr})`, aiErr);
+            }
+            throw new ProTalkBotError(`Функция 621 вернула статус ${res.status}`, errText.slice(0, 200));
+          } catch (innerErr: any) {
+            if (isScenarioAbortedError(innerErr) || signal?.aborted) {
+              throwIfAborted(signal);
+              throw innerErr;
+            }
+            const errMsg = String(innerErr?.message || '');
+            const isTransientErr =
+              !isProTalkBotError(innerErr) ||
+              /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(errMsg);
+            if (isTransientErr && attempt < 3) {
+              await sleepWithSignal(1200 * attempt, signal);
+              continue;
+            }
+            throw innerErr;
+          } finally {
+            cleanup();
+          }
+        }
+
+        const imgObj = resData?.images?.[0] || resData?.result?.images?.[0] || resData?.data?.[0];
+        const rawOriginalUrl = imgObj?.url || resData?.url || resData?.result?.url;
+        const rawAiErr = isAiErrorResponse(rawOriginalUrl);
+        if (rawAiErr) {
+          throw new ProTalkBotError(`Функция 621 вернула ошибку: ${rawAiErr}`, String(rawOriginalUrl || ''));
+        }
+        const originalUrl = rawOriginalUrl
+          ? String(rawOriginalUrl).trim().replace(/^https?:\/\/filestore\.pro-talk\.ru\//i, 'https://file.pro-talk.ru/tgf/')
+          : '';
+
+        if (originalUrl) {
+          const tokensUsed = Number(resData?.usage?.total_tokens || resData?.result?.usage?.total_tokens || 1000);
+          const costRub = Number(resData?.usage?.cost_rub || resData?.result?.usage?.cost_rub || 2.0);
+          const defaultW = aspectRatio === '9:16' ? 768 : aspectRatio === '1:1' ? 1024 : 1344;
+          const defaultH = aspectRatio === '9:16' ? 1344 : aspectRatio === '1:1' ? 1024 : 768;
+
+          try {
+            const { insertModerationLog } = await import('./db/postgres');
+            insertModerationLog({
+              level: 'info',
+              message: `[Генерация картинок 621] Изображение создано (${costRub} ₽, ${tokensUsed} токенов, ${aspectRatio})`,
+              details: JSON.stringify({
+                function_id: 621,
+                prompt: prompt.slice(0, 200),
+                aspect_ratio: aspectRatio,
+                log_chat_id: effectiveLogChatId,
+                url: originalUrl,
+                tokens_used: tokensUsed,
+                cost_rub: costRub,
+                model: resData?.model || model
+              }),
+              tokens_used: tokensUsed,
+              cost_rub: costRub,
+              chat_id: effectiveLogChatId,
+              user_id: String(userId),
+              function_id: 621,
+              decision: 'OK'
+            });
+          } catch (logErr) {}
+
+          let finalPublicUrl = originalUrl;
+          if (!skipGallerySave) {
+            const saved = await persistGeneratedImageToGallery({
+              imageUrl: originalUrl,
+              originalUrl,
+              userId,
+              fnNumber: 621,
+              width: imgObj?.width || defaultW,
+              height: imgObj?.height || defaultH,
+              hostProtocol
+            });
+            if (saved.publicUrl) finalPublicUrl = saved.publicUrl;
+          }
+
+          return {
+            imageUrl: finalPublicUrl,
+            originalUrl,
+            downloadUrl: finalPublicUrl,
+            width: imgObj?.width || defaultW,
+            height: imgObj?.height || defaultH,
+            fileSize: imgObj?.size_bytes || imgObj?.file_size || 0,
+            tokensUsed,
+            costRub
+          };
+        }
+
+        throw new ProTalkBotError('Функция 621 не вернула изображение. Иирки не списаны.');
+      } catch (err: any) {
+        if (isScenarioAbortedError(err) || isProTalkBotError(err)) {
+          throw err;
+        }
+        throw new ProTalkBotError(
+          err?.message || 'Ошибка генерации изображения через функцию 621. Иирки не списаны.',
+          String(err?.message || '')
+        );
       }
-
-      return {
-        imageUrl: finalPublicUrl,
-        originalUrl,
-        downloadUrl: finalPublicUrl,
-        width: imgObj?.width || defaultW,
-        height: imgObj?.height || defaultH,
-        fileSize: imgObj?.size_bytes || imgObj?.file_size || 0,
-        tokensUsed,
-        costRub
-      };
     }
+  });
 
-    throw new ProTalkBotError('Функция 621 не вернула изображение. Иирки не списаны.');
-  } catch (err: any) {
-    if (isScenarioAbortedError(err) || isProTalkBotError(err)) {
-      throw err;
-    }
-    throw new ProTalkBotError(
-      err?.message || 'Ошибка генерации изображения через функцию 621. Иирки не списаны.',
-      String(err?.message || '')
-    );
-  }
+  return fromDedupCache ? { ...result621, fromDedupCache: true } : result621;
 }
 
 /**
@@ -912,7 +913,7 @@ ${limitedHistory.map((t, idx) => `${idx + 1}. "${t}"`).join('\n')}
   for (let i = 0; i < 15; i++) {
     const targetDate = new Date(now.getTime() + (i + 1) * 24 * 60 * 60 * 1000);
     const dateStr = targetDate.toISOString().split('T')[0];
-    const timeStr = '10:00';
+    const timeStr = pickRandomMorningTimeMsk();
 
     const candidate = rawTopicsList[i % rawTopicsList.length];
     const title = candidate.title;
@@ -973,5 +974,6 @@ export {
   runProTalkModeratorForMessage,
   runProTalkModeratorForComment,
   runProTalkModeratorForReview,
-  moderateSelectionTextWith763
+  moderateSelectionTextWith763,
+  moderateImagePromptWith763
 } from './protalk/protalkModeration';

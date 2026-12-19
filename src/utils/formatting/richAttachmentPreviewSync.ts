@@ -87,17 +87,17 @@ export function resolveRichExternalAttachmentDisplay(params: {
     return { shouldRender: !dup, effectiveType, urls, suppressedByInlineVisual: dup };
   }
   if (effectiveType === 'album') {
-    const hasGroup = /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>/i.test(md);
     const missing = urls.filter((u) => !md.includes(u));
-    const dup = hasGroup || missing.length === 0;
-    return { shouldRender: !dup, effectiveType, urls, suppressedByInlineVisual: dup };
+    const dup = missing.length === 0;
+    return {
+      shouldRender: !dup,
+      effectiveType: missing.length === 1 ? 'photo' : effectiveType,
+      urls: missing,
+      suppressedByInlineVisual: dup
+    };
   }
 
-  const alreadyHasRichVisual =
-    /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/i.test(
-      md
-    );
-  const dup = alreadyHasRichVisual || md.includes(first);
+  const dup = md.includes(first);
   return { shouldRender: !dup, effectiveType: 'photo', urls, suppressedByInlineVisual: dup };
 }
 

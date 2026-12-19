@@ -231,7 +231,7 @@ export async function claimNextFairScenarioJobs(params: {
      WHERE job_type = 'scenario'
        AND (status = 'running' OR (status = 'queued' AND available_at <= $1))
      ORDER BY priority DESC, available_at ASC, created_at ASC
-     LIMIT 400`,
+     LIMIT 1000`,
     [nowIso],
     { safeMode: false, retries: 1 }
   );
@@ -405,8 +405,52 @@ export async function recoverStaleRunningJobs(): Promise<number> {
     }
 
     if (job.job_type === 'scenario') {
+      const errText = 'Выполнение прервано перезапуском сервера. Иирки не списаны.';
       // Mark interrupted scenario runs failed rather than blind double-generating after deploy
-      await failScheduledJob(job.id, 'Выполнение прервано перезапуском сервера. Иирки не списаны.');
+      await failScheduledJob(job.id, errText);
+      if (job.user_id) {
+        try {
+          const db = await getPgDB();
+          const { normalizeUserId } = await import('../db/postgres');
+          const { getScenarioByIdFromDb } = await import('../db/sceneriesTable');
+          const { createNotificationInDb } = await import('../db/notificationsTable');
+          const { escapeTgHtml, resolveUserTelegramId } = await import('../billing/balanceTelegramNotify');
+          const { sendPrivateTelegramNotification } = await import('../telegram');
+          const { buildActionDedupHash, buildTelegramCabinetButtons } = await import('../notifications/hourlyDedupGuard');
+
+          const cleanUid = normalizeUserId(job.user_id);
+          const scenObj = getScenarioByIdFromDb(db, job.entity_id);
+          const scenarioName = String(payload?.scenarioName || scenObj?.name || job.entity_id || 'Сценарий').trim();
+          const errHash = buildActionDedupHash([job.entity_id, 'server_restart_interrupted']);
+
+          createNotificationInDb(db, {
+            userId: cleanUid,
+            type: 'publish',
+            category: 'publish',
+            title: `Сценарий «${scenarioName}» прерван`,
+            message: errText,
+            link: '/scenarios',
+            dedupKey: `scen_restart_bell:${job.entity_id}:${errHash}`
+          });
+
+          const tgId = resolveUserTelegramId(db, cleanUid);
+          if (tgId) {
+            await sendPrivateTelegramNotification(
+              Number(tgId),
+              `<b>Сценарий «${escapeTgHtml(scenarioName)}» не завершился</b>\n\nПричина: ${escapeTgHtml(errText)}`,
+              buildTelegramCabinetButtons({ includeScenarios: true }),
+              {
+                userId: cleanUid,
+                category: 'publish',
+                type: 'publish',
+                title: `Сценарий «${scenarioName}» прерван`,
+                link: '/scenarios',
+                dedupKey: `scen_restart_tg:${job.entity_id}:${errHash}`
+              }
+            ).catch(() => null);
+          }
+        } catch {}
+      }
     } else if (job.attempts < job.max_attempts) {
       await failScheduledJob(job.id, 'Повтор после перезапуска сервера', {
         retryAfterMs: 5000,

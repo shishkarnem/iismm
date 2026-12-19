@@ -1,5 +1,6 @@
 import React from 'react';
 import { X, Trash2, Check, AlertCircle } from 'lucide-react';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export interface LeaveSelectionModalProps {
   isOpen: boolean;
@@ -84,7 +85,7 @@ export const LeaveSelectionModal: React.FC<LeaveSelectionModalProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         {c.channel_avatar_url ? (
                           <img
-                            src={c.channel_avatar_url}
+                            src={toBrowserMediaProxyUrl(c.channel_avatar_url) || c.channel_avatar_url}
                             alt=""
                             className="w-10 h-10 rounded-xl object-cover shrink-0 border border-pink-200"
                           />

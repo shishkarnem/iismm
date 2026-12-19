@@ -112,10 +112,12 @@ export async function getTemplateByIdFromDb(id: string): Promise<GenerationTempl
 export async function listTemplatesFromDb(params?: {
   category?: TemplateCategory | string;
   userId?: string;
+  scope?: 'all' | 'public' | 'mine';
 }): Promise<GenerationTemplateItem[]> {
   const db = await getPgDB();
   const cleanCat = String(params?.category || '').trim();
   const cleanUid = String(params?.userId || '').trim();
+  const scope = params?.scope || 'all';
   const items: GenerationTemplateItem[] = [];
   const seenIds = new Set<string>();
 
@@ -153,36 +155,29 @@ export async function listTemplatesFromDb(params?: {
     } catch {}
   }
 
-  const missingRichStyles =
-    (!cleanCat || cleanCat === 'post_style_rich') &&
-    !rawRows.some((r) => r.isSystem && r.category === 'post_style_rich');
-  const hasStaleSystemStyle = rawRows.some(
-    (r) =>
-      r.isSystem &&
-      (r.category === 'post_style' || r.category === 'post_style_rich') &&
-      (r.prompt.length < 1800 || !r.exampleText)
-  );
-  if (
-    !rawRows.some((r) => r.isSystem) ||
-    missingRichStyles ||
-    (!deepSystemTemplatesSyncedInProcess && hasStaleSystemStyle)
-  ) {
+  // Only insert missing default seed rows non-destructively (ON CONFLICT DO NOTHING)
+  // so admin edits to default templates and real post examples in PostgreSQL are never overwritten.
+  if (!deepSystemTemplatesSyncedInProcess || !rawRows.some((r) => r.isSystem)) {
     deepSystemTemplatesSyncedInProcess = true;
-    await ensureSystemTemplatesInRepo(db, true);
+    await ensureSystemTemplatesInRepo(db, false);
     rawRows = readMemRows();
-  } else if (!deepSystemTemplatesSyncedInProcess && rawRows.some((r) => r.isSystem)) {
-    deepSystemTemplatesSyncedInProcess = true;
   }
 
   for (const row of rawRows) {
+    const isMine =
+      !row.isSystem &&
+      Boolean(cleanUid) &&
+      row.userId === cleanUid;
+    const isPublicItem = row.isSystem || row.isPublic;
     const visible =
-      row.isSystem ||
-      row.isPublic ||
+      isPublicItem ||
       !cleanUid ||
-      row.userId === cleanUid ||
+      isMine ||
       row.userId === 'global' ||
       row.userId === 'system';
     if (!visible) continue;
+    if (scope === 'public' && !isPublicItem) continue;
+    if (scope === 'mine' && !isMine) continue;
     if (!seenIds.has(row.id)) {
       seenIds.add(row.id);
       items.push(row);
@@ -199,8 +194,11 @@ export async function listTemplatesFromDb(params?: {
         if (!rid || seenIds.has(rid)) continue;
         const rowUid = String(row.user_id || 'global').trim();
         const rowPublic = row.is_public === undefined || row.is_public === null ? true : Number(row.is_public) !== 0;
-        const visible = rowPublic || !cleanUid || rowUid === cleanUid || rowUid === 'global';
+        const isMine = Boolean(cleanUid) && rowUid === cleanUid;
+        const visible = rowPublic || !cleanUid || isMine || rowUid === 'global';
         if (!visible) continue;
+        if (scope === 'public' && !rowPublic) continue;
+        if (scope === 'mine' && !isMine) continue;
         seenIds.add(rid);
         items.push(
           normalizeTemplateRow({

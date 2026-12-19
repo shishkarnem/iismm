@@ -22,27 +22,92 @@ export function computeSingleNodeExecutionCost(
   config: any,
   settings: any,
   activePartsCount = 1,
-  scenarioFormat?: 'v2' | 'rich'
+  scenarioFormat?: 'v2' | 'rich',
+  allNodes?: any[]
 ): number {
   const pricing = getPricingConfigFromDb();
+  const cost829 = Number(settings?.costImage829Iirky ?? pricing.imageModels.func_829 ?? 8);
   const cost621 = Number(settings?.costImage621Iirky ?? settings?.costImageNoTextIirky ?? pricing.imageModels.func_621);
-  const cost784 = Number(settings?.costImage784Iirky ?? settings?.costImageWithTextIirky ?? pricing.imageModels.func_784);
+  const cost826 = Number(settings?.costImage826Iirky ?? pricing.imageModels.func_826);
   const cost787 = Number(settings?.costImage787Iirky ?? pricing.imageModels.func_787);
   const cost791 = Number(settings?.costImage791Iirky ?? pricing.imageModels.func_791);
+  const cost818 = Number(settings?.costImage818Iirky ?? pricing.imageModels.func_818);
   const getUnitCost = (fnMode: string) =>
-    fnMode === 'func_791'
+    fnMode === 'func_829'
+      ? cost829
+      : fnMode === 'func_818'
+      ? cost818
+      : fnMode === 'func_791'
       ? cost791
-      : fnMode === 'func_784'
-      ? cost784
+      : fnMode === 'func_826' || fnMode === 'func_784'
+      ? cost826
       : fnMode === 'func_621'
       ? cost621
       : cost787;
 
-  if (nodeType === 'ai_rewrite' || nodeType === 'publish_crosspost') return 0;
+  const hasActiveRewriteOrText =
+    Array.isArray(allNodes) &&
+    allNodes.some(
+      (n) =>
+        n &&
+        n.enabled !== false &&
+        (n.type === 'ai_rewrite' || n.type === 'ai_generate_text')
+    );
+
+  if (nodeType === 'publish_crosspost') {
+    return 0;
+  }
+  if (nodeType === 'trigger_telegram_webhook') {
+    const modeRaw = String(config?.outputFormatMode ?? config?.messageFormat ?? 'auto').toLowerCase();
+    const isForcedMode = modeRaw === 'v2' || modeRaw === 'rich';
+    return isForcedMode && !hasActiveRewriteOrText
+      ? Number(pricing.scenarioAi.formatConvertAi ?? 1)
+      : 0;
+  }
+  if (nodeType === 'trigger_rss_feed') {
+    const aiSelect = Boolean(config?.rssAiSelectBest ?? config?.aiSelectBest);
+    const rssFmtRaw = String(config?.rssOutputFormat ?? config?.outputFormatMode ?? 'auto').toLowerCase();
+    const needsRichConvert = rssFmtRaw === 'rich' && !hasActiveRewriteOrText;
+    return (
+      (aiSelect ? Number(pricing.scenarioAi.rssAiSelectBest ?? 2) : 0) +
+      (needsRichConvert ? Number(pricing.scenarioAi.formatConvertAi ?? 1) : 0)
+    );
+  }
+  if (nodeType === 'ai_rewrite') {
+    const baseCost = Number(pricing.scenarioAi.aiRewritePrompt ?? 2);
+    const styleExtra = Number(pricing.scenarioAi.aiRewriteStyleExtra ?? 1);
+    const nodeStyleId = String(config?.rewriteStyleId || config?.postStyleId || '').trim();
+    const nodeStyleTitle = String(config?.rewriteStyleTitle || config?.postStyle || '').trim();
+    const nodeStyleDesc = String(config?.stylePromptOverride || config?.styleDesc || '').trim();
+    const nodeStyleExplicitlyNone =
+      nodeStyleId === 'none' || nodeStyleTitle.toLowerCase() === 'не выбрано';
+    const hasNodeStyle =
+      !nodeStyleExplicitlyNone && Boolean(nodeStyleId || nodeStyleTitle || nodeStyleDesc);
+    const hasSiblingStyle =
+      !nodeStyleExplicitlyNone &&
+      Array.isArray(allNodes) &&
+      allNodes.some((n) => {
+        if (!n || n.enabled === false) return false;
+        if (n.type !== 'ai_generate_text' && n.type !== 'format_beauty_post') return false;
+        const c = n.config || {};
+        const sid = String(c.postStyleId || '').trim();
+        const st = String(c.postStyle || '').trim();
+        const sd = String(c.stylePromptOverride || c.styleDesc || '').trim();
+        if (sid === 'none' || st.toLowerCase() === 'не выбрано') return false;
+        return Boolean(sid || sd || (st && !st.includes('Стандартный')));
+      });
+    const hasStyle = hasNodeStyle || hasSiblingStyle;
+    const useStyle = Boolean(hasStyle && config?.useScenarioStyle !== false);
+    return baseCost + (useStyle ? styleExtra : 0);
+  }
   if (nodeType === 'ai_generate_topic') return pricing.scenarioAi.topicArchive;
   if (nodeType === 'ai_generate_topic_fast') return pricing.scenarioAi.topicFast;
   if (nodeType === 'ai_generate_text') {
-    const activeFmt = (config?.messageFormat || scenarioFormat || 'v2') === 'rich' ? 'rich' : 'v2';
+    const rawFmt =
+      config?.messageFormat && config.messageFormat !== 'auto'
+        ? config.messageFormat
+        : scenarioFormat || 'v2';
+    const activeFmt = rawFmt === 'rich' ? 'rich' : 'v2';
     if (activeFmt === 'rich') return pricing.scenarioAi.textGeneration;
     return hasConfiguredV2BeautyStep(config)
       ? pricing.scenarioAi.textGenerationV2
@@ -173,15 +238,40 @@ export function computeDynamicPublishSchedule(
     };
   }
 
+  if (mode === 'channel_queue') {
+    return {
+      mode,
+      scheduledForIso: safeStartDate.toISOString(),
+      humanSummary: 'В ближайший свободный слот очереди канала'
+    };
+  }
+
   if (mode === 'delay_after_start') {
-    const addHours = Math.max(0, Number(config?.delayHours ?? config?.publishDelayHours ?? 2));
-    const addMinutes = Math.max(0, Number(config?.delayMinutesAfterStart ?? config?.publishDelayMinutes ?? 0));
-    const totalMs = Math.max(60 * 1000, (addHours * 60 + addMinutes) * 60 * 1000);
+    const hasExplicitDays = config?.delayDays !== undefined || config?.publishDelayDays !== undefined;
+    const rawDays = hasExplicitDays
+      ? Math.min(30, Math.max(0, Number(config?.delayDays ?? config?.publishDelayDays ?? 0)))
+      : 0;
+    const rawHours = Math.max(
+      0,
+      Number(config?.delayHours ?? config?.publishDelayHours ?? (hasExplicitDays ? 0 : 2))
+    );
+    const addDays = hasExplicitDays ? rawDays : Math.min(30, Math.floor(rawHours / 24));
+    const addHours = hasExplicitDays ? Math.min(23, rawHours % 24) : rawHours % 24;
+    const addMinutes = Math.min(
+      59,
+      Math.max(0, Number(config?.delayMinutesAfterStart ?? config?.publishDelayMinutes ?? 0))
+    );
+    const totalHours = addDays * 24 + addHours;
+    const totalMs = Math.max(60 * 1000, (totalHours * 60 + addMinutes) * 60 * 1000);
     const target = new Date(startMs + totalMs);
+    const durParts: string[] = [];
+    if (addDays > 0) durParts.push(`${addDays} дн.`);
+    if (addHours > 0) durParts.push(`${addHours} ч.`);
+    if (addMinutes > 0 || durParts.length === 0) durParts.push(`${addMinutes} мин.`);
     return {
       mode,
       scheduledForIso: target.toISOString(),
-      humanSummary: `Через ${addHours > 0 ? `${addHours} ч. ` : ''}${addMinutes} мин. после старта (${formatRuInTz(target, tz)})`
+      humanSummary: `Через ${durParts.join(' ')} после старта (${formatRuInTz(target, tz)})`
     };
   }
 

@@ -32,67 +32,82 @@ async function askProTalkWithSameChatId(
     'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
 
   const numericBotId = isNaN(Number(rawId)) ? rawId : Number(rawId);
-  const pollUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/get_last_reply';
-  const sendUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/send_message_async';
+  const candidateBases = [
+    'https://api.pro-talk.ru/api/v1.0',
+    'https://eu1.api.pro-talk.ru/api/v1.0'
+  ];
 
   // Snapshot any existing last reply on this chat_id so we only accept a fresh reply
   let previousReply = '';
-  try {
-    const prevRes = await fetch(pollUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        bot_chat_id: chatId
-      }),
-      signal: AbortSignal.timeout(5000)
-    });
-    if (prevRes.ok) {
-      const prevData = (await prevRes.json()) as any;
-      previousReply = String(
-        prevData?.message || prevData?.data?.message || prevData?.text || prevData?.reply || ''
-      ).trim();
-    }
-  } catch {}
+  for (const base of candidateBases) {
+    try {
+      const prevRes = await fetch(`${base}/get_last_reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bot_id: numericBotId,
+          bot_token: token,
+          bot_chat_id: chatId
+        }),
+        signal: AbortSignal.timeout(5000)
+      });
+      if (prevRes.ok) {
+        const prevData = (await prevRes.json()) as any;
+        previousReply = String(
+          prevData?.message || prevData?.data?.message || prevData?.text || prevData?.reply || ''
+        ).trim();
+        break;
+      }
+    } catch {}
+  }
 
-  const sendRes = await fetch(sendUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      bot_id: numericBotId,
-      bot_token: token,
-      bot_chat_id: chatId,
-      message: promptText
-    }),
-    signal: AbortSignal.timeout(15000)
-  });
+  let activeBase = '';
+  for (const base of candidateBases) {
+    try {
+      const sendRes = await fetch(`${base}/send_message_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bot_id: numericBotId,
+          bot_token: token,
+          bot_chat_id: chatId,
+          message: promptText
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (sendRes.ok) {
+        activeBase = base;
+        break;
+      }
+    } catch {}
+  }
 
-  if (!sendRes.ok) {
-    const fallbackSend = await fetch(`https://pro-talk.ru/api/v1/bot/${numericBotId}/chat`, {
+  if (!activeBase) {
+    const fallbackSend = await fetch('https://ai.pro-talk.ru/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
+        Authorization: `Bearer ${numericBotId}_${token}`
       },
       body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        bot_chat_id: chatId,
-        message: promptText
+        model: 'iismm_landing',
+        messages: [{ role: 'user', content: promptText }],
+        stream: false
       }),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(35000)
     }).catch(() => null);
 
     if (fallbackSend && fallbackSend.ok) {
       const fbData = (await fallbackSend.json()) as any;
-      const fbMsg = fbData?.response || fbData?.message || fbData?.text;
+      const fbMsg = fbData?.choices?.[0]?.message?.content || fbData?.response || fbData?.message || fbData?.text;
       if (fbMsg && typeof fbMsg === 'string') {
         return fbMsg.trim();
       }
     }
+    throw new Error('Не удалось отправить запрос в нейросеть ProTalk');
   }
 
+  const pollUrl = `${activeBase}/get_last_reply`;
   const startTime = Date.now();
   const timeoutMs = 48000;
   let sawEmptyBuffer = false;
@@ -241,22 +256,26 @@ export function registerConsultantRoutes(router: Router) {
         recentContext
       });
 
-      // Stage 2: Query exact rows and columns from PostgreSQL database
+      // Stage 2: Query exact rows and columns from PostgreSQL database (with 2-level Academy cascade)
       const dbLookup = await queryDatabaseForConsultant({
         categoryKey: decision763.selectedKey,
         questionText: effectiveQuestion,
         userId,
-        currentPath
+        currentPath,
+        recentContext
       });
 
       // Stage 3: Pass retrieved DB rows/columns to ProTalk neural network with the SAME chat_id
       const consultantPrompt = [
         `Ты — дружелюбный, точный и компетентный Ии-консультант платформы ИиSMM.`,
-        `Отвечай пользователю строго на основе найденных строк и колонок базы данных ниже, без выдумывания несуществующих тарифов или кнопок.`,
+        `Отвечай пользователю строго на основе найденных строк и колонок базы данных ниже, без выдумывания несуществующих тарифов, лимитов или кнопок.`,
         `Важные правила оформления ответа:`,
         `1. Пиши живо, понятно, структурированно, с аккуратными списками или выделением ключевых шагов жирным шрифтом.`,
-        `2. Не используй обратные слэши для экранирования символов.`,
+        `2. Не используй обратные слэши для экранирования символов и не пиши предложения заглавными буквами (капслоком).`,
         `3. Если пользователь находится на конкретной странице (${currentPath}), дай практическую подсказку применительно к ней.`,
+        dbLookup.academySectionSlug
+          ? `4. В конце инструкции можешь подсказать, что подробный урок доступен в разделе Академии (/academy/${dbLookup.academySectionSlug}) или по кнопке «?» в шапке экрана.`
+          : '',
         ``,
         `[Классификация функции 763]: раздел="${decision763.selectedKey}", таблицы="${dbLookup.tableUsed}"`,
         `[Найденные строки и колонки из базы данных PostgreSQL]:`,
@@ -276,7 +295,7 @@ export function registerConsultantRoutes(router: Router) {
       } catch (aiErr: any) {
         console.warn('[Consultant ProTalk Fallback]:', aiErr?.message);
         replyText = softenAllCapsWords(
-          `По данным раздела «${dbLookup.briefLabel}» из базы платформы:\n\n${dbLookup.formattedDbContext.slice(0, 1200)}`
+          `По данным раздела «${dbLookup.briefLabel}» из базы платформы:\n\n${dbLookup.formattedDbContext.slice(0, 1400)}`
         );
       }
 
@@ -300,6 +319,7 @@ export function registerConsultantRoutes(router: Router) {
             chat_id: chatId,
             log_url: DEFAULT_CONSULTANT_LOG_URL,
             decision_763: decision763.selectedKey,
+            academy_section_slug: dbLookup.academySectionSlug,
             tables_queried: dbLookup.tableUsed,
             matched_rows: dbLookup.matchedRowsCount
           }),
@@ -319,6 +339,7 @@ export function registerConsultantRoutes(router: Router) {
         assistantMessage: assistantRecord,
         decision: {
           selectedKey: decision763.selectedKey,
+          academySectionSlug: dbLookup.academySectionSlug,
           tableUsed: dbLookup.tableUsed,
           briefLabel: dbLookup.briefLabel,
           matchedRowsCount: dbLookup.matchedRowsCount

@@ -326,6 +326,7 @@ export interface Prompt {
   uppercaseHeader?: boolean;
   signature?: string;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note';
   attachmentUrl?: string;
@@ -356,6 +357,8 @@ export interface Publication {
   uppercaseHeader?: boolean;
   includeTitleInPost?: boolean;
   publishToSocialFeed?: boolean;
+  publishToRss?: boolean;
+  publishToAdminDm?: boolean;
   [key: string]: any;
 }
 
@@ -376,6 +379,7 @@ export interface DayRequest {
   attachmentType?: string;
   signature?: string;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   requestTemplate?: string;
   imagePrompt?: string;
@@ -389,6 +393,8 @@ export interface DayRequest {
   inlineButtons?: any;
   triggerSchedule?: any;
   publishToSocialFeed?: boolean;
+  publishToRss?: boolean;
+  publishToAdminDm?: boolean;
   [key: string]: any;
 }
 
@@ -419,12 +425,16 @@ export interface Settings {
   costImageWithTextIirky?: number;
   costImage621Iirky?: number;
   costImage784Iirky?: number;
+  costImage826Iirky?: number;
   costImage787Iirky?: number;
   costImage791Iirky?: number;
+  costImage818Iirky?: number;
   function621Id?: number;
   function784Id?: number;
+  function826Id?: number;
   function787Id?: number;
   function791Id?: number;
+  function818Id?: number;
   function784Resolution?: string;
   function787AiModel?: string;
   function787Size?: string;
@@ -468,15 +478,17 @@ export interface PostTemplate {
 export type WorkflowNodeType =
   | 'trigger_schedule'              // Запуск по расписанию [Бесплатный]
   | 'trigger_manual'                // Ручной запуск [Бесплатный]
+  | 'trigger_telegram_webhook'      // Парсер Telegram по вебхуку [Бесплатный]
+  | 'trigger_rss_feed'              // Внешняя RSS-лента (по обновлению или расписанию) [Бесплатный]
   | 'ai_generate_topic'             // Генерация темы с анализом истории 30 дней [10 Иирок]
   | 'ai_generate_topic_fast'        // Быстрый генератор темы без истории [1 Иирка]
   | 'ai_generate_text'              // Генератор текста поста (Rich / v2) [5 Иирок]
   | 'ai_generate_image_prompt'      // Генератор промпта для картинки по шагам [1 Иирка]
-  | 'ai_rewrite'                    // Рерайт и уникализация [В разработке]
-  | 'ai_generate_image'             // Генерация картинки через нейросеть (787 / 621 / 784)
-  | 'ai_generate_image_with_text'   // Совместимость (784)
-  | 'ai_generate_image_free'        // Совместимость (787)
-  | 'ai_generate_image_no_text'     // Совместимость (787)
+  | 'ai_rewrite'                    // Рерайт и уникализация [2 или 3 Иирки]
+  | 'ai_generate_image'             // Генерация картинки через нейросеть (787 Free / 621 Grok / 826 Flux / 818 Muse / 791 GPT)
+  | 'ai_generate_image_with_text'   // Совместимость (маршрутизируется в 826 Flux)
+  | 'ai_generate_image_free'        // Совместимость (787 Free)
+  | 'ai_generate_image_no_text'     // Совместимость (787 Free)
   | 'rich_split_parts'              // Разделение Rich-текста по смыслу на 1–10 частей [0 или 1 Иирка]
   | 'rich_part_image'               // Rich: одиночная картинка для части
   | 'rich_part_slideshow'           // Rich: слайдер (карусель) для части
@@ -502,7 +514,8 @@ export type ScenarioPublishTimingMode =
   | 'immediate'
   | 'delay_after_start'
   | 'same_day_time'
-  | 'offset_days_time';
+  | 'offset_days_time'
+  | 'channel_queue';
 
 export type V2ScenarioAttachmentKind =
   | 'photo'
@@ -539,7 +552,8 @@ export interface ScenarioConditionRule {
     | 'day_of_week_in'
     | 'day_of_week'
     | 'rich_parts_gte'
-    | 'parts_count_gte';
+    | 'parts_count_gte'
+    | 'message_format_is';
   value?: string;
 }
 
@@ -578,7 +592,9 @@ export interface WorkflowNode {
     // Text generation (Rich vs v2)
     postStyle?: string;
     styleDesc?: string;
-    messageFormat?: 'v2' | 'rich';
+    messageFormat?: 'v2' | 'rich' | 'auto';
+    outputFormatMode?: 'v2' | 'rich' | 'auto';
+    rssOutputFormat?: 'v2' | 'rich' | 'auto';
     minChars?: number;
     maxChars?: number;
     uniquenessMemoryCount?: number;
@@ -619,12 +635,29 @@ export interface WorkflowNode {
     protectContent?: boolean;
     captionText?: string;
 
+    // Parser Telegram Webhook Trigger
+    sourceParserChannel?: string;
+    sourceParserChannels?: string[];
+    parserMode?: 'channel_post' | 'dm_forward' | 'any';
+    filterMinLength?: number;
+    filterKeywords?: string;
+    filterStopWords?: string;
+    filterMediaOnly?: boolean;
+    saveParsedToPosts?: boolean;
+
     // Rewrite & image builder
     rewriteInstructions?: string;
-    functionMode?: 'func_787' | 'func_621' | 'func_784' | 'func_791';
+    useScenarioStyle?: boolean;
+    rewriteStyleId?: string;
+    rewriteStyleTitle?: string;
+    functionMode?: 'func_829' | 'func_787' | 'func_621' | 'func_826' | 'func_784' | 'func_791' | 'func_818';
     promptMode?: 'auto_context' | 'custom_template';
     imagePrompt?: string;
     aspectRatio?: string;
+    background?: 'opaque' | 'auto' | 'transparent' | string;
+    censorshipFallbackMode?: 'stop_free' | 'retry_safe_787' | 'continue_without_image';
+    filesUrl?: string;
+    debug?: boolean;
     images_urls?: string;
     imagesUrls791?: string;
     mediaType?: 'photo' | 'album' | 'carousel' | 'slideshow' | 'collage' | V2ScenarioAttachmentKind;
@@ -652,7 +685,10 @@ export interface WorkflowNode {
     // Unified Publish block (Drafts + Dynamic Telegram Schedule)
     channelId?: string;
     channels?: string[];
+    destinationsVersion?: number;
     publishTimingMode?: ScenarioPublishTimingMode;
+    delayDays?: number;
+    publishDelayDays?: number;
     delayHours?: number;
     delayMinutesAfterStart?: number;
     publishDelayHours?: number;
@@ -664,6 +700,9 @@ export interface WorkflowNode {
     sameDayFallback?: 'plus_15m' | 'next_day';
     publishLateFallback?: 'plus_15m' | 'next_day';
     publishToSocialFeed?: boolean;
+    publishToDraft?: boolean;
+    publishToRss?: boolean;
+    publishToAdminDm?: boolean;
     applyUpstreamDelay?: boolean;
 
     delayMinutes?: number;
@@ -743,9 +782,12 @@ export interface Scenario {
   description: string;
   category: string;
   enabled: boolean;
+  pausedUntil?: string | null;
+  pausedAt?: string | null;
+  pauseReason?: string | null;
   schedule: string;
   targetChannels: string[];
-  messageFormat: 'v2' | 'rich';
+  messageFormat: 'v2' | 'rich' | 'auto';
   steps: ScenarioStep[];
   nodes?: WorkflowNode[];
   edges?: WorkflowEdge[];

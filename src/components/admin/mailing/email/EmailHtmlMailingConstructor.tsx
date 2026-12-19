@@ -23,6 +23,7 @@ import {
   buildFullEmailHtml,
   sanitizeEmailBodyHtml
 } from './emailTemplates';
+import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
 
 const IsolatedEmailPreview: React.FC<{ html: string; previewWidth: 'desktop' | 'mobile' }> = ({
   html,
@@ -375,12 +376,12 @@ export const EmailHtmlMailingConstructor: React.FC<EmailHtmlMailingConstructorPr
                 <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-50/90 via-pink-50/90 via-orange-50/90 via-pink-50/90 to-sky-50/90 border border-pink-300/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <img
-                      src={BRAND_EMAIL_LOGO_URL}
+                      src={toBrowserMediaProxyUrl(BRAND_EMAIL_LOGO_URL) || BRAND_EMAIL_LOGO_URL}
                       alt="Логотип ИИSMM"
                       className="h-7 w-auto rounded-lg bg-white/90 px-1.5 py-0.5 border border-pink-200 shrink-0"
                     />
                     <img
-                      src={BRAND_EMAIL_HEART_URL}
+                      src={toBrowserMediaProxyUrl(BRAND_EMAIL_HEART_URL) || BRAND_EMAIL_HEART_URL}
                       alt="Сердце ИИSMM"
                       className="h-7 w-7 rounded-lg bg-white/90 p-0.5 border border-pink-200 shrink-0"
                     />

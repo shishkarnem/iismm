@@ -5,6 +5,7 @@ import type { BlogPostComment, BlogPostData } from '../PostCardRenderer';
 import AudioField from '../AudioField';
 import GradientAudioPlayer from '../GradientAudioPlayer';
 import { getOrCreateGuestUser, updateGuestUserName } from '../../utils/guestUser';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface PostCardCommentsSectionProps {
   post: BlogPostData;
@@ -313,7 +314,7 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                         <div className="flex items-center space-x-2">
                           {comment.authorAvatar ? (
                             <img
-                              src={comment.authorAvatar}
+                              src={toBrowserMediaProxyUrl(comment.authorAvatar) || comment.authorAvatar}
                               alt={comment.authorName}
                               className="w-7 h-7 rounded-full object-cover border border-pink-300 cursor-pointer"
                               onClick={() => handleCommentAuthor(comment)}
@@ -398,7 +399,7 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                               <div className="flex items-center space-x-2">
                                 {reply.authorAvatar ? (
                                   <img
-                                    src={reply.authorAvatar}
+                                    src={toBrowserMediaProxyUrl(reply.authorAvatar) || reply.authorAvatar}
                                     alt={reply.authorName}
                                     className="w-6 h-6 rounded-full object-cover border border-pink-300 cursor-pointer"
                                     onClick={() => handleCommentAuthor(reply)}

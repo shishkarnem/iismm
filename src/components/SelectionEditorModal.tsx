@@ -18,6 +18,7 @@ import { InlineButtonsBuilder } from './InlineButtonsBuilder';
 import { toMskInputString, fromMskInputString } from '../utils/timezones';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { formatIirkyCount } from '../shared/pricingConfig';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import {
   SelectionParticipantItem,
   normalizeToRows,
@@ -858,7 +859,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 {imageUrl && (
                   <div className="mt-2 p-2 rounded-2xl bg-white/80 border border-pink-200/80 relative inline-block">
                     <img
-                      src={imageUrl}
+                      src={toBrowserMediaProxyUrl(imageUrl) || imageUrl}
                       alt="Обложка подборки"
                       className="max-h-56 w-auto max-w-full rounded-xl object-contain mx-auto shadow-2xs"
                     />

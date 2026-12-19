@@ -191,12 +191,16 @@ export function isNonDraftSystemPostRow(row: {
   id?: any;
   channel?: any;
   title?: any;
+  category?: any;
   author_name?: any;
   status?: any;
+  trigger_schedule?: any;
+  style_meta_json?: any;
 }): boolean {
   const rawId = String(row.id || '').trim();
   const rawChan = String(row.channel || '').trim();
   const rawTitle = String(row.title || '').trim();
+  const rawCategory = String(row.category || '').trim();
 
   if (!rawId) return true;
   if (
@@ -206,9 +210,21 @@ export function isNonDraftSystemPostRow(row: {
   ) {
     return true;
   }
-  if (rawChan.startsWith('DM:') || rawTitle.startsWith('[Тест в личку')) {
+  if (rawChan.startsWith('DM:') || rawTitle.startsWith('[Тест в личку') || rawChan.startsWith('Источник:')) {
     return true;
   }
+
+  // Exclude legacy raw webhook archive rows saved under donor channel with category='Парсинг Telegram'
+  if (rawCategory === 'Парсинг Telegram' && isPublishedPostStatus(row.status)) {
+    const sched = parseTriggerScheduleSafe(row.trigger_schedule);
+    if (sched?.parsedFromWebhook === true) {
+      return true;
+    }
+    if (typeof row.style_meta_json === 'string' && row.style_meta_json.includes('"parsedFromWebhook":true')) {
+      return true;
+    }
+  }
+
   return false;
 }
 

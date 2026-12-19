@@ -32,7 +32,16 @@ export function formatAbsoluteUrl(url?: string | null): string {
 
 export function isVideoMediaUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim().toLowerCase();
+  let candidate = url.trim();
+  if (!candidate) return false;
+  if (candidate.startsWith('/api/media-proxy?')) {
+    try {
+      const qs = candidate.slice(candidate.indexOf('?') + 1);
+      const unwrapped = new URLSearchParams(qs).get('url');
+      if (unwrapped) candidate = unwrapped.trim();
+    } catch {}
+  }
+  const trimmed = candidate.toLowerCase();
   if (!trimmed) return false;
   if (trimmed.startsWith('tg://video')) return true;
   const clean = trimmed.split('?')[0].split('#')[0];

@@ -163,25 +163,117 @@ export class ScenarioDomain {
   }
 
   public static getScenarioLogs(): ScenarioLog[] {
-    return scenarioLogsCache;
+    try {
+      const sqlDb = getSyncPgDB();
+      if (sqlDb) {
+        const res = sqlDb.exec(
+          `SELECT id, scenario_id, scenario_name, user_id, run_at, status, error, details, generated_text, generated_image_url, published_post_id, executed_steps, cost
+           FROM scenario_logs
+           ORDER BY run_at DESC
+           LIMIT 250`
+        );
+        const rows = res[0]?.values || [];
+        const dbLogs: ScenarioLog[] = rows.map((r: any[]) => {
+          let steps: any[] = [];
+          try {
+            steps = r[11] ? JSON.parse(String(r[11])) : [];
+          } catch {}
+          return {
+            id: String(r[0] || ''),
+            scenarioId: String(r[1] || ''),
+            scenarioName: String(r[2] || ''),
+            userId: r[3] ? String(r[3]) : undefined,
+            runAt: String(r[4] || ''),
+            status: (r[5] === 'failed' || r[5] === 'partial' ? r[5] : 'success') as ScenarioLog['status'],
+            error: r[6] ? String(r[6]) : undefined,
+            details: r[7] ? String(r[7]) : '',
+            generatedText: r[8] ? String(r[8]) : '',
+            generatedImageUrl: r[9] ? String(r[9]) : '',
+            publishedPostId: r[10] ? String(r[10]) : undefined,
+            executedSteps: Array.isArray(steps) ? steps : [],
+            cost: Number(r[12] || 0)
+          };
+        });
+        const seen = new Set(dbLogs.map((l) => l.id));
+        for (const cached of scenarioLogsCache) {
+          if (cached?.id && !seen.has(cached.id)) {
+            dbLogs.push(cached);
+          }
+        }
+        return dbLogs.sort(
+          (a, b) => new Date(b.runAt || 0).getTime() - new Date(a.runAt || 0).getTime()
+        );
+      }
+    } catch (e) {
+      console.error('[ScenarioDomain] Error reading scenario_logs from PostgreSQL:', e);
+    }
+    return [...scenarioLogsCache].sort(
+      (a, b) => new Date(b.runAt || 0).getTime() - new Date(a.runAt || 0).getTime()
+    );
   }
 
   public static addScenarioLog(log: Omit<ScenarioLog, 'id' | 'runAt'>): ScenarioLog {
+    const nowIso = new Date().toISOString();
     const newLog: ScenarioLog = {
       scenarioId: log.scenarioId || '',
       scenarioName: log.scenarioName || '',
       status: log.status || 'success',
       executedSteps: log.executedSteps || [],
       ...log,
-      id: 'slog_' + Math.random().toString(36).substring(2, 11),
-      runAt: new Date().toISOString()
+      id: (log as any).id || 'slog_' + Math.random().toString(36).substring(2, 11),
+      runAt: (log as any).runAt || nowIso
     };
-    scenarioLogsCache.push(newLog);
+    scenarioLogsCache.unshift(newLog);
+    if (scenarioLogsCache.length > 250) {
+      scenarioLogsCache = scenarioLogsCache.slice(0, 250);
+    }
+
+    try {
+      const sqlDb = getSyncPgDB();
+      if (sqlDb) {
+        sqlDb.run(
+          `INSERT OR REPLACE INTO scenario_logs (
+            id, scenario_id, scenario_name, user_id, run_at, status, error,
+            details, generated_text, generated_image_url, published_post_id,
+            executed_steps, cost, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newLog.id,
+            newLog.scenarioId || '',
+            newLog.scenarioName || '',
+            newLog.userId || null,
+            newLog.runAt,
+            newLog.status || 'success',
+            newLog.error || null,
+            typeof newLog.details === 'string' ? newLog.details : JSON.stringify(newLog.details || ''),
+            newLog.generatedText || '',
+            newLog.generatedImageUrl || '',
+            newLog.publishedPostId || null,
+            JSON.stringify(newLog.executedSteps || []),
+            Number(newLog.cost || 0),
+            nowIso
+          ]
+        );
+        savePgDB();
+      }
+    } catch (e) {
+      console.error('[ScenarioDomain] Error syncing scenario_log to PostgreSQL:', e);
+    }
+
     return newLog;
   }
 
   public static deleteScenarioLog(id: string): void {
     const cleanId = String(id || '').trim();
     scenarioLogsCache = scenarioLogsCache.filter((l) => String(l.id || '').trim() !== cleanId);
+    try {
+      const sqlDb = getSyncPgDB();
+      if (sqlDb && cleanId) {
+        sqlDb.run('DELETE FROM scenario_logs WHERE id = ?', [cleanId]);
+        savePgDB();
+      }
+    } catch (e) {
+      console.error('[ScenarioDomain] Error deleting scenario_log from PostgreSQL:', e);
+    }
   }
 }

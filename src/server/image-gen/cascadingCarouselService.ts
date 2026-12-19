@@ -15,7 +15,11 @@ import {
   throwIfAborted
 } from '../protalk/protalkBotTransport';
 
-export type CascadingCarouselMode = 'func_791' | 'func_784';
+import { clampAspectRatio818 } from './callProTalkFunction818';
+import { clampAspectRatio826 } from './callProTalkFunction826';
+import { clampAspectRatio829 } from './banana829/callProTalkFunction829';
+
+export type CascadingCarouselMode = 'func_829' | 'func_791' | 'func_818' | 'func_826';
 export type CascadingReferenceMode = 'first_slide_anchor' | 'custom_ref';
 
 export interface CascadingSlideResult {
@@ -45,8 +49,19 @@ export function clampCarouselSlideCount(val: any): number {
   return Math.max(2, Math.min(10, Math.round(n)));
 }
 
+export function normalizeCascadingModel(mode: any): CascadingCarouselMode | null {
+  const raw = String(mode || '').trim().toLowerCase();
+  if (raw === 'func_829' || raw === '829' || raw === 'banana' || raw === 'nano-banana-3') return 'func_829';
+  if (raw === 'func_791' || raw === '791') return 'func_791';
+  if (raw === 'func_818' || raw === '818' || raw === 'muse') return 'func_818';
+  if (raw === 'func_826' || raw === '826' || raw === 'flux' || raw === 'func_784' || raw === '784' || raw === 'with_text') {
+    return 'func_826';
+  }
+  return null;
+}
+
 export function isAllowedCascadingModel(mode: any): mode is CascadingCarouselMode {
-  return mode === 'func_791' || mode === 'func_784';
+  return normalizeCascadingModel(mode) !== null;
 }
 
 function buildDeterministicScenePrompts(storyPrompt: string, slideCount: number): string[] {
@@ -209,7 +224,7 @@ function uniqueHttpsUrls(candidates: Array<string | undefined | null>, maxRefs: 
 /**
  * Executes sequential cascading carousel image generation where Slide 1 and/or a user reference
  * anchors visual style, palette, and character consistency across slides 2..N.
- * STRICT: Only func_791 (up to 16 refs) and func_784 (up to 4 refs) are permitted.
+ * STRICT: Only func_791 (up to 16 refs), func_818 Muse (up to 10 refs), and func_826 Flux (up to 10 refs) are permitted.
  */
 export async function executeCascadingCarouselGeneration(params: {
   storyPrompt: string;
@@ -218,6 +233,7 @@ export async function executeCascadingCarouselGeneration(params: {
   aspectRatio?: string;
   referenceMode?: CascadingReferenceMode;
   referenceUrl?: string;
+  referenceUrls?: string[];
   slidePrompts?: string[];
   userId?: string;
   hostProtocol?: { host: string; protocol: string };
@@ -246,12 +262,13 @@ export async function executeCascadingCarouselGeneration(params: {
   } = params;
   throwIfAborted(signal);
 
-  if (!isAllowedCascadingModel(functionMode)) {
+  const normalizedFunctionMode = normalizeCascadingModel(functionMode);
+  if (!normalizedFunctionMode) {
     return {
       ok: false,
       status: 400,
       error:
-        'Для каскадной генерации карусели в едином стиле разрешены только модели с поддержкой референсов: func_791 (до 16 референсов) и func_784 (до 4 референсов).',
+        'Для каскадной генерации карусели в едином стиле разрешены только модели с поддержкой референсов: 829 🍌🍌🍌 (до 14 референсов), 791 GPT (до 16 референсов), 818 Muse (до 10 референсов) и 826 Flux (до 10 референсов).',
       slides: [],
       totalCost: 0,
       plannedPrompts: []
@@ -260,18 +277,25 @@ export async function executeCascadingCarouselGeneration(params: {
 
   const targetCount = clampCarouselSlideCount(params.slideCount);
 
-  // Resolve custom reference URL if provided
-  let resolvedCustomRef = '';
-  if (referenceUrl && referenceUrl.trim()) {
-    resolvedCustomRef = await resolvePublicMediaUrl(referenceUrl.trim());
-    if (!/^https?:\/\//i.test(resolvedCustomRef) && hostProtocol?.host) {
-      if (resolvedCustomRef.startsWith('/')) {
-        resolvedCustomRef = `${hostProtocol.protocol}://${hostProtocol.host}${resolvedCustomRef}`;
-      }
+  // Resolve custom reference URL(s) if provided (supports comma/whitespace separated CSV and/or array)
+  const rawCustomList = [
+    ...(Array.isArray(params.referenceUrls) ? params.referenceUrls : []),
+    ...String(referenceUrl || '').split(/[\s,]+/)
+  ]
+    .map((u) => String(u || '').trim())
+    .filter(Boolean);
+  const resolvedCustomRefs: string[] = [];
+  for (const rawU of Array.from(new Set(rawCustomList))) {
+    let pub = await resolvePublicMediaUrl(rawU);
+    if (!/^https?:\/\//i.test(pub) && hostProtocol?.host && pub.startsWith('/')) {
+      pub = `${hostProtocol.protocol}://${hostProtocol.host}${pub}`;
+    }
+    if (/^https?:\/\//i.test(pub)) {
+      resolvedCustomRefs.push(pub);
     }
   }
 
-  if (referenceMode === 'custom_ref' && !/^https?:\/\//i.test(resolvedCustomRef)) {
+  if (referenceMode === 'custom_ref' && resolvedCustomRefs.length === 0) {
     return {
       ok: false,
       status: 400,
@@ -286,9 +310,13 @@ export async function executeCascadingCarouselGeneration(params: {
   const settings = DB.getSettings();
   const pricing = await getPricingConfig();
   const costPerSlide =
-    functionMode === 'func_791'
+    normalizedFunctionMode === 'func_829'
+      ? Number(pricing?.imageModels?.func_829 ?? settings?.costImage829Iirky ?? 8)
+      : normalizedFunctionMode === 'func_818'
+      ? Number(pricing?.imageModels?.func_818 ?? settings?.costImage818Iirky ?? 9)
+      : normalizedFunctionMode === 'func_791'
       ? Number(pricing?.imageModels?.func_791 ?? settings?.costImage791Iirky ?? 15)
-      : Number(pricing?.imageModels?.func_784 ?? settings?.costImage784Iirky ?? settings?.costImageWithTextIirky ?? 10);
+      : Number(pricing?.imageModels?.func_826 ?? settings?.costImage826Iirky ?? 7);
   const totalEstimatedCost = costPerSlide * targetCount;
   const userBalance = await getUserTotalIirkyBalance(userId);
 
@@ -335,7 +363,12 @@ export async function executeCascadingCarouselGeneration(params: {
     prompts: plannedPrompts
   });
 
-  const maxRefsForModel = functionMode === 'func_791' ? 16 : 4;
+  const maxRefsForModel =
+    normalizedFunctionMode === 'func_791'
+      ? 16
+      : normalizedFunctionMode === 'func_829'
+      ? 14
+      : 10;
   let anchorSlide1Url = '';
   let prevSlideUrl = '';
   const completedSlides: CascadingSlideResult[] = [];
@@ -346,18 +379,30 @@ export async function executeCascadingCarouselGeneration(params: {
     const rawSlidePrompt = plannedPrompts[i];
     const slideNumber = i + 1;
 
-    // Reference anchor chain: optional custom user ref + Slide 1 style anchor + immediately previous frame
+    // Reference anchor chain: custom user refs + Slide 1 style anchor + immediately previous frame
     const activeRefs = uniqueHttpsUrls(
-      [resolvedCustomRef, anchorSlide1Url, prevSlideUrl],
+      [...resolvedCustomRefs, anchorSlide1Url, prevSlideUrl],
       maxRefsForModel
     );
 
+    const refRoles: string[] = [];
+    if (resolvedCustomRefs.length > 0) {
+      refRoles.push(`выбранные референсы (${resolvedCustomRefs.length} шт.)`);
+    }
+    if (i > 0 && anchorSlide1Url) {
+      refRoles.push(
+        prevSlideUrl && prevSlideUrl !== anchorSlide1Url
+          ? `первый опорный кадр №1 и предыдущий кадр №${slideNumber - 1}`
+          : 'первый опорный кадр №1'
+      );
+    }
+
     const styleDirective =
       i === 0
-        ? resolvedCustomRef
-          ? 'Строго сохраняй визуальный стиль, цветовую палитру, материалы и характер образа с приложенного изображения-референса.'
-          : 'Задай выразительный, цельный и узнаваемый художественный стиль, единую цветовую палитру и освещение для всей серии.'
-        : 'Строго сохраняй единый художественный стиль, персонажей, пропорции, освещение и цветовую палитру референсных кадров, развивая сюжет дальше.';
+        ? resolvedCustomRefs.length > 0
+          ? `Обязательно учти все приложенные изображения-референсы (${activeRefs.length} шт.: ${refRoles.join(', ')}). Строго перенеси персонажей, внешность, одежду, объекты, цветовую палитру и художественный стиль со всех приложенных образцов.`
+          : 'Задай выразительный, цельный и узнаваемый художественный стиль, единую цветовую палитру, внешность персонажей и освещение для всей серии.'
+        : `Обязательно учитывай все приложенные изображения-референсы (${activeRefs.length} шт.: ${refRoles.join(', ')}). Строго сохраняй тех же персонажей (лица, причёски, одежду, детали), объекты, освещение, окружение и цветовую палитру, развивая только следующий кадр сюжета.`;
 
     const outboundPrompt = `${rawSlidePrompt} Кадр ${slideNumber} из ${plannedPrompts.length}. ${styleDirective}`;
 
@@ -368,12 +413,23 @@ export async function executeCascadingCarouselGeneration(params: {
       prompt: rawSlidePrompt
     });
 
+    const effectiveAspect =
+      normalizedFunctionMode === 'func_829'
+        ? clampAspectRatio829(aspectRatio)
+        : normalizedFunctionMode === 'func_818'
+        ? clampAspectRatio818(aspectRatio)
+        : normalizedFunctionMode === 'func_826'
+        ? clampAspectRatio826(aspectRatio)
+        : aspectRatio;
+
     const genRes = await handleUnifiedImageGeneration({
-      mode: functionMode,
+      mode: normalizedFunctionMode,
       prompt: outboundPrompt,
-      aspectRatio: functionMode === 'func_784' && aspectRatio === 'auto' ? '1:1' : aspectRatio,
+      aspectRatio: effectiveAspect,
       referenceUrl: activeRefs[0],
       images_urls: activeRefs.join(','),
+      filesUrl: activeRefs.join(','),
+      background: normalizedFunctionMode === 'func_829' ? 'opaque' : undefined,
       userId,
       hostProtocol,
       signal
@@ -393,7 +449,7 @@ export async function executeCascadingCarouselGeneration(params: {
         ok: false,
         status: genRes.status || 502,
         error: `Остановка на кадре ${slideNumber} из ${plannedPrompts.length}: ${errText}`,
-        mode: functionMode,
+        mode: normalizedFunctionMode,
         slides: completedSlides,
         totalCost,
         plannedPrompts
@@ -437,7 +493,7 @@ export async function executeCascadingCarouselGeneration(params: {
 
   return {
     ok: true,
-    mode: functionMode,
+    mode: normalizedFunctionMode,
     slides: completedSlides,
     totalCost,
     plannedPrompts

@@ -2,7 +2,7 @@ import React from 'react';
 import { X, Eye, SendHorizontal } from 'lucide-react';
 import MarkdownRenderer from './MarkdownRenderer';
 import { RichPreviewRenderer } from './PostTelegramEditor';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface ChatPreviewModalProps {
   isOpen: boolean;
@@ -80,7 +80,7 @@ export const ChatPreviewModal: React.FC<ChatPreviewModalProps> = ({
             <div className="flex items-center justify-end gap-1.5 mb-1 pr-1">
               <span className="text-[14px] font-bold text-slate-800">{senderName}</span>
               <img 
-                src={senderAvatar} 
+                src={toBrowserMediaProxyUrl(senderAvatar) || senderAvatar} 
                 alt={senderName} 
                 className="w-5 h-5 rounded-full object-cover border border-pink-300 shadow-2xs shrink-0" 
               />
@@ -101,11 +101,11 @@ export const ChatPreviewModal: React.FC<ChatPreviewModalProps> = ({
               {mediaFile?.url && (
                 <div className="mb-2 rounded-xl overflow-hidden border border-white/30 bg-black/10">
                   {mediaFile.type === 'video' ? (
-                    <video src={mediaFile.url} controls className="w-full max-h-48 object-cover rounded-xl" />
+                    <video src={toBrowserMediaProxyUrl(mediaFile.url) || mediaFile.url} controls className="w-full max-h-48 object-cover rounded-xl" />
                   ) : mediaFile.type === 'audio' ? (
-                    <audio src={mediaFile.url} controls className="w-full p-2" />
+                    <audio src={toBrowserMediaProxyUrl(mediaFile.url) || mediaFile.url} controls className="w-full p-2" />
                   ) : (
-                    <img src={mediaFile.url} alt="Вложение" className="w-full max-h-56 object-cover rounded-xl" />
+                    <img src={toBrowserMediaProxyUrl(mediaFile.url) || mediaFile.url} alt="Вложение" className="w-full max-h-56 object-cover rounded-xl" />
                   )}
                 </div>
               )}
@@ -114,7 +114,7 @@ export const ChatPreviewModal: React.FC<ChatPreviewModalProps> = ({
               {attachedImages && attachedImages.length > 0 && (
                 <div className={`mb-2 grid gap-1 rounded-xl overflow-hidden border border-white/20 ${attachedImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   {attachedImages.map((img, idx) => (
-                    <img key={idx} src={img} alt={`Прикрепленное фото ${idx + 1}`} className="w-full max-h-48 object-cover" />
+                    <img key={idx} src={toBrowserMediaProxyUrl(img) || img} alt={`Прикрепленное фото ${idx + 1}`} className="w-full max-h-48 object-cover" />
                   ))}
                 </div>
               )}

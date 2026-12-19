@@ -2,6 +2,7 @@ import React from 'react';
 import { ShieldCheck, ArrowLeft, CreditCard } from 'lucide-react';
 import OfertaModalContent, { LegalDocSectionType } from '../components/OfertaModalContent';
 import { useAppVersion } from '../components/footer/useAppVersion';
+import { EcosystemProductsBar } from '../components/footer/EcosystemProductsBar';
 
 interface OfertaPageProps {
   onNavigate?: (path: string) => void;
@@ -78,6 +79,9 @@ export default function OfertaPage({ onNavigate }: OfertaPageProps) {
         <div className="rounded-3xl p-4 sm:p-8 border-2 border-pink-400 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md shadow-md text-left">
           <OfertaModalContent initialSection={initialSection} />
         </div>
+
+        {/* Ecosystem Products */}
+        <EcosystemProductsBar />
 
         {/* Footer */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 py-3 text-[14px] font-semibold text-slate-800 text-center sm:text-left">

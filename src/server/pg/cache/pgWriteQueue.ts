@@ -1,4 +1,6 @@
 import { pgQuery } from '../client/pgHttpClient';
+import { MIRROR_EXCLUDED_TABLES } from '../mirror/mirrorConfig';
+import { scheduleMirrorSyncSoon } from '../mirror/mirrorRelayWorker';
 
 interface PendingWriteTask {
   sql: string;
@@ -21,6 +23,10 @@ async function drainQueue(): Promise<void> {
         const res = await pgQuery(task.sql, task.params, { safeMode: false, retries: 3 });
         if (task.onResult && res.rows) {
           task.onResult(res.rows);
+        }
+        const tbl = String(task.targetTable || '').toLowerCase();
+        if (!tbl || !MIRROR_EXCLUDED_TABLES.has(tbl)) {
+          scheduleMirrorSyncSoon(1500);
         }
       } catch (err: any) {
         console.error(

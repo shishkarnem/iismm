@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Search, UserPlus, UserMinus, MessageSquare, Users, ChevronLeft, ChevronRight, Sparkles, FileText } from 'lucide-react';
 import { UserAccount } from '../types';
 import { formatUserOnlineStatus } from '../utils/userStatus';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface AuthorItem {
   id: string;
@@ -259,7 +260,7 @@ export default function AuthorsCatalog({ currentUser, onNavigateToChat }: Author
                   <div className="flex items-start gap-3">
                     <div className="relative shrink-0">
                       <img
-                        src={author.avatar}
+                        src={toBrowserMediaProxyUrl(author.avatar) || author.avatar}
                         alt={author.name}
                         className="w-12 h-12 rounded-full object-cover border-2 border-pink-300 shadow-xs"
                       />
@@ -451,7 +452,7 @@ export default function AuthorsCatalog({ currentUser, onNavigateToChat }: Author
             </div>
 
             <div className="p-3 bg-white/80 rounded-2xl border border-pink-200 flex items-center gap-3">
-              <img src={warningModalAuthor.avatar} alt={warningModalAuthor.name} className="w-11 h-11 rounded-full object-cover border-2 border-pink-300" />
+              <img src={toBrowserMediaProxyUrl(warningModalAuthor.avatar) || warningModalAuthor.avatar} alt={warningModalAuthor.name} className="w-11 h-11 rounded-full object-cover border-2 border-pink-300" />
               <div className="min-w-0 flex-1">
                 <p className="font-bold text-slate-900 text-sm truncate">{warningModalAuthor.name}</p>
                 <p className="text-sm font-mono text-slate-600 truncate">{warningModalAuthor.username}</p>

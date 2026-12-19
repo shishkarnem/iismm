@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   GitBranch,
   Plus,
@@ -16,6 +16,17 @@ import {
 import { GradientSelect, GradientMultiSelect } from '../../../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../../../ui-kit/ResponsiveActionBtn';
 import { AutoGrowVoiceTextarea } from '../../../ui-kit/AutoGrowVoiceTextarea';
+import {
+  applyDestinationSelectionsToConfig,
+  buildDestinationOptions,
+  buildDestinationSelectionArray,
+  ChannelQueueConfigLite,
+  decomposeDelayHoursAndMinutes,
+  formatDelayDurationSummary,
+  hasConfiguredChannelQueueForTargets,
+  resolvePublishDestinationsState
+} from '../../../../utils/schedule/publishDestinations';
+import { normalizeSelectedTelegramChannels } from '../../../../utils/telegram/channelCanonicalizer';
 
 interface LogicAndPublishConfigProps {
   selectedNode: WorkflowNode;
@@ -42,7 +53,8 @@ const RULE_FIELD_OPTIONS: Array<{ value: ScenarioConditionRule['field']; label: 
   { value: 'contains_keyword', label: 'Текст содержит ключевое слово или фразу' },
   { value: 'not_contains_keyword', label: 'Текст не содержит стоп-слово' },
   { value: 'day_of_week_in', label: 'День запуска входит в выбранные дни недели' },
-  { value: 'rich_parts_gte', label: 'Количество частей Rich не менее N' }
+  { value: 'rich_parts_gte', label: 'Количество частей Rich не менее N' },
+  { value: 'message_format_is', label: 'Формат входящего поста равен Rich или v2' }
 ];
 
 export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
@@ -53,6 +65,45 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
 }) => {
   const cfg = selectedNode.config || {};
   const [customChannelInput, setCustomChannelInput] = useState('');
+  const [queueSettingsList, setQueueSettingsList] = useState<ChannelQueueConfigLite[]>([]);
+
+  const isPublishNode =
+    selectedNode.type === 'publish_post' ||
+    selectedNode.type === 'publish_telegram' ||
+    selectedNode.type === 'save_draft';
+
+  useEffect(() => {
+    if (!isPublishNode) return;
+    const uid = String(currentScenario?.userId || '16926299042').trim();
+    let cancelled = false;
+    fetch(`/api/channel-queue/settings?userId=${encodeURIComponent(uid)}`, {
+      headers: { 'x-user-id': uid }
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.settingsList)) {
+          setQueueSettingsList(data.settingsList);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [isPublishNode, currentScenario?.userId]);
+
+  const destState = useMemo(
+    () => resolvePublishDestinationsState(cfg, channels || [], []),
+    [cfg, channels]
+  );
+  const canUseChannelQueue = useMemo(
+    () =>
+      hasConfiguredChannelQueueForTargets(
+        destState.telegramChannels,
+        queueSettingsList,
+        channels || []
+      ),
+    [destState.telegramChannels, queueSettingsList, channels]
+  );
 
   /* ========================================================================= */
   /* 1. LOGIC FILTER (IF / ELSE BRANCHING WITH VERTICAL DROPDOWNS)             */
@@ -175,6 +226,8 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
                         ? '1,2,3,4,5'
                         : nextField === 'rich_parts_gte'
                         ? '2'
+                        : nextField === 'message_format_is'
+                        ? 'rich'
                         : '';
                     updateRule(idx, { field: nextField, value: defaultVal });
                   }}
@@ -216,6 +269,18 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
                     selectAllLabel="Вся неделя"
                   />
                 )}
+
+                {rule.field === 'message_format_is' && (
+                  <GradientSelect
+                    label="Если входящий формат (ветка «Да»)"
+                    value={String(rule.value || 'rich') === 'v2' ? 'v2' : 'rich'}
+                    onChange={(val) => updateRule(idx, { value: val })}
+                    options={[
+                      { value: 'rich', label: 'Rich-формат (ветка «Да» -> Rich, ветка «Нет» -> v2)' },
+                      { value: 'v2', label: 'Telegram v2 (ветка «Да» -> v2, ветка «Нет» -> Rich)' }
+                    ]}
+                  />
+                )}
               </div>
             );
           })}
@@ -234,23 +299,24 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
   /* ========================================================================= */
   /* 2. UNIFIED PUBLISH POST (DRAFTS + MULTI-CHANNEL + COMPACT DROPDOWN)       */
   /* ========================================================================= */
-  if (
-    selectedNode.type === 'publish_post' ||
-    selectedNode.type === 'publish_telegram' ||
-    selectedNode.type === 'save_draft'
-  ) {
-    const defaultCh = (channels[0] as any)?.channel_id || channels[0]?.username || '@SAV_AI';
-    const selectedChs: string[] =
-      Array.isArray(cfg.channels) && cfg.channels.length > 0
-        ? cfg.channels
-        : cfg.channelId
-        ? [cfg.channelId]
-        : [defaultCh];
+  if (isPublishNode) {
+    const selectedDestinations = buildDestinationSelectionArray(destState);
+    const allDestOptions = buildDestinationOptions(channels || [], destState.telegramChannels).map(
+      (opt) => ({
+        value: opt.value,
+        label: opt.label,
+        sublabel: opt.sublabel
+      })
+    );
 
-    const timingMode: ScenarioPublishTimingMode =
+    const rawTimingMode: ScenarioPublishTimingMode =
       selectedNode.type === 'save_draft'
         ? cfg.publishTimingMode || 'draft_only'
         : cfg.publishTimingMode || 'immediate';
+    const timingMode: ScenarioPublishTimingMode =
+      rawTimingMode === 'channel_queue' && !canUseChannelQueue
+        ? 'immediate'
+        : rawTimingMode;
 
     const scheduleTrigger = (currentScenario.nodes || []).find(
       (n) => n.type === 'trigger_schedule' && n.enabled !== false
@@ -261,8 +327,8 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
       .map((v) => parseInt(v, 10) || 0);
     const startTotalMins = startH * 60 + startM;
 
-    const delayHours = Math.min(72, Math.max(0, Number(cfg.delayHours ?? cfg.publishDelayHours ?? 2)));
-    const delayMins = Math.min(59, Math.max(0, Number(cfg.delayMinutesAfterStart ?? cfg.publishDelayMinutes ?? 0)));
+    const { delayDays, delayHours, delayMinutes: delayMins, totalHours } =
+      decomposeDelayHoursAndMinutes(cfg);
     const publishTimeOfDay = cfg.publishTimeOfDay || '14:00';
     const [pubH, pubM] = String(publishTimeOfDay)
       .split(':')
@@ -272,33 +338,28 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
       timingMode === 'same_day_time' && Boolean(scheduleTrigger) && pubTotalMins < startTotalMins;
 
     const computedDelayClock = (() => {
-      const total = (startTotalMins + delayHours * 60 + delayMins) % (24 * 60);
+      const sumMins = startTotalMins + totalHours * 60 + delayMins;
+      const total = sumMins % (24 * 60);
       const hh = String(Math.floor(total / 60)).padStart(2, '0');
       const mm = String(total % 60).padStart(2, '0');
-      const extraDays = Math.floor((startTotalMins + delayHours * 60 + delayMins) / (24 * 60));
+      const extraDays = Math.floor(sumMins / (24 * 60));
       return `${hh}:${mm}${extraDays > 0 ? ` (+${extraDays} дн.)` : ''}`;
     })();
-
-    const knownChannelOptions = (channels || []).map((ch, idx) => {
-      const chId = (ch as any).channel_id || (ch as any).id || ch.username || `ch-${idx}`;
-      const titleText = (ch as any).title || ch.name || chId;
-      return { value: String(chId), label: String(titleText), sublabel: String(chId) };
-    });
-
-    const extraChannelOptions = selectedChs
-      .filter((id) => !knownChannelOptions.some((o) => o.value === id))
-      .map((id) => ({ value: id, label: id }));
-
-    const allChannelOptions = [...knownChannelOptions, ...extraChannelOptions];
 
     const addCustomChannel = () => {
       const clean = customChannelInput.trim();
       if (!clean) return;
       const formatted = clean.startsWith('@') || clean.startsWith('-') ? clean : `@${clean}`;
-      if (!selectedChs.includes(formatted)) {
-        const next = [...selectedChs, formatted];
-        onUpdateConfig({ channels: next, channelId: next[0] }, true);
-      }
+      const nextTg = normalizeSelectedTelegramChannels(
+        [...destState.telegramChannels, formatted],
+        channels || []
+      );
+      const patch = applyDestinationSelectionsToConfig(
+        [...selectedDestinations.filter((v) => !destState.telegramChannels.includes(v)), ...nextTg],
+        cfg,
+        channels || []
+      );
+      onUpdateConfig(patch, true);
       setCustomChannelInput('');
     };
 
@@ -307,10 +368,24 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
       label: string;
       sublabel: string;
     }> = [
+      ...(canUseChannelQueue
+        ? [
+            {
+              value: 'channel_queue' as const,
+              label: 'В очередь канала (по расписанию слотов)',
+              sublabel: 'Ставит пост в ближайшее свободное окно настроенной очереди канала'
+            }
+          ]
+        : []),
+      {
+        value: 'immediate',
+        label: 'Сразу после генерации',
+        sublabel: 'Публикация сразу после завершения предыдущих блоков сценария'
+      },
       {
         value: 'delay_after_start',
-        label: 'Через сколько часов и минут после старта (рекомендуется)',
-        sublabel: 'Например, через 8 часов и 12 минут — пост сохранится в черновики и выйдет точно по задержке'
+        label: 'Через задержку (дни, часы, минуты)',
+        sublabel: 'Выход через указанное количество дней, часов и минут после старта'
       },
       {
         value: 'same_day_time',
@@ -320,51 +395,43 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
       {
         value: 'offset_days_time',
         label: 'Через выбранное число дней в точное время',
-        sublabel: 'Подготовка контента заранее на завтра или несколько дней вперед'
-      },
-      {
-        value: 'immediate',
-        label: 'Опубликовать сразу после генерации',
-        sublabel: 'Сохранить в черновики и мгновенно отправить в выбранные каналы'
-      },
-      {
-        value: 'draft_only',
-        label: 'Только сохранить в черновики',
-        sublabel: 'Без автоотправки в Telegram — ручная публикация после проверки'
+        sublabel: 'Отложенная публикация на конкретную дату вперед в заданный час'
       }
     ];
 
-    const timelineSummary =
-      timingMode === 'draft_only'
-        ? 'Только в черновики (вручную автором)'
-        : timingMode === 'immediate'
-        ? 'Выход сразу после генерации'
-        : timingMode === 'delay_after_start'
-        ? `Через ${delayHours} ч. ${delayMins} мин. (${computedDelayClock})`
-        : timingMode === 'same_day_time'
-        ? `Тот же день в ${publishTimeOfDay}`
-        : `Через ${cfg.offsetDays || 1} дн. в ${publishTimeOfDay}`;
+    const timelineSummary = destState.isDraftOnly
+      ? 'Только в черновики (без автоотправки)'
+      : timingMode === 'channel_queue'
+      ? 'В ближайший слот очереди канала'
+      : timingMode === 'immediate'
+      ? 'Сразу после генерации'
+      : timingMode === 'delay_after_start'
+      ? `Через ${formatDelayDurationSummary(delayDays, delayHours, delayMins)} (${computedDelayClock})`
+      : timingMode === 'same_day_time'
+      ? `Тот же день в ${publishTimeOfDay}`
+      : `Через ${cfg.offsetDays || 1} дн. в ${publishTimeOfDay}`;
 
     return (
-      <div className="space-y-3.5 pt-1 text-[14px]">
+      <div className="space-y-4 pt-1 text-[14px]">
         <div className="flex items-start gap-2 text-slate-800">
           <FileEdit size={16} className="text-pink-600 shrink-0 mt-0.5" />
           <span>
-            Сначала пост всегда сохраняется в черновики редактора, где его можно поправить до выхода в Telegram.
+            Сначала пост сохраняется в черновики редактора, а затем отправляется в выбранные направления.
           </span>
         </div>
 
-        <div className="space-y-2">
+        {/* 1. КУДА ПУБЛИКОВАТЬ */}
+        <div className="space-y-2 p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90">
           <GradientMultiSelect
-            label="Каналы для сохранения и публикации"
-            values={selectedChs}
+            label="1. Куда публиковать"
+            values={selectedDestinations}
             onChange={(vals) => {
-              const safe = vals.length > 0 ? vals : [defaultCh];
-              onUpdateConfig({ channels: safe, channelId: safe[0] }, true);
+              const patch = applyDestinationSelectionsToConfig(vals, cfg, channels || []);
+              onUpdateConfig(patch, true);
             }}
-            options={allChannelOptions}
-            selectAllLabel="Все каналы"
-            placeholder="Выберите каналы"
+            options={allDestOptions}
+            selectAllLabel="Выбрать все каналы"
+            placeholder="Выберите каналы, ленту, черновик, RSS или личку"
           />
 
           <div className="flex items-center gap-2 min-w-0">
@@ -378,7 +445,7 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
                   addCustomChannel();
                 }
               }}
-              placeholder="Добавить канал вручную (@канал или номер чата)"
+              placeholder="Добавить канал вручную (@канал или ID чата)"
               className="flex-1 min-w-0 bg-white/85 border border-pink-300 rounded-xl px-3.5 py-2 text-slate-900"
             />
             <ResponsiveActionBtn
@@ -388,205 +455,192 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
               onClick={addCustomChannel}
             />
           </div>
-        </div>
 
-        <GradientSelect
-          label="Режим времени выхода поста"
-          value={timingMode}
-          onChange={(val) =>
-            onUpdateConfig({ publishTimingMode: val as ScenarioPublishTimingMode }, true)
-          }
-          options={timingOptions}
-        />
-
-        <div
-          onClick={() =>
-            onUpdateConfig(
-              { publishToSocialFeed: cfg.publishToSocialFeed === false ? true : false },
-              true
-            )
-          }
-          role="switch"
-          aria-checked={cfg.publishToSocialFeed !== false}
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onUpdateConfig(
-                { publishToSocialFeed: cfg.publishToSocialFeed === false ? true : false },
-                true
-              );
-            }
-          }}
-          className="flex items-start gap-3 p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90 cursor-pointer select-none transition-all hover:border-pink-400"
-        >
-          <span
-            className={`mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-all ${
-              cfg.publishToSocialFeed !== false
-                ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 shadow-xs'
-                : 'bg-white/90 border border-pink-300'
-            }`}
-          >
-            <span
-              className={`h-5 w-5 rounded-full transition-transform shadow-xs ${
-                cfg.publishToSocialFeed !== false
-                  ? 'translate-x-5 bg-white'
-                  : 'translate-x-0 bg-pink-300'
-              }`}
-            />
-          </span>
-          <span className="text-[14px] text-slate-900 font-medium leading-snug break-words min-w-0">
-            Дублировать публикацию в открытую ленту блога платформы{' '}
-            <a
-              href="/posts"
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                window.history.pushState(null, '', '/posts');
-                window.dispatchEvent(new Event('popstate'));
-              }}
-              className="font-bold text-pink-700 hover:text-sky-700 underline underline-offset-2"
-            >
-              iismm.ru/posts
-            </a>
-          </span>
-        </div>
-
-        {timingMode === 'immediate' &&
-          (currentScenario.nodes || []).some(
-            (n) => n.type === 'logic_delay' && n.enabled !== false
-          ) && (
-            <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(cfg.applyUpstreamDelay)}
-                onChange={(e) => onUpdateConfig({ applyUpstreamDelay: e.target.checked }, true)}
-                className="w-4 h-4 rounded border-pink-300 text-pink-600 cursor-pointer shrink-0"
-              />
-              <span className="font-semibold text-slate-900">
-                Учитывать паузу из блока задержки выше
-              </span>
-            </label>
+          {!destState.hasAnyDestination && (
+            <div className="text-[14px] text-rose-800 font-semibold">
+              Выберите хотя бы одно направление: канал Telegram, ленту, черновик, RSS или личку админу.
+            </div>
           )}
+        </div>
 
-        {timingMode === 'delay_after_start' && (
-          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300 space-y-2.5">
-            <div className="font-bold text-slate-900">
-              Задержка отправки после старта: часы и минуты
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">Через сколько часов (0–72)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={72}
-                  value={delayHours}
-                  onChange={(e) => {
-                    const nextHours = Math.min(72, Math.max(0, parseInt(e.target.value, 10) || 0));
-                    onUpdateConfig({ delayHours: nextHours, publishDelayHours: nextHours }, true);
-                  }}
-                  className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900 text-[14px]"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">И через сколько минут (0–59)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={59}
-                  value={delayMins}
-                  onChange={(e) => {
-                    const nextMins = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
-                    onUpdateConfig(
-                      {
-                        delayMinutesAfterStart: nextMins,
-                        publishDelayMinutes: nextMins
-                      },
-                      true
-                    );
-                  }}
-                  className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900 text-[14px]"
-                />
-              </div>
-            </div>
-            <div className="text-[14px] text-slate-800 font-medium">
-              Запланированная отправка: через{' '}
-              <span className="font-bold text-slate-900">
-                {delayHours} ч. {delayMins} мин.
-              </span>{' '}
-              (ориентировочно в {computedDelayClock})
-            </div>
+        {/* 2. КОГДА ПУБЛИКОВАТЬ (скрыто, если выбран только черновик редактора) */}
+        {destState.isDraftOnly ? (
+          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300 text-slate-800 font-medium">
+            Выбран только черновик редактора — выбор времени публикации не требуется, пост будет сохранён для ручной проверки.
           </div>
-        )}
+        ) : (
+          <div className="space-y-3">
+            <GradientSelect
+              label="2. Когда публиковать"
+              value={timingMode}
+              onChange={(val) =>
+                onUpdateConfig({ publishTimingMode: val as ScenarioPublishTimingMode }, true)
+              }
+              options={timingOptions}
+            />
 
-        {timingMode === 'same_day_time' && (
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">
-                  Время публикации (не раньше {startTimeStr})
-                </label>
-                <input
-                  type="time"
-                  value={publishTimeOfDay}
-                  onChange={(e) => onUpdateConfig({ publishTimeOfDay: e.target.value }, true)}
-                  className={`w-full bg-white/85 border rounded-xl px-3 py-2 font-bold text-slate-900 ${
-                    isSameDayBeforeStart ? 'border-rose-400' : 'border-pink-300'
-                  }`}
-                />
-              </div>
-              <GradientSelect
-                label="Если старт прошел позже часа выхода"
-                value={cfg.sameDayFallback || 'plus_15m'}
-                onChange={(val) => onUpdateConfig({ sameDayFallback: val }, true)}
-                options={[
-                  { value: 'plus_15m', label: 'Отложить на +15 минут' },
-                  { value: 'next_day', label: 'Перенести на следующий день' }
-                ]}
-              />
-            </div>
-
-            {isSameDayBeforeStart && (
-              <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-100/80 border border-rose-300 text-rose-900 font-semibold">
-                <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-600" />
-                <span>
-                  Время выхода ({publishTimeOfDay}) раньше старта триггера ({startTimeStr}) — сработает резервное правило.
-                </span>
+            {destState.telegramChannels.length > 0 && !canUseChannelQueue && (
+              <div className="text-[14px] text-slate-700 leading-snug px-1">
+                Для режима «В очередь канала» сначала задайте слоты выбранного канала в разделе «Кросспостинг → Очередь канала».
               </div>
             )}
-          </div>
-        )}
 
-        {timingMode === 'offset_days_time' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-bold text-slate-800 mb-1">
-                Через сколько дней (1–30)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={30}
-                value={Math.max(1, Number(cfg.offsetDays || 1))}
-                onChange={(e) =>
-                  onUpdateConfig(
-                    { offsetDays: Math.min(30, Math.max(1, parseInt(e.target.value, 10) || 1)) },
-                    true
-                  )
-                }
-                className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900"
-              />
-            </div>
-            <div>
-              <label className="block font-bold text-slate-800 mb-1">Точное время выхода</label>
-              <input
-                type="time"
-                value={publishTimeOfDay}
-                onChange={(e) => onUpdateConfig({ publishTimeOfDay: e.target.value }, true)}
-                className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900"
-              />
-            </div>
+            {timingMode === 'immediate' &&
+              (currentScenario.nodes || []).some(
+                (n) => n.type === 'logic_delay' && n.enabled !== false
+              ) && (
+                <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.applyUpstreamDelay)}
+                    onChange={(e) => onUpdateConfig({ applyUpstreamDelay: e.target.checked }, true)}
+                    className="w-4 h-4 rounded border-pink-300 text-pink-600 cursor-pointer shrink-0"
+                  />
+                  <span className="font-semibold text-slate-900">
+                    Учитывать паузу из блока задержки выше
+                  </span>
+                </label>
+              )}
+
+            {timingMode === 'delay_after_start' && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300 space-y-2.5">
+                <div className="font-bold text-slate-900">
+                  Задержка отправки после старта: дни, часы и минуты
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">Дни (0–30)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={delayDays}
+                      onChange={(e) => {
+                        const nextDays = Math.min(30, Math.max(0, parseInt(e.target.value, 10) || 0));
+                        const totalH = nextDays * 24 + delayHours;
+                        onUpdateConfig(
+                          { delayDays: nextDays, publishDelayDays: nextDays, delayHours, publishDelayHours: totalH },
+                          true
+                        );
+                      }}
+                      className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900 text-[14px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">Часы (0–23)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={delayHours}
+                      onChange={(e) => {
+                        const nextHours = Math.min(23, Math.max(0, parseInt(e.target.value, 10) || 0));
+                        const totalH = delayDays * 24 + nextHours;
+                        onUpdateConfig(
+                          { delayDays, publishDelayDays: delayDays, delayHours: nextHours, publishDelayHours: totalH },
+                          true
+                        );
+                      }}
+                      className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900 text-[14px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">Минуты (0–59)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={delayMins}
+                      onChange={(e) => {
+                        const nextMins = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
+                        onUpdateConfig(
+                          { delayMinutesAfterStart: nextMins, publishDelayMinutes: nextMins },
+                          true
+                        );
+                      }}
+                      className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900 text-[14px]"
+                    />
+                  </div>
+                </div>
+                <div className="text-[14px] text-slate-800 font-medium">
+                  Запланированная отправка: через{' '}
+                  <span className="font-bold text-slate-900">
+                    {formatDelayDurationSummary(delayDays, delayHours, delayMins)}
+                  </span>{' '}
+                  (ориентировочно в {computedDelayClock})
+                </div>
+              </div>
+            )}
+
+            {timingMode === 'same_day_time' && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">
+                      Время публикации (не раньше {startTimeStr})
+                    </label>
+                    <input
+                      type="time"
+                      value={publishTimeOfDay}
+                      onChange={(e) => onUpdateConfig({ publishTimeOfDay: e.target.value }, true)}
+                      className={`w-full bg-white/85 border rounded-xl px-3 py-2 font-bold text-slate-900 ${
+                        isSameDayBeforeStart ? 'border-rose-400' : 'border-pink-300'
+                      }`}
+                    />
+                  </div>
+                  <GradientSelect
+                    label="Если старт прошел позже часа выхода"
+                    value={cfg.sameDayFallback || 'plus_15m'}
+                    onChange={(val) => onUpdateConfig({ sameDayFallback: val }, true)}
+                    options={[
+                      { value: 'plus_15m', label: 'Отложить на +15 минут' },
+                      { value: 'next_day', label: 'Перенести на следующий день' }
+                    ]}
+                  />
+                </div>
+
+                {isSameDayBeforeStart && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-100/80 border border-rose-300 text-rose-900 font-semibold">
+                    <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-600" />
+                    <span>
+                      Время выхода ({publishTimeOfDay}) раньше старта триггера ({startTimeStr}) — сработает резервное правило.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {timingMode === 'offset_days_time' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    Через сколько дней (1–30)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={Math.max(1, Number(cfg.offsetDays || 1))}
+                    onChange={(e) =>
+                      onUpdateConfig(
+                        { offsetDays: Math.min(30, Math.max(1, parseInt(e.target.value, 10) || 1)) },
+                        true
+                      )
+                    }
+                    className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Точное время выхода</label>
+                  <input
+                    type="time"
+                    value={publishTimeOfDay}
+                    onChange={(e) => onUpdateConfig({ publishTimeOfDay: e.target.value }, true)}
+                    className="w-full bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -594,7 +648,7 @@ export const LogicAndPublishConfig: React.FC<LogicAndPublishConfigProps> = ({
           <UnboxedMetaLine
             items={[
               scheduleTrigger ? `Старт: ${startTimeStr}` : 'Ручной старт',
-              `Каналов: ${selectedChs.length}`,
+              `Направлений: ${selectedDestinations.length}`,
               timelineSummary
             ]}
           />

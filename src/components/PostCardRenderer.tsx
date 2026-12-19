@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, markProTalkMediaUrlFailed, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { stripDuplicateTitleFromPostContent } from '../utils/formatting/postTitleAndTagHelpers';
 import { 
   MessageCircle, 
@@ -20,7 +20,7 @@ import {
   Lock
 } from 'lucide-react';
 import { TelegramAlbumCollage } from './TelegramAlbumCollage';
-import MarkdownRenderer, { renderV2Mode, getInlineButtonStyleClasses } from './MarkdownRenderer';
+import MarkdownRenderer, { ImageLightboxModal, LightboxImageItem, renderV2Mode, getInlineButtonStyleClasses } from './MarkdownRenderer';
 import EditPostModal from './EditPostModal';
 import RepostModal from './RepostModal';
 import ModerationAlertModal from './ModerationAlertModal';
@@ -78,6 +78,7 @@ export interface BlogPostData {
   myReaction?: string;
   commentsCount?: number;
   isPromoted?: boolean;
+  isPinned?: boolean;
   promotedAt?: string | null;
   signature?: string;
   styleId?: string;
@@ -152,6 +153,7 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
   const [isPromoting, setIsPromoting] = useState<boolean>(false);
   const [isPromoteGateOpen, setIsPromoteGateOpen] = useState<boolean>(false);
   const [promoteFeedback, setPromoteFeedback] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
 
   const hasOtryvAccess = canUseOtryv(currentUser?.tariff, currentUser?.role);
   const showAuthorRainbowHeart = Boolean(
@@ -524,7 +526,7 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
     <article 
       ref={postRef as any}
       id={`post-${post.id}`}
-      className={`w-full h-full flex flex-col rounded-2xl md:rounded-3xl bg-gradient-to-r from-sky-50/75 via-pink-50/75 via-orange-50/75 via-pink-50/75 to-sky-50/75 border ${isPromoted ? 'border-2 border-pink-400 shadow-md' : 'border-pink-300 shadow-sm'} transition-all duration-200 overflow-hidden`}
+      className={`w-full h-full flex flex-col rounded-2xl md:rounded-3xl bg-gradient-to-r from-sky-50/75 via-pink-50/75 via-orange-50/75 via-pink-50/75 to-sky-50/75 border ${Boolean((post as any).isPinned || (post as any).is_pinned || isPromoted) ? 'border-2 border-pink-400 shadow-md' : 'border-pink-300 shadow-sm'} transition-all duration-200 overflow-hidden`}
     >
       {/* Header bar: Author, date, channel/tag & share */}
       <div className="p-4 md:p-5 flex flex-wrap items-center justify-between gap-3 border-b border-pink-200/70">
@@ -536,16 +538,24 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
           >
             <div className="relative shrink-0">
               <img 
-                src={normalizeProTalkMediaUrl(post.author?.avatar) || BRAND_ASSETS.logo} 
+                src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(post.author?.avatar) || BRAND_ASSETS.logo, { fallbackUrl: BRAND_ASSETS.logo })} 
                 alt={cleanAuthorName(post.author?.name)}
                 onError={(e) => {
-                  (e.target as HTMLImageElement).src = BRAND_ASSETS.logo;
+                  const target = e.target as HTMLImageElement;
+                  if (post.author?.avatar) {
+                    markProTalkMediaUrlFailed(post.author.avatar);
+                  }
+                  const proxiedFallback = toBrowserMediaProxyUrl(BRAND_ASSETS.logo);
+                  if (target.dataset.fallbackApplied !== '1' && proxiedFallback) {
+                    target.dataset.fallbackApplied = '1';
+                    target.src = proxiedFallback;
+                  }
                 }}
                 className="w-10 h-10 rounded-full object-cover border-2 border-pink-300 p-0.5 bg-white group-hover:scale-105 transition-transform"
               />
               {showAuthorRainbowHeart && (
                 <img
-                  src={BRAND_ASSETS.heartAvatar}
+                  src={toBrowserMediaProxyUrl(BRAND_ASSETS.heartAvatar)}
                   alt="Значок радужного сердца"
                   title="Значок радужного сердца (тариф Разгон+)"
                   className="w-4 h-4 object-contain absolute -top-1 -right-1 drop-shadow-xs pointer-events-none"
@@ -562,7 +572,12 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
                     · {post.author.role}
                   </span>
                 )}
-                {isPromoted && (
+                {Boolean((post as any).isPinned || (post as any).is_pinned) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold">
+                    <span>Закреплено</span>
+                  </span>
+                )}
+                {isPromoted && !Boolean((post as any).isPinned || (post as any).is_pinned) && (
                   <span className="inline-flex items-center gap-1 text-[14px] font-bold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent">
                     <TrendingUp className="w-4 h-4 text-pink-600 shrink-0" />
                     <span>В топе ленты</span>
@@ -712,42 +727,73 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
             currentUserId={currentUser?.id ? String(currentUser.id) : currentUser?.telegramId ? String(currentUser.telegramId) : undefined}
             onNavigate={onNavigate}
           />
-        ) : (
-          <>
-            {/* Media Attachments Section (rendered identically to Telegram preview) */}
-            <SinglePostAttachmentViewer
-              effectiveAttachmentType={effectiveAttachmentType}
-              effectiveAttachmentUrl={effectiveAttachmentUrl}
-              effectiveAttachmentUrls={effectiveAttachmentUrls}
-              title={post.title}
-              imageError={imageError}
-              onImageError={() => setImageError(true)}
-            />
+        ) : (() => {
+          const rawSingleContent = stripDuplicateTitleFromPostContent(
+            post.content || (post as any).post_text || (post as any).postText || post.desc || '',
+            post.title
+          );
+          const normCoverUrl = effectiveAttachmentUrl
+            ? (normalizeProTalkMediaUrl(effectiveAttachmentUrl) || effectiveAttachmentUrl).trim()
+            : '';
+          const coverToken = normCoverUrl.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
+          const isPhotoOrAlbumDuplicatedInBody =
+            (effectiveAttachmentType === 'photo' || effectiveAttachmentType === 'album') &&
+            Boolean(normCoverUrl) &&
+            (rawSingleContent.includes(normCoverUrl) ||
+              (Boolean(coverToken) && rawSingleContent.includes(coverToken)) ||
+              /<tg-slideshow\b|<tg-collage\b/i.test(rawSingleContent) &&
+                effectiveAttachmentUrls.some((u) => {
+                  const nu = normalizeProTalkMediaUrl(u) || u;
+                  const tk = nu.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
+                  return rawSingleContent.includes(nu) || (Boolean(tk) && rawSingleContent.includes(tk));
+                }));
+          const openLightbox = (url: string, alt?: string) => setLightboxImage({ url, alt });
 
-            {/* Text Content Rendering (Supports V2, Rich Markdown, Spoilers, Quotes, Links) */}
-            <div className="text-[14px] md:text-[15px] leading-relaxed font-sans text-slate-800">
-              <MarkdownRenderer
-                content={stripDuplicateTitleFromPostContent(
-                  post.content || (post as any).post_text || (post as any).postText || post.desc || '',
-                  post.title
-                )}
-                format={(post.messageFormat === 'v2' || post.messageFormat === 'rich') ? post.messageFormat : 'auto'}
-                isCompact={false}
-                attachmentType="none"
-                signature={post.signature}
-              />
-            </div>
+          return (
+            <>
+              {/* Media Attachments Section (skipped if cover media is already embedded in Rich body) */}
+              {!isPhotoOrAlbumDuplicatedInBody && (
+                <SinglePostAttachmentViewer
+                  effectiveAttachmentType={effectiveAttachmentType}
+                  effectiveAttachmentUrl={effectiveAttachmentUrl}
+                  effectiveAttachmentUrls={effectiveAttachmentUrls}
+                  title={post.title}
+                  imageError={imageError}
+                  onImageError={() => setImageError(true)}
+                  onImageClick={openLightbox}
+                />
+              )}
+
+              {/* Text Content Rendering (Supports V2, Rich Markdown, Spoilers, Quotes, Links, Slideshows, Collages, Tables) */}
+              <div className="text-[14px] md:text-[15px] leading-relaxed font-sans text-slate-800 min-w-0">
+                <MarkdownRenderer
+                  content={rawSingleContent}
+                  format={(post.messageFormat === 'v2' || post.messageFormat === 'rich') ? post.messageFormat : 'auto'}
+                  isCompact={false}
+                  attachmentType="none"
+                  signature={post.signature}
+                  enableImageZoom={true}
+                  onImageClick={openLightbox}
+                />
+              </div>
 
             {/* Inline Keyboard Buttons if present */}
             {Array.isArray(post.inlineButtons) && post.inlineButtons.length > 0 && (
               <div className="pt-2.5 space-y-2 border-t border-pink-200/60">
-                {post.inlineButtons.map((row, rIdx) => (
-                  <div 
-                    key={rIdx} 
-                    className="grid gap-2" 
-                    style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
-                  >
-                    {row.map((btn, bIdx) => {
+                {post.inlineButtons.map((rawRow, rIdx) => {
+                  const row = Array.isArray(rawRow)
+                    ? rawRow.filter(Boolean)
+                    : rawRow && typeof rawRow === 'object'
+                    ? [rawRow]
+                    : [];
+                  if (row.length === 0) return null;
+                  return (
+                    <div 
+                      key={rIdx} 
+                      className="grid gap-2" 
+                      style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
+                    >
+                      {row.map((btn, bIdx) => {
                       const colorClass = getInlineButtonStyleClasses((btn as any).style, (btn as any).color);
                       const hasUrl = Boolean(btn.url);
                       return (
@@ -769,12 +815,14 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
                         </a>
                       );
                     })}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
-          </>
-        )}
+            </>
+          );
+        })()}
 
         {/* Footer info: views counter, Telegram double check */}
         <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[14px] text-slate-600 border-t border-pink-200/60">
@@ -991,6 +1039,11 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
         requiredTariff="Отрыв"
         featureTitle="Продвижение постов в соцсети ИИрки"
         description="Приоритетное размещение и вывод ваших публикаций в топ Ленты социальной сети платформы доступны с тарифа Отрыв."
+      />
+
+      <ImageLightboxModal
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
       />
     </article>
   );

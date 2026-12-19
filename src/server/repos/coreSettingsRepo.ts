@@ -176,7 +176,7 @@ export function getBotDetailsFromPg(): any {
     description: 'Официальный Telegram бот сервиса ИИSMM для автопостинга и генерации контента.',
     avatar_url: BRAND_ASSETS.logo,
     default_chat_id: '@SAV_AI',
-    api_url: 'https://eu1.api.pro-talk.ru/api/v1.0',
+    api_url: 'https://api.pro-talk.ru/api/v1.0',
     is_active: 1
   };
   const db = getSyncPgDB();

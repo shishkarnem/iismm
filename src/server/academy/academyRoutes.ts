@@ -44,6 +44,11 @@ export function initAcademyTable(_db: any) {
 export async function queryAcademyArticles(options?: {
   sectionSlug?: string;
   includeDrafts?: boolean;
+  summaryOnly?: boolean;
+  articleId?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
 }): Promise<AcademyArticle[]> {
   const db = await getPgDB();
   initAcademyTable(db);
@@ -51,6 +56,10 @@ export async function queryAcademyArticles(options?: {
   const clauses: string[] = [];
   const params: any[] = [];
 
+  if (options?.articleId) {
+    clauses.push('id = ?');
+    params.push(options.articleId);
+  }
   if (options?.sectionSlug && options.sectionSlug !== 'all') {
     clauses.push('section_slug = ?');
     params.push(options.sectionSlug);
@@ -58,10 +67,27 @@ export async function queryAcademyArticles(options?: {
   if (!options?.includeDrafts) {
     clauses.push('is_published != 0');
   }
+  if (options?.search && options.search.trim()) {
+    const pattern = `%${options.search.trim()}%`;
+    clauses.push('(title LIKE ? OR summary LIKE ? OR content LIKE ? OR section_title LIKE ?)');
+    params.push(pattern, pattern, pattern, pattern);
+  }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const cols = options?.summaryOnly
+    ? 'id, section_slug, section_title, title, summary, format_mode, attachment_url, sort_order, is_published, created_at, updated_at'
+    : '*';
+
+  let limitSql = '';
+  if (typeof options?.limit === 'number' && options.limit > 0) {
+    limitSql = ` LIMIT ${Math.min(Math.floor(options.limit), 100)}`;
+    if (typeof options?.offset === 'number' && options.offset >= 0) {
+      limitSql += ` OFFSET ${Math.floor(options.offset)}`;
+    }
+  }
+
   const stmt = db.prepare(
-    `SELECT * FROM academy_articles ${whereSql} ORDER BY sort_order ASC, created_at ASC`
+    `SELECT ${cols} FROM academy_articles ${whereSql} ORDER BY sort_order ASC, created_at ASC${limitSql}`
   );
   if (params.length > 0) {
     stmt.bind(params);
@@ -76,16 +102,35 @@ export async function queryAcademyArticles(options?: {
 }
 
 export function registerAcademyRoutes(router: Router) {
-  // Public & cabinet read endpoint
+  // Public & cabinet read endpoint (supports full, summaryOnly, single articleId, or paginated chunked loading)
   router.get('/academy/articles', async (req, res) => {
     try {
       const sectionSlug = typeof req.query.section === 'string' ? req.query.section.trim() : undefined;
       const includeDrafts = req.query.includeDrafts === 'true' || req.query.includeDrafts === '1';
-      const articles = await queryAcademyArticles({ sectionSlug, includeDrafts });
+      const summaryOnly = req.query.summaryOnly === 'true' || req.query.summaryOnly === '1';
+      const articleId = typeof req.query.articleId === 'string' ? req.query.articleId.trim() : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+      const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+      const limit = rawLimit && !isNaN(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
+      const offset = !isNaN(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+
+      const articles = await queryAcademyArticles({
+        sectionSlug,
+        includeDrafts,
+        summaryOnly,
+        articleId,
+        search,
+        limit,
+        offset
+      });
+
       res.json({
         success: true,
         sections: ACADEMY_SECTIONS,
-        articles
+        articles,
+        article: articleId ? articles[0] || null : undefined,
+        hasMore: limit ? articles.length >= limit : false
       });
     } catch (e: any) {
       res.status(500).json({ error: e.message || 'Ошибка загрузки материалов Академии' });
@@ -99,6 +144,7 @@ export function registerAcademyRoutes(router: Router) {
       initAcademyTable(db);
 
       const {
+        id: requestedId,
         sectionSlug = 'profile-channels-teams',
         title,
         summary = '',
@@ -117,7 +163,10 @@ export function registerAcademyRoutes(router: Router) {
 
       const secMeta = ACADEMY_SECTIONS.find(s => s.slug === sectionSlug) || ACADEMY_SECTIONS[0];
       const now = new Date().toISOString();
-      const id = `acad_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const id =
+        requestedId && /^acad_[a-z0-9_-]{3,48}$/i.test(String(requestedId).trim())
+          ? String(requestedId).trim()
+          : `acad_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
       let computedOrder = Number(sortOrder);
       if (isNaN(computedOrder) || computedOrder <= 0) {

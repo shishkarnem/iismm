@@ -78,5 +78,12 @@ export const ACADEMY_SECTIONS: AcademySectionMeta[] = [
     shortTitle: 'Папки и подборки',
     description: 'Организация взаимного продвижения каналов через общие папки и тематические подборки с карточками участников.',
     order: 7
+  },
+  {
+    slug: 'crossposting-parser',
+    title: 'Кросспостинг, Парсер и Внешние RSS',
+    shortTitle: 'Кросспостинг и RSS',
+    description: 'Парсер Telegram @iismmAI (0 Иирок), правила рерайта, слоты очереди, готовые RSS-ленты, виджет на сайт, Дзен и Сетка.',
+    order: 8
   }
 ];

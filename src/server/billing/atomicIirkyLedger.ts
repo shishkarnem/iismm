@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import { pgQuery } from '../db/postgres';
 import { ensureQueueAndBillingSchema } from '../scheduler/queueSchema';
 import {
@@ -6,6 +7,80 @@ import {
   syncLocalBalanceSnapshot,
   syncLocalTransactionAndNotify
 } from './billingSyncHelper';
+
+const userBillingQueues = new Map<string, Promise<void>>();
+const billingLockStorage = new AsyncLocalStorage<Set<string>>();
+
+/**
+ * Serializes balance settlement, live balance snapshot reading, and Telegram
+ * report notifications per userId so concurrent scenario runs report strictly
+ * sequential balances instead of interleaved or identical snapshots.
+ * Re-entrant for the same async context so nested ledger calls never deadlock.
+ */
+export async function withUserBillingLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const cleanUid = String(userId || '').trim() || 'anonymous';
+  const heldLocks = billingLockStorage.getStore();
+  if (heldLocks?.has(cleanUid)) {
+    return fn();
+  }
+
+  const prevChain = userBillingQueues.get(cleanUid) || Promise.resolve();
+  let releaseNext!: () => void;
+  const nextGate = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  const chained = prevChain.then(() => nextGate, () => nextGate);
+  userBillingQueues.set(cleanUid, chained);
+
+  try {
+    await prevChain.catch(() => null);
+    const nextHeld = new Set(heldLocks || []);
+    nextHeld.add(cleanUid);
+    return await billingLockStorage.run(nextHeld, fn);
+  } finally {
+    releaseNext();
+    if (userBillingQueues.get(cleanUid) === chained) {
+      userBillingQueues.delete(cleanUid);
+    }
+  }
+}
+
+export function formatScenarioBalanceLine(
+  info?:
+    | number
+    | {
+        balance?: number;
+        availableBalance?: number;
+        settledBalance?: number;
+        activeHeldAmount?: number;
+      }
+): string {
+  if (info === undefined || info === null) {
+    return 'Остаток баланса: без изменений Иирок';
+  }
+  if (typeof info === 'number') {
+    if (!Number.isFinite(info)) return 'Остаток баланса: без изменений Иирок';
+    return `Остаток баланса: ${Math.max(0, Math.round(info))} Иирок`;
+  }
+  const available =
+    info.availableBalance !== undefined
+      ? info.availableBalance
+      : info.balance;
+  if (available === undefined || available === null || !Number.isFinite(Number(available))) {
+    return 'Остаток баланса: без изменений Иирок';
+  }
+  const availNum = Math.max(0, Math.round(Number(available)));
+  const activeHeld = Math.max(0, Math.round(Number(info.activeHeldAmount || 0)));
+  const settledNum =
+    info.settledBalance !== undefined && Number.isFinite(Number(info.settledBalance))
+      ? Math.max(0, Math.round(Number(info.settledBalance)))
+      : availNum + activeHeld;
+
+  if (activeHeld > 0) {
+    return `Остаток баланса: ${settledNum} Иирок (ещё ${activeHeld} в резерве параллельных запусков, доступно: ${availNum} Иирок)`;
+  }
+  return `Остаток баланса: ${availNum} Иирок`;
+}
 
 export interface ReserveHoldParams {
   idempotencyKey: string;
@@ -37,10 +112,21 @@ export interface SettleHoldResult {
   error?: string;
 }
 
-function toSnapshot(row: any, userId: string): SyncedUserBalanceSnapshot {
+function toSnapshot(row: any, userId: string, activeHeldOverride?: number): SyncedUserBalanceSnapshot {
+  const balance = Number(row?.new_balance ?? row?.balance ?? 0);
+  const activeHeldAmount = Math.max(
+    0,
+    Number(
+      activeHeldOverride !== undefined
+        ? activeHeldOverride
+        : (row?.active_held_amount ?? 0)
+    )
+  );
   return {
     userId,
-    balance: Number(row?.new_balance ?? row?.balance ?? 0),
+    balance,
+    activeHeldAmount,
+    settledBalance: balance + activeHeldAmount,
     balance_free: Number(row?.new_balance_free ?? row?.balance_free ?? 0),
     balance_pay: Number(row?.new_balance_pay ?? row?.balance_pay ?? 0),
     balance_start: Number(row?.new_balance_start ?? row?.balance_start ?? 0),
@@ -69,7 +155,8 @@ export async function getLiveUserBalancePg(userId: string): Promise<{
        GREATEST(0, COALESCE(balance_admin, 0)) AS balance_admin,
        GREATEST(0, COALESCE(balance_pay, 0))   AS balance_pay,
        COALESCE(balance_cost, 0)               AS balance_cost,
-       balance_time
+       balance_time,
+       COALESCE((SELECT SUM(held_amount) FROM balance_holds WHERE user_id = users.id AND status = 'held'), 0)::INT8 AS active_held_amount
      FROM users WHERE id = $1 LIMIT 1`,
     [cleanUid],
     { safeMode: false, retries: 2 }
@@ -84,6 +171,7 @@ export async function getLiveUserBalancePg(userId: string): Promise<{
     Number(row.balance_ref || 0) +
     Number(row.balance_admin || 0);
   const balance = balance_free + Number(row.balance_pay || 0);
+  const activeHeldAmount = Math.max(0, Number(row.active_held_amount || 0));
 
   return {
     found: true,
@@ -91,6 +179,8 @@ export async function getLiveUserBalancePg(userId: string): Promise<{
     snapshot: {
       userId: cleanUid,
       balance,
+      activeHeldAmount,
+      settledBalance: balance + activeHeldAmount,
       balance_free,
       balance_pay: Number(row.balance_pay || 0),
       balance_start: Number(row.balance_start || 0),
@@ -208,7 +298,8 @@ export async function reserveIirkyHold(params: ReserveHoldParams): Promise<Reser
       (SELECT balance_tarif FROM upd_user) AS new_balance_tarif,
       (SELECT balance_admin FROM upd_user) AS new_balance_admin,
       (SELECT balance_cost FROM upd_user) AS new_balance_cost,
-      (SELECT balance_time FROM upd_user) AS new_balance_time
+      (SELECT balance_time FROM upd_user) AS new_balance_time,
+      COALESCE((SELECT SUM(held_amount) FROM balance_holds WHERE user_id = $2 AND status = 'held'), 0)::INT8 AS prev_held_amount
   `;
 
   const res = await pgQuery<any>(
@@ -244,7 +335,8 @@ export async function reserveIirkyHold(params: ReserveHoldParams): Promise<Reser
   const wasDuplicate = Boolean(row.was_duplicate);
   let snapshot: SyncedUserBalanceSnapshot | undefined;
   if (!wasDuplicate && row.new_balance !== null && row.new_balance !== undefined) {
-    snapshot = toSnapshot(row, cleanUid);
+    const totalActiveHeld = Math.max(0, Number(row.prev_held_amount || 0)) + Number(row.held_amount || requestedAmount);
+    snapshot = toSnapshot(row, cleanUid, totalActiveHeld);
     await syncLocalBalanceSnapshot(snapshot);
   } else {
     const live = await getLiveUserBalancePg(cleanUid);
@@ -276,6 +368,7 @@ export async function settleIirkyHold(params: {
   description: string;
   comment?: string;
   notify?: boolean;
+  telegramNotify?: boolean;
 }): Promise<SettleHoldResult> {
   await ensureQueueAndBillingSchema();
 
@@ -303,7 +396,8 @@ export async function settleIirkyHold(params: {
       cost: actualCost,
       description: params.description,
       comment: params.comment,
-      notify: params.notify
+      notify: params.notify,
+      telegramNotify: params.telegramNotify
     });
   }
 
@@ -421,7 +515,8 @@ export async function settleIirkyHold(params: {
       (SELECT balance_tarif FROM upd_user) AS new_balance_tarif,
       (SELECT balance_admin FROM upd_user) AS new_balance_admin,
       (SELECT balance_cost FROM upd_user) AS new_balance_cost,
-      (SELECT balance_time FROM upd_user) AS new_balance_time
+      (SELECT balance_time FROM upd_user) AS new_balance_time,
+      COALESCE((SELECT SUM(held_amount) FROM balance_holds WHERE user_id = $5 AND status = 'held' AND hold_id <> $1), 0)::INT8 AS active_held_amount
   `;
 
   const res = await pgQuery<any>(
@@ -464,7 +559,9 @@ export async function settleIirkyHold(params: {
       description: String(params.description || 'Запуск сценария'),
       comment: params.comment,
       createdAt: nowIso,
-      notify: params.notify
+      notify: params.notify,
+      telegramNotify: params.telegramNotify ?? (params.notify !== false),
+      newBalance: snapshot.settledBalance ?? snapshot.balance
     });
   }
 
@@ -532,7 +629,8 @@ export async function releaseIirkyHold(holdId?: string, userId?: string): Promis
       balance_tarif AS new_balance_tarif,
       balance_admin AS new_balance_admin,
       balance_cost AS new_balance_cost,
-      balance_time AS new_balance_time
+      balance_time AS new_balance_time,
+      COALESCE((SELECT SUM(held_amount) FROM balance_holds WHERE user_id = upd_user.id AND status = 'held' AND hold_id <> $1), 0)::INT8 AS active_held_amount
     FROM upd_user
   `;
 
@@ -562,6 +660,7 @@ export async function chargeDirectAtomicIirky(params: {
   description: string;
   comment?: string;
   notify?: boolean;
+  telegramNotify?: boolean;
 }): Promise<SettleHoldResult> {
   await ensureQueueAndBillingSchema();
   const cleanUid = String(params.userId || '').trim();
@@ -643,7 +742,8 @@ export async function chargeDirectAtomicIirky(params: {
       (SELECT balance_tarif FROM upd_user) AS new_balance_tarif,
       (SELECT balance_admin FROM upd_user) AS new_balance_admin,
       (SELECT balance_cost FROM upd_user) AS new_balance_cost,
-      (SELECT balance_time FROM upd_user) AS new_balance_time
+      (SELECT balance_time FROM upd_user) AS new_balance_time,
+      COALESCE((SELECT SUM(held_amount) FROM balance_holds WHERE user_id = $2 AND status = 'held'), 0)::INT8 AS active_held_amount
   `;
 
   const res = await pgQuery<any>(
@@ -670,7 +770,9 @@ export async function chargeDirectAtomicIirky(params: {
       description: params.description,
       comment: params.comment,
       createdAt: nowIso,
-      notify: params.notify
+      notify: params.notify,
+      telegramNotify: params.telegramNotify ?? (params.notify !== false),
+      newBalance: snap.settledBalance ?? snap.balance
     });
   }
 

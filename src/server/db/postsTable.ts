@@ -24,6 +24,7 @@ export function initPostsTable(db: Database) {
       audio_performer TEXT,
       protect_content INTEGER DEFAULT 0,
       link_preview_enabled INTEGER DEFAULT 1,
+      link_preview_above_text INTEGER DEFAULT 0,
       include_title_in_post INTEGER DEFAULT 0,
       inline_buttons_json TEXT,
       status TEXT DEFAULT 'draft',
@@ -52,13 +53,13 @@ export function initPostsTable(db: Database) {
   const cols = [
     'slug TEXT', 'desc TEXT', 'content TEXT', 'inline_buttons_json TEXT',
     "audio_format TEXT DEFAULT 'audio'", 'audio_title TEXT', 'audio_performer TEXT',
-    'protect_content INTEGER DEFAULT 0', 'link_preview_enabled INTEGER DEFAULT 1', 'include_title_in_post INTEGER DEFAULT 0',
+    'protect_content INTEGER DEFAULT 0', 'link_preview_enabled INTEGER DEFAULT 1', 'link_preview_above_text INTEGER DEFAULT 0', 'include_title_in_post INTEGER DEFAULT 0',
     'is_post_of_day INTEGER DEFAULT 0', 'post_of_day_date TEXT', 'format TEXT DEFAULT "photo"',
     'tag TEXT DEFAULT "Пост"', 'read_time TEXT DEFAULT "5 мин"', 'date_str TEXT',
     'author_name TEXT', 'author_avatar TEXT', 'author_role TEXT',
     'views_count INTEGER DEFAULT 0', 'likes_count INTEGER DEFAULT 0', 'shares_count INTEGER DEFAULT 0',
     'image_url TEXT', 'video_url TEXT', 'album_json TEXT',
-    'is_promoted INTEGER DEFAULT 0', 'promoted_at TEXT'
+    'is_promoted INTEGER DEFAULT 0', 'promoted_at TEXT', 'is_pinned INTEGER DEFAULT 0'
   ];
   for (const c of cols) {
     try { db.run(`ALTER TABLE posts ADD COLUMN ${c};`); } catch (e) {}

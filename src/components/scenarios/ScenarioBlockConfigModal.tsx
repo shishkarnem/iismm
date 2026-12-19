@@ -1,37 +1,18 @@
 import React from 'react';
 import {
-  Settings2,
-  X,
-  HelpCircle,
-  Sparkles,
-  Trash2,
-  Play,
-  Eye,
-  Loader2,
-  Check,
-  AlertTriangle,
-  Plus,
-  Square
+  Settings2, X, HelpCircle, Sparkles, Trash2, Play, Eye,
+  Loader2, Check, Plus, Square, RefreshCw
 } from 'lucide-react';
 import {
-  Scenario,
-  Channel,
-  WorkflowNode,
-  ScenarioNodeTestRecord,
-  ScenarioTestProgressState
+  Scenario, Channel, WorkflowNode, ScenarioNodeTestRecord, ScenarioTestProgressState
 } from '../../types';
 import {
-  ScenarioImageNodeConfig,
-  isScenarioImageNodeType,
-  computeScenarioImageCost,
-  buildScenarioImageSubtitle,
-  ScenarioImageCosts
+  ScenarioImageNodeConfig, isScenarioImageNodeType,
+  computeScenarioImageCost, buildScenarioImageSubtitle, ScenarioImageCosts
 } from './ScenarioImageNodeConfig';
 import {
-  getDynamicNodeCost,
-  getScenarioActiveFormat,
-  scenarioHasV2MediaInChain,
-  resolveNodeDef
+  getDynamicNodeCost, getScenarioActiveFormat, getScenarioStoredFormat,
+  scenarioHasV2MediaInChain, resolveNodeDef
 } from './scenarioDefinitions';
 import { DataHandoffSection } from './views/config/DataHandoffSection';
 import { RichBlocksConfig } from './views/config/RichBlocksConfig';
@@ -48,11 +29,19 @@ import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveAction
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { TriggerScheduleConfig } from './schedule/TriggerScheduleConfig';
 import { BeautyPostConfig } from './styling/BeautyPostConfig';
+import { ParserWebhookAndRewriteConfig } from './parser/ParserWebhookAndRewriteConfig';
+import { TriggerRssFeedConfig } from './rss/TriggerRssFeedConfig';
+import { ScenarioMediaPreview } from './parser/ScenarioMediaPreview';
 import MarkdownRenderer from '../MarkdownRenderer';
 import {
   hasConfiguredV2BeautyStep,
   V2_LAYOUT_PRESETS
 } from '../../shared/beautyPostPresets';
+import {
+  STARTER_TRIGGER_OPTIONS,
+  StarterTriggerType,
+  isStarterTriggerType
+} from '../../shared/scenarios/starterTriggerBuilder';
 
 interface ScenarioBlockConfigModalProps {
   isOpen: boolean;
@@ -67,9 +56,11 @@ interface ScenarioBlockConfigModalProps {
   dbTestResults: Record<string, ScenarioNodeTestRecord>;
   onClose: () => void;
   onUpdateNode: (nodeId: string, updater: (node: WorkflowNode) => WorkflowNode, immediateSave?: boolean) => void;
+  onReplaceStarterTrigger?: (nodeId: string, nextType: StarterTriggerType) => void;
   onOpenImageConstructor: () => void;
   onOpenTestChoice: (node: WorkflowNode) => void;
   onOpenResultModal: (node: WorkflowNode) => void;
+  onToggleScenarioEnabled?: (scenarioId: string, nextEnabled: boolean) => Promise<boolean> | void;
   onStopTest?: () => void;
   onOpenHelp: (e: React.MouseEvent, key: string, title: string, fallbackText: string) => void;
 }
@@ -94,9 +85,11 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
   dbTestResults,
   onClose,
   onUpdateNode,
+  onReplaceStarterTrigger,
   onOpenImageConstructor,
   onOpenTestChoice,
   onOpenResultModal,
+  onToggleScenarioEnabled,
   onStopTest,
   onOpenHelp
 }) => {
@@ -106,11 +99,15 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
   if (!isOpen || !selectedNode) return null;
 
   const scenarioFormat = getScenarioActiveFormat(currentScenario);
-  const isUnderDev = Boolean(selectedNode.isUnderDevelopment || selectedNode.type === 'ai_rewrite');
+  const isUnderDev = Boolean(selectedNode.isUnderDevelopment);
   const nodeCost = getDynamicNodeCost(selectedNode, costs, currentScenario);
   const savedRecord = dbTestResults?.[selectedNode.id];
   const hasDbResult = Boolean(savedRecord);
   const def = resolveNodeDef(selectedNode.type);
+  const isStarterNode = Boolean(
+    onReplaceStarterTrigger &&
+      (currentScenario.nodes?.[0]?.id === selectedNode.id || isStarterTriggerType(selectedNode.type))
+  );
 
   const updateConfig = (patch: Record<string, any>, immediateSave = true) => {
     onUpdateNode(
@@ -161,7 +158,10 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                 <UnboxedMetaLine
                   items={[
                     def?.categoryTitle || 'Шаг сценария',
-                    `Формат ${scenarioFormat === 'rich' ? 'Rich' : 'v2'}`,
+                    (() => {
+                      const sf = getScenarioStoredFormat(currentScenario);
+                      return sf === 'auto' ? 'Формат Авто' : sf === 'rich' ? 'Формат Rich' : 'Формат v2';
+                    })(),
                     isUnderDev ? 'В разработке' : formatCostLabel(nodeCost),
                     'Сохраняется автоматически'
                   ]}
@@ -200,6 +200,64 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
 
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 min-h-0 min-w-0 text-[14px]">
+            {/* Starter Trigger Type Switcher */}
+            {isStarterNode && onReplaceStarterTrigger && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <span className="p-1.5 rounded-lg bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-pink-500 text-white shrink-0 mt-0.5">
+                    <RefreshCw size={15} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900">
+                      Заменить стартовый блок триггера
+                    </div>
+                    <p className="text-slate-700 leading-snug break-words">
+                      Стартовый шаг нельзя удалить, но его можно переключить на любой другой источник запуска без потери связей и настроек других блоков.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {STARTER_TRIGGER_OPTIONS.map((opt) => {
+                    const isCurrent = selectedNode.type === opt.type;
+                    return (
+                      <button
+                        key={opt.type}
+                        type="button"
+                        onClick={() => {
+                          if (!isCurrent) {
+                            onReplaceStarterTrigger(selectedNode.id, opt.type);
+                          }
+                        }}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer min-w-0 ${
+                          isCurrent
+                            ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-transparent shadow-sm'
+                            : 'bg-white/85 hover:bg-white border-pink-300 text-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="truncate">{opt.title}</span>
+                          <span
+                            className={`text-[14px] shrink-0 font-bold ${
+                              isCurrent ? 'text-white' : 'text-pink-700'
+                            }`}
+                          >
+                            {isCurrent ? 'Выбран' : opt.badge}
+                          </span>
+                        </div>
+                        <div
+                          className={`mt-1 leading-snug break-words ${
+                            isCurrent ? 'text-white/95' : 'text-slate-700'
+                          }`}
+                        >
+                          {opt.description}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Collapsible Step-to-Step Data Handoff */}
             {!isUnderDev && (
               <DataHandoffSection
@@ -219,10 +277,38 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
               />
             )}
 
+            {/* Trigger Telegram Webhook & AI Rewrite (2/3 Iirky) */}
+            {(selectedNode.type === 'trigger_telegram_webhook' || selectedNode.type === 'ai_rewrite') && (
+              <ParserWebhookAndRewriteConfig
+                selectedNode={selectedNode}
+                currentScenario={currentScenario}
+                channels={channels}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Trigger External RSS Feed (0 or 2 Iirky with AI pick) */}
+            {selectedNode.type === 'trigger_rss_feed' && (
+              <TriggerRssFeedConfig
+                config={selectedNode.config || {}}
+                activeUserId={activeUserId}
+                scenarioId={currentScenario.id}
+                scenarioEnabled={currentScenario.enabled !== false}
+                scenarioCategory={currentScenario.topicCategory || currentScenario.category}
+                targetChannels={currentScenario.targetChannels}
+                onToggleScenarioEnabled={onToggleScenarioEnabled}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
             {/* Trigger Manual */}
             {selectedNode.type === 'trigger_manual' && (
-              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 text-slate-800">
-                Запускает цепочку вручную при нажатии кнопки запуска сценария или тестирования.
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 text-slate-800 space-y-1.5 text-[14px]">
+                <p className="font-semibold text-slate-900">Ручной запуск сценария</p>
+                <p>
+                  Нажмите «Запуск» на верхней панели для обычного прогона цепочки или «Свой запуск», чтобы передать свой текст, выбрать формат (v2 или Rich) и прикрепить до 10 медиафайлов (загрузка, ссылка или галерея).
+                </p>
               </div>
             )}
 
@@ -283,12 +369,13 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       messageFormat={scenarioFormat}
                       hasMediaAttachment={hasV2Media}
                       selectedStyleId={
+                        !selectedNode.config?.postStyleId ||
                         selectedNode.config?.postStyleId === 'none'
                           ? 'none'
                           : matchedStyle?.id ||
                             selectedNode.config?.postStyleId ||
                             selectedNode.config?.postStyle ||
-                            formatStyles[0].id
+                            'none'
                       }
                       onSelectStyleId={(styleId, styleTitle) => {
                         if (styleId === 'none') {
@@ -298,7 +385,7 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                               postStyle: 'Не выбрано',
                               styleDesc: '',
                               stylePromptOverride: '',
-                              messageFormat: scenarioFormat
+                              messageFormat: selectedNode.config?.messageFormat === 'auto' ? 'auto' : scenarioFormat
                             },
                             true
                           );
@@ -314,7 +401,7 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                             postStyle: st?.title || styleTitle || styleId,
                             styleDesc: resolvedPrompt,
                             stylePromptOverride: resolvedPrompt,
-                            messageFormat: scenarioFormat
+                            messageFormat: selectedNode.config?.messageFormat === 'auto' ? 'auto' : scenarioFormat
                           },
                           true
                         );
@@ -325,18 +412,18 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                           {
                             styleDesc: promptTxt,
                             stylePromptOverride: promptTxt,
-                            messageFormat: scenarioFormat
+                            messageFormat: selectedNode.config?.messageFormat === 'auto' ? 'auto' : scenarioFormat
                           },
                           false
                         )
                       }
                       promptValue={selectedNode.config?.userPrompt || ''}
                       onPromptValueChange={(val) =>
-                        updateConfig({ userPrompt: val, messageFormat: scenarioFormat }, false)
+                        updateConfig({ userPrompt: val, messageFormat: selectedNode.config?.messageFormat === 'auto' ? 'auto' : scenarioFormat }, false)
                       }
                       maxChars={currentMaxChars}
                       onMaxCharsChange={(chars) =>
-                        updateConfig({ maxChars: chars, maxCharsV2: scenarioFormat === 'v2' ? chars : selectedNode.config?.maxCharsV2, messageFormat: scenarioFormat }, true)
+                        updateConfig({ maxChars: chars, maxCharsV2: scenarioFormat === 'v2' ? chars : selectedNode.config?.maxCharsV2, messageFormat: selectedNode.config?.messageFormat === 'auto' ? 'auto' : scenarioFormat }, true)
                       }
                       uniquenessMemoryCount={Number(
                         selectedNode.config?.uniquenessMemoryCount ?? 10
@@ -411,66 +498,132 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       })()}
 
                     {scenarioFormat === 'v2' && (
-                      <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedNode.config?.linkPreviewEnabled !== false}
-                          onChange={(e) =>
-                            updateConfig({ linkPreviewEnabled: e.target.checked }, true)
-                          }
-                          className="w-4 h-4 rounded border-pink-300 text-pink-600 cursor-pointer shrink-0"
-                        />
-                        <span className="font-semibold text-slate-900">
-                          Показывать превью первой внешней ссылки в посте Telegram
-                        </span>
-                      </label>
+                      <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300 space-y-2.5">
+                        <label className="flex items-center gap-2.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedNode.config?.linkPreviewEnabled !== false}
+                            onChange={(e) =>
+                              updateConfig({ linkPreviewEnabled: e.target.checked }, true)
+                            }
+                            className="w-4 h-4 accent-pink-600 rounded border-pink-300 text-pink-600 cursor-pointer shrink-0"
+                          />
+                          <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+                            Показывать предпоказ ссылки в постах
+                          </span>
+                        </label>
+                        {selectedNode.config?.linkPreviewEnabled !== false && (
+                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                            <span className="text-[14px] text-slate-700">Расположение превью:</span>
+                            <button
+                              type="button"
+                              onClick={() => updateConfig({ linkPreviewAboveText: true }, true)}
+                              className={`px-3 py-1 rounded-xl text-[14px] font-semibold transition-all cursor-pointer ${
+                                selectedNode.config?.linkPreviewAboveText === true
+                                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white shadow-xs'
+                                  : 'bg-white/75 border border-pink-300/80 text-slate-800 hover:border-pink-400'
+                              }`}
+                            >
+                              Сверху поста
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateConfig({ linkPreviewAboveText: false }, true)}
+                              className={`px-3 py-1 rounded-xl text-[14px] font-semibold transition-all cursor-pointer ${
+                                selectedNode.config?.linkPreviewAboveText !== true
+                                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white shadow-xs'
+                                  : 'bg-white/75 border border-pink-300/80 text-slate-800 hover:border-pink-400'
+                              }`}
+                            >
+                              Снизу поста
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
               })()}
 
             {/* Rich & Fast AI Blocks */}
-            <RichBlocksConfig
-              selectedNode={selectedNode}
-              currentScenario={currentScenario}
-              costs={costs}
-              activeUserId={activeUserId}
-              userBalance={userBalance}
-              onUpdateConfig={updateConfig}
-              onOpenImageConstructor={onOpenImageConstructor}
-            />
+            {(() => {
+              const upstreamSourcePhotoUrls = Array.from(
+                new Set(
+                  (currentScenario.nodes || [])
+                    .filter(
+                      (n) =>
+                        n.type === 'trigger_rss_feed' ||
+                        n.type === 'trigger_telegram_webhook'
+                    )
+                    .flatMap((n) => {
+                      const out = dbTestResults?.[n.id]?.output || {};
+                      const arr = [
+                        ...(Array.isArray(out.originalRssMediaUrls) ? out.originalRssMediaUrls : []),
+                        ...(Array.isArray(out.originalSourcePhotoUrls) ? out.originalSourcePhotoUrls : []),
+                        ...(Array.isArray(out.imageUrls) ? out.imageUrls : []),
+                        ...(out.imageUrl ? [out.imageUrl] : [])
+                      ];
+                      return arr.filter(
+                        (u: any) =>
+                          typeof u === 'string' &&
+                          u.trim() &&
+                          !/\.(mp4|mov|webm|m4v|mp3|ogg|wav|pdf|zip|doc|docx)(\?|$)/i.test(u)
+                      );
+                    })
+                )
+              );
 
-            {/* Unified Image Generation Block (1-to-1 with ImageBuilderModal + 791) */}
-            {isScenarioImageNodeType(selectedNode.type) && (
-              <ScenarioImageNodeConfig
-                config={selectedNode.config || {}}
-                nodeType={selectedNode.type}
-                scenarioFormat={scenarioFormat}
-                costs={costs}
-                activeUserId={activeUserId}
-                userBalance={userBalance}
-                onOpenConstructor={onOpenImageConstructor}
-                onOpenHelp={onOpenHelp}
-                onUpdateConfig={(patch, immediateSave = true) => {
-                  onUpdateNode(
-                    selectedNode.id,
-                    (n) => {
-                      const mergedConfig = { ...(n.config || {}), ...patch };
-                      return {
-                        ...n,
-                        config: mergedConfig,
-                        cost: computeScenarioImageCost({ type: n.type, config: mergedConfig }, costs),
-                        subtitle: buildScenarioImageSubtitle(
-                          { type: n.type, config: mergedConfig },
-                          scenarioFormat
-                        )
-                      };
-                    },
-                    immediateSave
-                  );
-                }}
-              />
-            )}
+              return (
+                <>
+                  <RichBlocksConfig
+                    selectedNode={selectedNode}
+                    currentScenario={currentScenario}
+                    costs={costs}
+                    activeUserId={activeUserId}
+                    userBalance={userBalance}
+                    dbTestResults={dbTestResults}
+                    sourcePreviewUrls={upstreamSourcePhotoUrls}
+                    onUpdateConfig={updateConfig}
+                    onOpenImageConstructor={onOpenImageConstructor}
+                  />
+
+                  {/* Unified Image Generation Block (1-to-1 with ImageBuilderModal + 791) */}
+                  {isScenarioImageNodeType(selectedNode.type) && (
+                    <ScenarioImageNodeConfig
+                      key={selectedNode.id}
+                      config={selectedNode.config || {}}
+                      nodeType={selectedNode.type}
+                      lastOutput={savedRecord?.output}
+                      sourcePreviewUrls={upstreamSourcePhotoUrls}
+                      scenarioFormat={scenarioFormat}
+                      costs={costs}
+                      activeUserId={activeUserId}
+                      userBalance={userBalance}
+                      onOpenConstructor={onOpenImageConstructor}
+                      onOpenHelp={onOpenHelp}
+                      onUpdateConfig={(patch, immediateSave = true) => {
+                        onUpdateNode(
+                          selectedNode.id,
+                          (n) => {
+                            const mergedConfig = { ...(n.config || {}), ...patch };
+                            return {
+                              ...n,
+                              config: mergedConfig,
+                              cost: computeScenarioImageCost({ type: n.type, config: mergedConfig }, costs),
+                              subtitle: buildScenarioImageSubtitle(
+                                { type: n.type, config: mergedConfig },
+                                scenarioFormat
+                              )
+                            };
+                          },
+                          immediateSave
+                        );
+                      }}
+                    />
+                  )}
+                </>
+              );
+            })()}
 
             {/* V2 Media Attachments & Inline Buttons */}
             <V2AndButtonsConfig
@@ -490,19 +643,6 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
               channels={channels}
               onUpdateConfig={updateConfig}
             />
-
-            {/* AI Rewrite -> Under Development */}
-            {selectedNode.type === 'ai_rewrite' && (
-              <div className="p-4 rounded-2xl bg-orange-100/80 border border-orange-300 space-y-1.5 text-slate-900">
-                <div className="flex items-center gap-2 font-bold">
-                  <AlertTriangle size={18} className="text-orange-600 shrink-0" />
-                  <span>Блок «Рерайт и уникализация» в разработке</span>
-                </div>
-                <p className="leading-relaxed">
-                  Поддержка безопасного чтения внешних ссылок нейросетью готовится к запуску — блок временно отключен и не списывает баланс.
-                </p>
-              </div>
-            )}
 
             {/* Legacy Format Media compatibility */}
             {selectedNode.type === 'format_media' &&
@@ -594,9 +734,7 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                       label="Текст подписи канала"
                       value={selectedNode.config?.signature || ''}
                       onChange={(val) => updateConfig({ signature: val }, false)}
-                      onBlur={() =>
-                        updateConfig({ signature: selectedNode.config?.signature || '' }, true)
-                      }
+                      onBlur={() => updateConfig({ signature: selectedNode.config?.signature || '' }, true)}
                       minRows={2}
                       showClearButton
                       placeholder={`Подписывайтесь на [${chName}](${chLink})`}
@@ -612,29 +750,14 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                             variant="vivid"
                             icon={<Check size={15} />}
                             label="Стандартная подпись"
-                            onClick={() => {
-                              const stdSig = `Подписывайтесь на [${chName}](${chLink}) · наш бот [@IIrkiBot](https://t.me/IIrkiBot)`;
-                              updateConfig({ signature: stdSig }, true);
-                            }}
+                            onClick={() => updateConfig({ signature: `Подписывайтесь на [${chName}](${chLink}) · наш бот [@IIrkiBot](https://t.me/IIrkiBot)` }, true)}
                           />
                         </div>
                       }
                     />
                     <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
-                      <input
-                        type="text"
-                        value={anchorLabel}
-                        onChange={(e) => setAnchorLabel(e.target.value)}
-                        placeholder="Текст ссылки (например: Наш бот)"
-                        className="bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-slate-900 min-w-0"
-                      />
-                      <input
-                        type="url"
-                        value={anchorUrl}
-                        onChange={(e) => setAnchorUrl(e.target.value)}
-                        placeholder="https://t.me/IIrkiBot"
-                        className="bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-mono text-slate-900 min-w-0"
-                      />
+                      <input type="text" value={anchorLabel} onChange={(e) => setAnchorLabel(e.target.value)} placeholder="Текст ссылки (например: Наш бот)" className="bg-white/85 border border-pink-300 rounded-xl px-3 py-2 text-slate-900 min-w-0" />
+                      <input type="url" value={anchorUrl} onChange={(e) => setAnchorUrl(e.target.value)} placeholder="https://t.me/IIrkiBot" className="bg-white/85 border border-pink-300 rounded-xl px-3 py-2 font-mono text-slate-900 min-w-0" />
                       <ResponsiveActionBtn
                         variant="outline"
                         icon={<Plus size={15} />}
@@ -645,8 +768,7 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                           const rawU = anchorUrl.trim() || chLink;
                           const cleanU = /^https?:\/\//i.test(rawU) ? rawU : `https://${rawU}`;
                           const cur = String(selectedNode.config?.signature || '').trim();
-                          const nextSig = cur ? `${cur} · [${lbl}](${cleanU})` : `[${lbl}](${cleanU})`;
-                          updateConfig({ signature: nextSig }, true);
+                          updateConfig({ signature: cur ? `${cur} · [${lbl}](${cleanU})` : `[${lbl}](${cleanU})` }, true);
                           setAnchorLabel('');
                           setAnchorUrl('');
                         }}
@@ -688,33 +810,15 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
               };
               return (
                 <div className="pt-1 space-y-2.5 text-[14px]">
-                  <div className="font-bold text-slate-900">
-                    Пауза перед следующим шагом (часов и минут)
-                  </div>
+                  <div className="font-bold text-slate-900">Пауза перед следующим шагом (часов и минут)</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block font-bold text-slate-800 mb-1">Часов (0–24)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={24}
-                        value={curHours}
-                        onChange={(e) => applyHM(parseInt(e.target.value, 10) || 0, curMins, false)}
-                        onBlur={() => applyHM(curHours, curMins, true)}
-                        className="w-full bg-white/85 border border-pink-300 rounded-xl px-3.5 py-2 font-bold text-slate-900 text-[14px]"
-                      />
+                      <input type="number" min={0} max={24} value={curHours} onChange={(e) => applyHM(parseInt(e.target.value, 10) || 0, curMins, false)} onBlur={() => applyHM(curHours, curMins, true)} className="w-full bg-white/85 border border-pink-300 rounded-xl px-3.5 py-2 font-bold text-slate-900 text-[14px]" />
                     </div>
                     <div>
                       <label className="block font-bold text-slate-800 mb-1">Минут (0–59)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={59}
-                        value={curMins}
-                        onChange={(e) => applyHM(curHours, parseInt(e.target.value, 10) || 0, false)}
-                        onBlur={() => applyHM(curHours, curMins, true)}
-                        className="w-full bg-white/85 border border-pink-300 rounded-xl px-3.5 py-2 font-bold text-slate-900 text-[14px]"
-                      />
+                      <input type="number" min={0} max={59} value={curMins} onChange={(e) => applyHM(curHours, parseInt(e.target.value, 10) || 0, false)} onBlur={() => applyHM(curHours, curMins, true)} className="w-full bg-white/85 border border-pink-300 rounded-xl px-3.5 py-2 font-bold text-slate-900 text-[14px]" />
                     </div>
                   </div>
                   <div className="text-slate-700 font-medium">
@@ -739,113 +843,100 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
             )}
 
             {/* Collapsible Last Saved Test Result Preview */}
-            {hasDbResult && savedRecord?.output && (
-              <CollapsibleSection
-                title="Последний результат теста"
-                summary={
-                  savedRecord.testedAt
-                    ? `Обновлено: ${new Date(savedRecord.testedAt).toLocaleString('ru-RU')} · Списано: ${savedRecord.cost || 0} Иирок`
-                    : `Списано: ${savedRecord.cost || 0} Иирок`
-                }
-                icon={<Eye size={16} />}
-                defaultOpen={false}
-              >
-                <div className="space-y-2 text-slate-800">
-                  {(savedRecord.output.topic || savedRecord.output.title) && (
-                    <div className="font-bold text-slate-900 break-words">
-                      {savedRecord.output.topic || savedRecord.output.title}
+            {hasDbResult && savedRecord?.output && (() => {
+              const outAny = savedRecord.output as any;
+              const rawTitle = String(outAny.topic || outAny.title || '').trim();
+              const rawContent = String(outAny.text || outAny.parsedText || '').trim();
+              const plainSnippet = String(outAny.parsedText || rawContent)
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/[#>*_`\[\]()]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              const resolvedFmt: 'rich' | 'v2' =
+                (outAny.format ||
+                  outAny.messageFormat ||
+                  outAny.detectedFormat ||
+                  selectedNode.config?.messageFormat ||
+                  currentScenario.messageFormat) === 'rich'
+                  ? 'rich'
+                  : 'v2';
+
+              return (
+                <CollapsibleSection
+                  title="Последний результат теста"
+                  summary={savedRecord.testedAt ? `Обновлено: ${new Date(savedRecord.testedAt).toLocaleString('ru-RU')} · Списано: ${savedRecord.cost || 0} Иирок` : `Списано: ${savedRecord.cost || 0} Иирок`}
+                  icon={<Eye size={16} />}
+                  defaultOpen={false}
+                  collapsedPreview={
+                    <div className="space-y-1.5 text-[14px] text-slate-800">
+                      {rawTitle && <div className="font-bold text-slate-900 break-words">{rawTitle}</div>}
+                      {(outAny.pubDateIso || outAny.rssFeedTitle) && (
+                        <div className="text-[14px] text-slate-700 font-medium break-words">
+                          {[outAny.pubDateIso ? `Дата статьи в Rss: ${new Date(outAny.pubDateIso).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} Мск` : '', outAny.rssFeedTitle ? `Лента: ${outAny.rssFeedTitle}` : ''].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                      {plainSnippet && <div className="text-slate-700 line-clamp-2 break-words">{plainSnippet}</div>}
+                      {outAny.selectionReason && <div className="text-pink-700 font-semibold break-words">Выбрано нейросетью: {outAny.selectionReason}</div>}
+                      <ScenarioMediaPreview output={outAny} variant="collapsed" />
                     </div>
-                  )}
-                  {savedRecord.output.text && (() => {
-                    const outAny = savedRecord.output as any;
-                    const fmt =
-                      (outAny.format ||
-                        outAny.messageFormat ||
-                        selectedNode.config?.messageFormat ||
-                        currentScenario.messageFormat) === 'rich'
-                        ? 'rich'
-                        : 'v2';
-                    return (
-                      <div className="break-words max-h-56 overflow-y-auto bg-white/85 p-3 rounded-xl border border-pink-200">
-                        <MarkdownRenderer content={savedRecord.output.text} format={fmt} />
+                  }
+                >
+                  <div className="space-y-3 text-slate-800">
+                    {outAny.selectionReason && (
+                      <div className="p-3 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 space-y-0.5">
+                        <div className="font-bold text-pink-700">
+                          Почему нейросеть выбрала эту статью{outAny.aiCandidatesCount ? ` (из ${outAny.aiCandidatesCount} материалов)` : ''}:
+                        </div>
+                        <div className="break-words">{outAny.selectionReason}</div>
                       </div>
-                    );
-                  })()}
-                  {savedRecord.output.imageUrl && (
-                    <img
-                      src={savedRecord.output.imageUrl}
-                      alt="Результат теста"
-                      className="max-h-44 rounded-xl border border-pink-200 object-contain"
-                    />
-                  )}
-                </div>
-              </CollapsibleSection>
-            )}
+                    )}
+                    {rawTitle && <div className="font-bold text-slate-900 break-words">{rawTitle}</div>}
+                    {(outAny.pubDateIso || outAny.rssFeedTitle) && (
+                      <div className="text-[14px] text-slate-700 font-semibold break-words">
+                        {[outAny.pubDateIso ? `Дата статьи в Rss: ${new Date(outAny.pubDateIso).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} Мск` : '', outAny.rssFeedTitle ? `Источник: ${outAny.rssFeedTitle}` : ''].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
+                    {rawContent && (
+                      <div className="break-words max-h-[420px] overflow-y-auto bg-white/85 p-3 rounded-xl border border-pink-200">
+                        <MarkdownRenderer content={rawContent} format={resolvedFmt} />
+                      </div>
+                    )}
+                    {(outAny.sourceUrl || outAny.postUrl) && (
+                      <div className="text-[14px] break-all">
+                        <a href={outAny.sourceUrl || outAny.postUrl} target="_blank" rel="noreferrer" className="font-bold text-pink-700 hover:underline">
+                          Открыть источник: {outAny.sourceUrl || outAny.postUrl}
+                        </a>
+                      </div>
+                    )}
+                    <ScenarioMediaPreview output={outAny} variant="expanded" />
+                  </div>
+                </CollapsibleSection>
+              );
+            })()}
           </div>
 
-          {/* Fixed Ergonomic Footer */}
           <div className="px-4 sm:px-6 py-3 border-t border-pink-300/75 space-y-2.5 shrink-0 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75">
             {testProgress?.isRunning && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-[14px] font-bold text-pink-700">
-                  <span className="truncate">
-                    {testProgress.statusText || `Работает: ${testProgress.activeNodeTitle}`}
-                  </span>
+                  <span className="truncate">{testProgress.statusText || `Работает: ${testProgress.activeNodeTitle}`}</span>
                   <span className="shrink-0">{testProgress.percent}%</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-white/85 border border-pink-300 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-sky-500 transition-all duration-300"
-                    style={{ width: `${Math.max(5, testProgress.percent)}%` }}
-                  />
+                  <div className="h-full rounded-full bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-sky-500 transition-all duration-300" style={{ width: `${Math.max(5, testProgress.percent)}%` }} />
                 </div>
               </div>
             )}
-
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {isTestingNode && onStopTest ? (
-                  <ResponsiveActionBtn
-                    variant="danger"
-                    showLabelFrom="always"
-                    icon={<Square size={15} fill="currentColor" />}
-                    label="Остановить"
-                    title="Остановить выполнение без списания Иирок"
-                    onClick={onStopTest}
-                  />
+                  <ResponsiveActionBtn variant="danger" showLabelFrom="always" icon={<Square size={15} fill="currentColor" />} label="Остановить" title="Остановить выполнение без списания Иирок" onClick={onStopTest} />
                 ) : (
-                  <ResponsiveActionBtn
-                    variant="vivid"
-                    icon={
-                      isTestingNode ? (
-                        <Loader2 size={16} className="animate-spin" />
-                      ) : (
-                        <Play size={15} fill="white" />
-                      )
-                    }
-                    label="Тестировать"
-                    title="Тестировать этот шаг или цепочку до него"
-                    disabled={isTestingNode || isUnderDev}
-                    onClick={() => onOpenTestChoice(selectedNode)}
-                  />
+                  <ResponsiveActionBtn variant="vivid" icon={isTestingNode ? <Loader2 size={16} className="animate-spin" /> : <Play size={15} fill="white" />} label="Тестировать" title="Тестировать этот шаг или цепочку до него" disabled={isTestingNode || isUnderDev} onClick={() => onOpenTestChoice(selectedNode)} />
                 )}
-
-                <ResponsiveActionBtn
-                  variant="outline"
-                  icon={<Eye size={16} />}
-                  label={hasDbResult ? 'Результат теста' : 'Результат'}
-                  title="Открыть полный результат теста из базы данных"
-                  onClick={() => onOpenResultModal(selectedNode)}
-                />
+                <ResponsiveActionBtn variant="outline" icon={<Eye size={16} />} label={hasDbResult ? 'Результат теста' : 'Результат'} title="Открыть полный результат теста из базы данных" onClick={() => onOpenResultModal(selectedNode)} />
               </div>
-
-              <ResponsiveActionBtn
-                variant="outline"
-                showLabelFrom="always"
-                icon={<Check size={16} />}
-                label="Готово"
-                onClick={onClose}
-              />
+              <ResponsiveActionBtn variant="outline" showLabelFrom="always" icon={<Check size={16} />} label="Готово" onClick={onClose} />
             </div>
           </div>
         </div>

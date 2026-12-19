@@ -1,6 +1,7 @@
 import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { isVideoMediaUrl } from '../../utils/urlUtils';
 import type { InlineButton } from '../../types';
+import { convertWebpToPngIfNeeded } from './v2ApiHelpers';
 
 export const MAX_RICH_MEDIA_ATTACHMENTS = 50;
 
@@ -35,6 +36,33 @@ export function resolveRichPublicBaseUrl(): string {
     return envUrl;
   }
   return 'http://127.0.0.1:3000';
+}
+
+export async function postRichMessageWithRateLimit(
+  url: string,
+  channelKey: string,
+  buildInit: () => RequestInit,
+  timeoutMs: number
+): Promise<any> {
+  const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
+    '../scheduler/concurrencyPools'
+  );
+  return telegramSendSemaphore.run(async () => {
+    await telegramRateGuard.waitTurn(channelKey);
+    const res = await fetch(url, { ...buildInit(), signal: AbortSignal.timeout(timeoutMs) });
+    let data = await res.json().catch(() => null as any);
+    const retrySec =
+      res.status === 429 || data?.error_code === 429 ? extractTelegramRetryAfterSec(data) : null;
+    if (retrySec) {
+      telegramRateGuard.recordRetryAfter(channelKey, retrySec);
+      if (retrySec <= 15) {
+        await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
+        const retryRes = await fetch(url, { ...buildInit(), signal: AbortSignal.timeout(timeoutMs) });
+        data = await retryRes.json().catch(() => null as any);
+      }
+    }
+    return data;
+  });
 }
 
 /**
@@ -79,6 +107,85 @@ export function containsBotApi103Features(markdown: string, mediaArray?: InputRi
  */
 function escapeAttr(val: string): string {
   return String(val || '').replace(/"/g, '&quot;').trim();
+}
+
+export function convertFencedTgBlocksToRich(rawMarkdown: string): string {
+  let md = rawMarkdown || '';
+  md = md.replace(/```tg-gallery\r?\n([\s\S]*?)\r?\n```/gi, (full, body) => {
+    try {
+      const arr = JSON.parse(String(body || '').trim());
+      if (!Array.isArray(arr) || arr.length === 0) return full;
+      const visuals: string[] = [];
+      const extras: string[] = [];
+      for (const el of arr) {
+        const u = toCanonicalRichMediaUrl(el?.url);
+        if (!u) continue;
+        const cap = escapeAttr(el?.caption || el?.fileName || '');
+        const t = String(el?.type || '').toLowerCase();
+        if (t === 'document') {
+          extras.push(`<tg-document src="${u}"${cap ? ` caption="${cap}"` : ''}></tg-document>`);
+        } else if (t === 'audio' || t === 'voice') {
+          extras.push(`<audio src="${u}"${t === 'voice' ? ' data-voice="true"' : ''}${cap ? ` title="${cap}"` : ''}></audio>`);
+        } else if (t === 'video' || t === 'animation') {
+          visuals.push(`<video src="${u}"${cap ? ` title="${cap}"` : ''}></video>`);
+        } else {
+          visuals.push(cap ? `![${cap}](${u})` : `![](${u})`);
+        }
+      }
+      const chunks: string[] = [];
+      if (visuals.length >= 2) {
+        chunks.push(`<tg-slideshow>\n${visuals.join('\n')}\n</tg-slideshow>`);
+      } else if (visuals.length === 1) {
+        chunks.push(visuals[0]);
+      }
+      if (extras.length > 0) chunks.push(extras.join('\n\n'));
+      return chunks.join('\n\n') || full;
+    } catch {
+      return full;
+    }
+  });
+  md = md.replace(/```tg-video\r?\n([\s\S]*?)\r?\n```/gi, (full, body) => {
+    try {
+      const obj = JSON.parse(String(body || '').trim());
+      const u = toCanonicalRichMediaUrl(obj?.url);
+      if (!u) return full;
+      const cap = escapeAttr(obj?.caption || '');
+      return `<video src="${u}"${cap ? ` title="${cap}"` : ''}></video>`;
+    } catch {
+      return full;
+    }
+  });
+  md = md.replace(/```tg-collapse\r?\n([\s\S]*?)\r?\n```/gi, (full, body) => {
+    try {
+      const obj = JSON.parse(String(body || '').trim());
+      const inner = String(obj?.text || '').trim();
+      if (!inner) return '';
+      const heading = obj?.title ? `**${String(obj.title).trim()}**\n` : '';
+      return `<blockquote expandable>${heading}${inner}</blockquote>`;
+    } catch {
+      return full;
+    }
+  });
+  md = md.replace(/```tg-buttons\r?\n([\s\S]*?)\r?\n```/gi, (full, body) => {
+    try {
+      const rows = JSON.parse(String(body || '').trim());
+      if (!Array.isArray(rows) || rows.length === 0) return full;
+      const normRows = Array.isArray(rows[0]) ? rows : [rows];
+      return normRows
+        .map((row: any[]) => {
+          const btns = (Array.isArray(row) ? row : [])
+            .filter((b: any) => b?.text && b?.url)
+            .map((b: any) => `<tg-button type="url" url="${escapeAttr(b.url)}">${String(b.text)}</tg-button>`)
+            .join('\n  ');
+          return btns ? `<tg-button-row>\n  ${btns}\n</tg-button-row>` : '';
+        })
+        .filter(Boolean)
+        .join('\n\n');
+    } catch {
+      return full;
+    }
+  });
+  return md;
 }
 
 /**
@@ -350,10 +457,50 @@ export function enforceRichMediaLimit(
   };
 }
 
+export interface RichSourceMediaHint {
+  type?: string;
+  url?: string;
+  posterUrl?: string;
+  caption?: string;
+  fileName?: string;
+  mimeType?: string;
+}
+
+function resolveRichItemKind(
+  url: string,
+  idx: number,
+  attachmentType: TelegramAttachmentKind,
+  hints?: RichSourceMediaHint[]
+): 'photo' | 'video' | 'document' | 'audio' | 'voice_note' {
+  const norm = toCanonicalRichMediaUrl(url);
+  const matched =
+    (Array.isArray(hints)
+      ? hints.find((h) => toCanonicalRichMediaUrl(h?.url) === norm) || hints[idx]
+      : undefined);
+  const rawHint = String(matched?.type || '').toLowerCase().trim();
+  if (rawHint === 'video' || rawHint === 'animation') return 'video';
+  if (rawHint === 'voice' || rawHint === 'voice_note') return 'voice_note';
+  if (rawHint === 'audio') return 'audio';
+  if (rawHint === 'document') return 'document';
+  if (rawHint === 'photo') return 'photo';
+
+  if (isVideoMediaUrl(url)) return 'video';
+  const cleanPath = url.split('?')[0].toLowerCase();
+  if (/\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|txt|json|xml|md)$/i.test(cleanPath)) return 'document';
+  if (/\.(?:ogg|opus)$/i.test(cleanPath)) return attachmentType === 'voice' ? 'voice_note' : 'audio';
+  if (/\.(?:mp3|wav|m4a|flac|aac)$/i.test(cleanPath)) return 'audio';
+
+  if (attachmentType === 'video') return 'video';
+  if (attachmentType === 'document') return 'document';
+  if (attachmentType === 'voice') return 'voice_note';
+  if (attachmentType === 'audio') return 'audio';
+  return 'photo';
+}
+
 /**
- * Infers Rich-compatible visual embedding for photo, album, video, audio, voice, or document attachments.
+ * Infers Rich-compatible visual embedding for photo, album, mixed photo+video+document+audio, video, audio, voice, or document attachments.
  * Uses Bot API 10.3 `InputRichMessageMedia` + standalone `![](tg://<type>?id=...)` blocks
- * for video/audio/voice/document, and `![](url)` / `<tg-slideshow>` for photo & album.
+ * for video/audio/voice/document, and `![](url)` / `<tg-slideshow>` for photo & mixed visual albums.
  */
 export function buildRichAttachmentMarkdownBlock(params: {
   attachmentType?: TelegramAttachmentKind;
@@ -362,6 +509,8 @@ export function buildRichAttachmentMarkdownBlock(params: {
   existingMarkdown: string;
   audioTitle?: string;
   audioPerformer?: string;
+  sourceMediaHints?: RichSourceMediaHint[];
+  existingMediaItems?: InputRichMessageMediaItem[];
 }): { markdownBlock: string; mediaItems: InputRichMessageMediaItem[] } {
   const {
     attachmentType = 'none',
@@ -369,7 +518,9 @@ export function buildRichAttachmentMarkdownBlock(params: {
     attachmentUrls = [],
     existingMarkdown,
     audioTitle,
-    audioPerformer
+    audioPerformer,
+    sourceMediaHints,
+    existingMediaItems = []
   } = params;
   const md = existingMarkdown || '';
 
@@ -389,94 +540,95 @@ export function buildRichAttachmentMarkdownBlock(params: {
     return { markdownBlock: '', mediaItems: [] };
   }
 
-  const first = normalizedList[0];
-
-  if (attachmentType === 'video') {
-    if (md.includes(first) || /tg:\/\/video\?id=/i.test(md)) {
-      return { markdownBlock: '', mediaItems: [] };
-    }
-    const id = 'att_video';
-    return {
-      markdownBlock: `![](tg://video?id=${id})`,
-      mediaItems: [{ id, media: { type: 'video', media: first } }]
-    };
-  }
-
-  if (attachmentType === 'document') {
-    if (md.includes(first) || /tg:\/\/document\?id=/i.test(md)) {
-      return { markdownBlock: '', mediaItems: [] };
-    }
-    const id = 'att_doc';
-    return {
-      markdownBlock: `![](tg://document?id=${id})`,
-      mediaItems: [{ id, media: { type: 'document', media: first } }]
-    };
-  }
-
-  if (attachmentType === 'voice') {
-    if (md.includes(first) || /tg:\/\/audio\?id=att_voice/i.test(md)) {
-      return { markdownBlock: '', mediaItems: [] };
-    }
-    const id = 'att_voice';
-    return {
-      markdownBlock: `![](tg://audio?id=${id})`,
-      mediaItems: [{ id, media: { type: 'voice_note', media: first } }]
-    };
-  }
-
-  if (attachmentType === 'audio') {
-    if (md.includes(first) || /tg:\/\/audio\?id=att_audio/i.test(md)) {
-      return { markdownBlock: '', mediaItems: [] };
-    }
-    const id = 'att_audio';
-    const captionParts = [audioPerformer?.trim(), audioTitle?.trim()].filter(Boolean);
-    const audioMeta: InputRichMessageMediaItem['media'] = {
-      type: 'audio',
-      media: first
-    };
-    if (audioTitle?.trim()) audioMeta.title = audioTitle.trim();
-    if (audioPerformer?.trim()) audioMeta.performer = audioPerformer.trim();
-    if (captionParts.length > 0) audioMeta.caption = captionParts.join(' — ');
-    const cleanTitle = captionParts.join(' — ').replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim();
-    return {
-      markdownBlock: cleanTitle
-        ? `![](tg://audio?id=${id} "${cleanTitle}")`
-        : `![](tg://audio?id=${id})`,
-      mediaItems: [{ id, media: audioMeta }]
-    };
-  }
-
-  const alreadyHasRichVisual =
-    /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/i.test(
-      md
-    );
-
-  if (attachmentType === 'album' && normalizedList.length >= 2) {
-    if (/<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>/i.test(md)) {
-      return { markdownBlock: '', mediaItems: [] };
-    }
-    const missingUrls = normalizedList.filter((u) => !md.includes(u));
-    if (missingUrls.length === 0) return { markdownBlock: '', mediaItems: [] };
-    const mediaItems: InputRichMessageMediaItem[] = [];
-    const lines = normalizedList.slice(0, 10).map((u, idx) => {
-      if (isVideoMediaUrl(u)) {
-        const vidId = `att_vid_${idx + 1}`;
-        mediaItems.push({ id: vidId, media: { type: 'video', media: u } });
-        return `![](tg://video?id=${vidId})`;
-      }
-      return `![](${u})`;
-    });
-    return {
-      markdownBlock: `<tg-slideshow>\n${lines.join('\n')}\n</tg-slideshow>`,
-      mediaItems
-    };
-  }
-
-  // Single photo (or 1-item album)
-  if (alreadyHasRichVisual || md.includes(first)) {
+  const existingCompiledUrls = new Set(
+    existingMediaItems.map((m) => toCanonicalRichMediaUrl(m?.media?.media)).filter(Boolean)
+  );
+  const missingList = normalizedList.filter((u) => !md.includes(u) && !existingCompiledUrls.has(u));
+  if (missingList.length === 0) {
     return { markdownBlock: '', mediaItems: [] };
   }
-  return { markdownBlock: `![](${first})`, mediaItems: [] };
+
+  const mediaItems: InputRichMessageMediaItem[] = [];
+  const visualEntries: Array<{ url: string; kind: 'photo' | 'video'; caption?: string }> = [];
+  const docBlocks: string[] = [];
+  const audioBlocks: string[] = [];
+
+  missingList.slice(0, MAX_RICH_MEDIA_ATTACHMENTS).forEach((u, idx) => {
+    const origIdx = normalizedList.indexOf(u);
+    const kind = resolveRichItemKind(u, origIdx >= 0 ? origIdx : idx, attachmentType, sourceMediaHints);
+    const hint = Array.isArray(sourceMediaHints)
+      ? sourceMediaHints.find((h) => toCanonicalRichMediaUrl(h?.url) === u) || sourceMediaHints[origIdx]
+      : undefined;
+
+    if (kind === 'document') {
+      const id = `att_doc_${idx + 1}`;
+      const cap = String(hint?.caption || hint?.fileName || '').replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim();
+      mediaItems.push({
+        id,
+        media: { type: 'document', media: u, ...(cap ? { caption: cap } : {}) }
+      });
+      docBlocks.push(cap ? `![](tg://document?id=${id} "${cap}")` : `![](tg://document?id=${id})`);
+      return;
+    }
+
+    if (kind === 'voice_note' || kind === 'audio') {
+      const id = `att_${kind === 'voice_note' ? 'voice' : 'audio'}_${idx + 1}`;
+      const captionParts = [audioPerformer?.trim(), audioTitle?.trim() || hint?.caption || hint?.fileName].filter(Boolean);
+      const audioMeta: InputRichMessageMediaItem['media'] = {
+        type: kind,
+        media: u
+      };
+      if (kind === 'audio') {
+        if (audioTitle?.trim()) audioMeta.title = audioTitle.trim();
+        if (audioPerformer?.trim()) audioMeta.performer = audioPerformer.trim();
+      }
+      if (captionParts.length > 0) audioMeta.caption = captionParts.join(' — ');
+      mediaItems.push({ id, media: audioMeta });
+      const cleanTitle = captionParts.join(' — ').replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim();
+      audioBlocks.push(cleanTitle ? `![](tg://audio?id=${id} "${cleanTitle}")` : `![](tg://audio?id=${id})`);
+      return;
+    }
+
+    visualEntries.push({
+      url: u,
+      kind: kind === 'video' ? 'video' : 'photo',
+      caption: hint?.caption
+    });
+  });
+
+  const blocksOut: string[] = [];
+  const hasExistingGallery = /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>/i.test(md);
+
+  if (visualEntries.length >= 2 && !hasExistingGallery) {
+    const lines = visualEntries.slice(0, 10).map((entry, idx) => {
+      if (entry.kind === 'video') {
+        const vidId = `att_vid_${idx + 1}`;
+        mediaItems.push({ id: vidId, media: { type: 'video', media: entry.url } });
+        return `![](tg://video?id=${vidId})`;
+      }
+      return `![](${entry.url})`;
+    });
+    blocksOut.push(`<tg-slideshow>\n${lines.join('\n')}\n</tg-slideshow>`);
+  } else if (visualEntries.length > 0) {
+    for (let i = 0; i < visualEntries.length; i++) {
+      const entry = visualEntries[i];
+      if (entry.kind === 'video') {
+        const vidId = visualEntries.length === 1 ? 'att_video' : `att_vid_${i + 1}`;
+        mediaItems.push({ id: vidId, media: { type: 'video', media: entry.url } });
+        blocksOut.push(`![](tg://video?id=${vidId})`);
+      } else {
+        blocksOut.push(`![](${entry.url})`);
+      }
+    }
+  }
+
+  for (const d of docBlocks) blocksOut.push(d);
+  for (const a of audioBlocks) blocksOut.push(a);
+
+  return {
+    markdownBlock: blocksOut.join('\n\n'),
+    mediaItems
+  };
 }
 
 /**
@@ -603,6 +755,59 @@ export function normalizeBotApi103ButtonAttrs(markdown: string): string {
   });
 }
 
+function sniffRichBufferKind(
+  buf: Buffer,
+  url: string,
+  rawCt: string,
+  fallbackKind: 'photo' | 'video' | 'audio' | 'voice_note' | 'document' | 'animation'
+): { resolvedKind: 'photo' | 'video' | 'audio' | 'voice_note' | 'document' | 'animation'; sniffedMime?: string; sniffedExt?: string } {
+  if (buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+      return { resolvedKind: 'photo', sniffedMime: 'image/png', sniffedExt: 'png' };
+    }
+    if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+      return { resolvedKind: 'photo', sniffedMime: 'image/jpeg', sniffedExt: 'jpg' };
+    }
+    if (buf.toString('ascii', 0, 4) === 'GIF8') {
+      return { resolvedKind: fallbackKind === 'animation' ? 'animation' : 'photo', sniffedMime: 'image/gif', sniffedExt: 'gif' };
+    }
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+      return { resolvedKind: 'photo', sniffedMime: 'image/webp', sniffedExt: 'webp' };
+    }
+    if (
+      buf.toString('ascii', 4, 8) === 'ftyp' ||
+      ['moov', 'wide', 'mdat'].includes(buf.toString('ascii', 4, 8))
+    ) {
+      return { resolvedKind: fallbackKind === 'animation' ? 'animation' : 'video', sniffedMime: 'video/mp4', sniffedExt: 'mp4' };
+    }
+    if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) {
+      return { resolvedKind: 'video', sniffedMime: 'video/webm', sniffedExt: 'webm' };
+    }
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') {
+      return { resolvedKind: 'video', sniffedMime: 'video/x-msvideo', sniffedExt: 'avi' };
+    }
+    if (buf.toString('ascii', 0, 4) === '%PDF') {
+      return { resolvedKind: 'document', sniffedMime: 'application/pdf', sniffedExt: 'pdf' };
+    }
+    if (buf[0] === 0x50 && buf[1] === 0x4B && buf[2] === 0x03 && buf[3] === 0x04) {
+      return { resolvedKind: 'document', sniffedMime: 'application/zip', sniffedExt: 'zip' };
+    }
+    if (buf.toString('ascii', 0, 4) === 'OggS') {
+      return { resolvedKind: fallbackKind === 'voice_note' ? 'voice_note' : 'audio', sniffedMime: 'audio/ogg', sniffedExt: 'ogg' };
+    }
+    if ((buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) || (buf[0] === 0xFF && (buf[1] & 0xE6) === 0xE2)) {
+      return { resolvedKind: 'audio', sniffedMime: 'audio/mpeg', sniffedExt: 'mp3' };
+    }
+  }
+  if (rawCt.startsWith('video/') || isVideoMediaUrl(url)) {
+    return { resolvedKind: fallbackKind === 'animation' ? 'animation' : 'video' };
+  }
+  if (rawCt.startsWith('image/')) {
+    return { resolvedKind: 'photo' };
+  }
+  return { resolvedKind: fallbackKind };
+}
+
 function guessMimeAndExt(url: string, contentType: string | null, kind: string): { mime: string; ext: string } {
   const cleanCt = String(contentType || '').split(';')[0].trim().toLowerCase();
   const cleanPath = String(url || '').split('?')[0].toLowerCase();
@@ -614,7 +819,7 @@ function guessMimeAndExt(url: string, contentType: string | null, kind: string):
     if (extFromUrl === 'webp' || cleanCt === 'image/webp') return { mime: 'image/webp', ext: 'webp' };
     return { mime: cleanCt.startsWith('image/') ? cleanCt : 'image/jpeg', ext: extFromUrl || 'jpg' };
   }
-  if (kind === 'video') {
+  if (kind === 'video' || kind === 'animation') {
     return { mime: cleanCt.startsWith('video/') ? cleanCt : 'video/mp4', ext: extFromUrl || 'mp4' };
   }
   if (kind === 'voice_note') {
@@ -660,16 +865,17 @@ export async function buildRichMultipartFormData(params: {
     preferredTitle?: string
   ): Promise<{ blob: Blob; filename: string; resolvedKind: 'photo' | 'video' | 'audio' | 'voice_note' | 'document' | 'animation' } | null> => {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
       if (!arr || arr.byteLength === 0) return null;
       const rawCt = String(res.headers.get('content-type') || '').toLowerCase();
-      let resolvedKind = kind;
-      if (kind === 'photo' && (rawCt.startsWith('video/') || isVideoMediaUrl(url))) {
-        resolvedKind = 'video';
-      }
-      const { mime, ext } = guessMimeAndExt(url, rawCt, resolvedKind);
+      let finalBuffer: Buffer = Buffer.from(arr);
+      const sniffed = sniffRichBufferKind(finalBuffer, url, rawCt, kind);
+      const resolvedKind = sniffed.resolvedKind;
+      const guessed = guessMimeAndExt(url, rawCt, resolvedKind);
+      let finalMime = sniffed.sniffedMime || guessed.mime;
+      const ext = sniffed.sniffedExt || guessed.ext;
       const disp = res.headers.get('content-disposition') || '';
       const dispMatch = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';\n]+)["']?/i);
       const rawDispName = dispMatch?.[1] ? decodeURIComponent(dispMatch[1].trim()) : '';
@@ -681,9 +887,18 @@ export async function buildRichMultipartFormData(params: {
       const filename =
         rawDispName ||
         (safeTitle ? `${safeTitle}.${ext}` : `${resolvedKind || 'media'}_${idx}.${ext}`);
+      let finalFilename = filename;
+      if (resolvedKind === 'photo') {
+        const converted = await convertWebpToPngIfNeeded(finalBuffer, finalFilename, finalMime);
+        if (converted.converted) {
+          finalBuffer = converted.buffer;
+          finalMime = converted.contentType;
+          finalFilename = converted.filename;
+        }
+      }
       return {
-        blob: new Blob([arr], { type: mime }),
-        filename,
+        blob: new Blob([new Uint8Array(finalBuffer)], { type: finalMime }),
+        filename: finalFilename,
         resolvedKind
       };
     } catch {
@@ -699,6 +914,13 @@ export async function buildRichMultipartFormData(params: {
       const fieldKey = `rich_file_${attachIdx}`;
       fd.append(fieldKey, downloaded.blob, downloaded.filename);
       item.media.media = `attach://${fieldKey}`;
+      if (item.media.type === 'photo' && downloaded.resolvedKind === 'video') {
+        item.media.type = 'video';
+        nextMd = nextMd.replace(
+          new RegExp(`tg://photo\\?id=${item.id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}`, 'g'),
+          `tg://video?id=${item.id}`
+        );
+      }
     }
   }
 

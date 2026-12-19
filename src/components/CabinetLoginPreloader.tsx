@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, Database, Image as ImageIcon, CheckCircle, ShieldCheck, Layers } from 'lucide-react';
 import { UserAccount } from '../types';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
-import { BRAND_ASSETS, GALLERY_AVATAR_POOL } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_AVATAR_POOL, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface CabinetLoginPreloaderProps {
   currentUser?: UserAccount;
@@ -56,10 +56,15 @@ export const CabinetLoginPreloader: React.FC<CabinetLoginPreloaderProps> = ({
           resolve(true);
           return;
         }
+        const proxiedSrc = toBrowserMediaProxyUrl(src);
+        if (!proxiedSrc) {
+          resolve(true);
+          return;
+        }
         const img = new Image();
         img.onload = () => resolve(true);
         img.onerror = () => resolve(true); // Don't block if single image fails
-        img.src = src;
+        img.src = proxiedSrc;
       });
     };
 

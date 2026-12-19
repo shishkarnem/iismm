@@ -4,16 +4,32 @@ import {
   ImageBuilderSyncedConfig
 } from '../image-builder/types';
 import { UnifiedImageGeneratorPanel } from '../image-builder/core/UnifiedImageGeneratorPanel';
-import { DEFAULT_SCENARIO_VARIABLES as UI_KIT_SCENARIO_VARS } from '../ui-kit/GradientDropdown';
+import {
+  GradientSelect,
+  DEFAULT_SCENARIO_VARIABLES as UI_KIT_SCENARIO_VARS
+} from '../ui-kit/GradientDropdown';
+import {
+  CENSORSHIP_FALLBACK_OPTIONS,
+  type CensorshipFallbackMode
+} from '../image-builder/banana829/banana829Presets';
 import type { PricingConfig } from '../../shared/pricingConfig';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
-export type ScenarioImageFunctionMode = 'func_787' | 'func_621' | 'func_784' | 'func_791';
+export type ScenarioImageFunctionMode =
+  | 'func_829'
+  | 'func_787'
+  | 'func_621'
+  | 'func_826'
+  | 'func_818'
+  | 'func_791';
 export type ScenarioPromptMode = 'auto_context' | 'custom_template';
 
 export interface ScenarioImageCosts {
+  cost829?: number;
   cost787: number;
   cost621: number;
-  cost784: number;
+  cost826: number;
+  cost818?: number;
   cost791?: number;
   pricingConfig?: PricingConfig;
 }
@@ -48,23 +64,31 @@ export function resolveScenarioImageFunction(node?: {
   type?: string;
   config?: Record<string, any>;
 } | null): ScenarioImageFunctionMode {
-  if (!node) return 'func_621';
+  if (!node) return 'func_829';
   const cfgMode = node.config?.functionMode;
   if (
+    cfgMode === 'func_829' ||
     cfgMode === 'func_787' ||
     cfgMode === 'func_621' ||
-    cfgMode === 'func_784' ||
+    cfgMode === 'func_826' ||
+    cfgMode === 'func_818' ||
     cfgMode === 'func_791'
   ) {
     return cfgMode;
   }
-  if (cfgMode === '791') return 'func_791';
-  if (cfgMode === '787') return 'func_787';
-  if (node.type === 'ai_generate_image_with_text') return 'func_784';
+  if (cfgMode === '829' || cfgMode === 'banana' || cfgMode === 'nano-banana-3') return 'func_829';
+  if (cfgMode === 'func_784' || cfgMode === '784' || cfgMode === '826' || cfgMode === 'flux' || cfgMode === 'with_text') {
+    return 'func_826';
+  }
+  if (cfgMode === '818' || cfgMode === 'muse') return 'func_818';
+  if (cfgMode === '791' || cfgMode === 'gpt') return 'func_791';
+  if (cfgMode === '787' || cfgMode === 'free') return 'func_787';
+  if (cfgMode === '621' || cfgMode === 'grok') return 'func_621';
+  if (node.type === 'ai_generate_image_with_text') return 'func_826';
   if (node.type === 'ai_generate_image_free' || node.type === 'ai_generate_image_no_text') {
     return 'func_787';
   }
-  return 'func_621';
+  return 'func_829';
 }
 
 export function computeScenarioImageCost(
@@ -79,10 +103,14 @@ export function computeScenarioImageCost(
       : Number(node.config?.imageCount || 1);
   const count = Math.min(10, Math.max(1, defaultCount));
   const unit =
-    fnMode === 'func_791'
+    fnMode === 'func_829'
+      ? costs.cost829 ?? 8
+      : fnMode === 'func_818'
+      ? costs.cost818 ?? 9
+      : fnMode === 'func_791'
       ? costs.cost791 ?? 15
-      : fnMode === 'func_784'
-      ? costs.cost784
+      : fnMode === 'func_826'
+      ? costs.cost826
       : fnMode === 'func_621'
       ? costs.cost621
       : costs.cost787;
@@ -96,17 +124,23 @@ export function buildScenarioImageSubtitle(
   if (!node) return 'Генерация картинки';
   const fnMode = resolveScenarioImageFunction(node);
   const fnLabel =
-    fnMode === 'func_791'
-      ? '791 · Инфографика и кириллица'
-      : fnMode === 'func_784'
-      ? '784 · Постер с текстом'
+    fnMode === 'func_829'
+      ? '829 🍌🍌🍌'
+      : fnMode === 'func_818'
+      ? '818 Muse'
+      : fnMode === 'func_791'
+      ? '791 GPT'
+      : fnMode === 'func_826'
+      ? '826 Flux'
       : fnMode === 'func_621'
-      ? '621 · Фотореализм'
-      : '787 · Без текста';
+      ? '621 Grok'
+      : '787 Free';
 
   const rawRatio = String(
     node.config?.aspectRatio ||
-      (fnMode === 'func_791' ? 'auto' : fnMode === 'func_784' ? '9:16' : '16:9')
+      (fnMode === 'func_829' || fnMode === 'func_791' || fnMode === 'func_818' || fnMode === 'func_826'
+        ? 'auto'
+        : '16:9')
   );
   const ratioLabel = rawRatio === 'auto' ? 'авто' : rawRatio;
 
@@ -140,6 +174,7 @@ interface ScenarioImageNodeConfigProps {
   config: Record<string, any>;
   nodeType: string;
   lastOutput?: Record<string, any>;
+  sourcePreviewUrls?: string[];
   scenarioFormat: 'v2' | 'rich';
   costs: ScenarioImageCosts;
   activeUserId?: string;
@@ -152,6 +187,8 @@ interface ScenarioImageNodeConfigProps {
 export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = ({
   config,
   nodeType,
+  lastOutput,
+  sourcePreviewUrls = [],
   scenarioFormat,
   activeUserId,
   userBalance,
@@ -211,6 +248,31 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
       synced.imageCount === initialCount &&
       nextMediaType === defaultTargetMode;
 
+    const canonicalSharedRef = (
+      synced.mode === 'func_829'
+        ? synced.func829?.images_urls
+        : synced.mode === 'func_818'
+        ? synced.func818?.images_urls
+        : synced.mode === 'func_791'
+        ? synced.func791.images_urls
+        : synced.mode === 'func_826'
+        ? synced.func826?.filesUrl
+        : config.referenceUrl || config.images_urls || config.filesUrl || ''
+    ) || '';
+    const refCapableModel = synced.mode !== 'func_787' && synced.mode !== 'func_621';
+    const nextReferenceUrl = refCapableModel
+      ? synced.referenceUrl || canonicalSharedRef
+      : String(config.referenceUrl || config.images_urls || config.filesUrl || '');
+    const nextFilesUrl =
+      synced.mode === 'func_826'
+        ? synced.func826?.filesUrl || nextReferenceUrl
+        : synced.mode === 'func_787' || synced.mode === 'func_621'
+        ? String(config.filesUrl || '')
+        : nextReferenceUrl;
+    const nextImagesUrls = refCapableModel
+      ? nextReferenceUrl
+      : String(config.images_urls || config.referenceUrl || '');
+
     onUpdateConfig(
       {
         functionMode: synced.mode,
@@ -222,27 +284,143 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
         ...(nextPromptMode === 'custom_template'
           ? { imagePrompt: synced.prompt }
           : { styleHint: synced.prompt }),
-        referenceUrl: synced.mode === 'func_787' ? '' : synced.referenceUrl,
-        images_urls: synced.func791.images_urls,
-        ai_model: synced.func787.ai_model,
+        referenceUrl: nextReferenceUrl,
+        filesUrl: nextFilesUrl,
+        images_urls: nextImagesUrls,
+        ai_model:
+          synced.mode === 'func_829'
+            ? 'nano-banana-3'
+            : synced.mode === 'func_818'
+            ? 'muse-image'
+            : synced.mode === 'func_826'
+            ? 'flux-826'
+            : synced.func787.ai_model,
         size: synced.func787.size,
-        quality: 'auto',
-        output_format: synced.func787.output_format,
+        resolution: synced.mode === 'func_829' || synced.mode === 'func_826' ? '1K' : config.resolution,
+        quality: synced.mode === 'func_826' ? 'low' : 'auto',
+        output_format:
+          synced.mode === 'func_829'
+            ? synced.func829?.background === 'transparent'
+              ? 'png'
+              : 'jpg'
+            : synced.mode === 'func_826'
+            ? 'png'
+            : synced.func787.output_format,
         response_format: 'url',
         images: '',
         images_url: '',
-        background: 'auto',
+        background:
+          synced.mode === 'func_829' ? synced.func829?.background || 'opaque' : 'auto',
         mode: 'sync',
-        debug: synced.mode === 'func_791' ? synced.func791.debug : false
+        debug:
+          synced.mode === 'func_829'
+            ? Boolean(synced.func829?.debug)
+            : synced.mode === 'func_818'
+            ? Boolean(synced.func818?.debug)
+            : synced.mode === 'func_826'
+            ? Boolean(synced.func826?.debug)
+            : synced.mode === 'func_791'
+            ? synced.func791.debug
+            : false
       },
       !isPromptTypingChange
     );
   };
 
+  const useSourceRefsEnabled = config.useSourceImageReferences !== false;
+  const effectiveSourceRefsPreview = Array.from(
+    new Set([
+      ...(Array.isArray(lastOutput?.referenceUrlsUsed) ? lastOutput!.referenceUrlsUsed : []),
+      ...sourcePreviewUrls
+    ].map((u) => String(u || '').trim()).filter(Boolean))
+  ).slice(0, activeFn === 'func_829' ? 14 : 10);
+  const refsSupportedByModel = activeFn !== 'func_621';
+  const censorshipFallbackMode: CensorshipFallbackMode =
+    config.censorshipFallbackMode === 'retry_safe_787' ||
+    config.censorshipFallbackMode === 'continue_without_image'
+      ? config.censorshipFallbackMode
+      : 'stop_free';
+
   return (
-    <UnifiedImageGeneratorPanel
-      isScenarioMode={true}
-      promptMode={isCustomPrompt ? 'custom' : 'auto'}
+    <div className="space-y-3">
+      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 to-sky-100/80 border border-pink-300 space-y-2.5 text-[14px]">
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={useSourceRefsEnabled}
+            onChange={(e) =>
+              onUpdateConfig({ useSourceImageReferences: e.target.checked }, true)
+            }
+            className="w-4 h-4 mt-1 rounded border-pink-300 text-pink-600 cursor-pointer shrink-0"
+          />
+          <span className="min-w-0">
+            <span className="font-bold text-slate-900 block leading-snug">
+              Автоматически подгружать оригинальные фото из Rss и Парсера как референсы
+            </span>
+            <span className="text-[14px] text-slate-700 block leading-snug mt-0.5">
+              {refsSupportedByModel
+                ? 'Поддерживается выбранной моделью (829 🍌🍌🍌 — до 14 фото, 826 Flux и 818 Muse — до 10, 791 GPT — до 16, 787 Free — до 4).'
+                : 'Для модели 621 Grok референсы не поддерживаются — переключитесь на 829 🍌🍌🍌, 826 Flux, 818 Muse, 791 GPT или 787 Free.'}
+            </span>
+          </span>
+        </label>
+
+        {useSourceRefsEnabled && refsSupportedByModel && effectiveSourceRefsPreview.length > 0 && (
+          <div className="pt-2 border-t border-pink-200/80 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800">
+                Доступные фото-референсы из источника ({effectiveSourceRefsPreview.length}):
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const joined = effectiveSourceRefsPreview.join(',');
+                  onUpdateConfig(
+                    activeFn === 'func_826'
+                      ? { filesUrl: joined, referenceUrl: joined, images_urls: joined }
+                      : { referenceUrl: joined, images_urls: joined },
+                    true
+                  );
+                }}
+                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold cursor-pointer hover:opacity-95"
+              >
+                Закрепить в ручных референсах
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {effectiveSourceRefsPreview.slice(0, 6).map((url, idx) => (
+                <a
+                  key={`${url}_${idx}`}
+                  href={toBrowserMediaProxyUrl(url, { silent: false })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block w-14 h-14 rounded-xl overflow-hidden border border-pink-300 bg-white/90 shrink-0"
+                  title={url}
+                >
+                  <img src={toBrowserMediaProxyUrl(url)} alt={`Референс ${idx + 1}`} className="w-full h-full object-cover" />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {activeFn === 'func_829' && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300 text-[14px]">
+          <GradientSelect
+            label="Защита от цензуры для автосценариев (829 🍌🍌🍌)"
+            value={censorshipFallbackMode}
+            onChange={(val) =>
+              onUpdateConfig({ censorshipFallbackMode: val as CensorshipFallbackMode }, true)
+            }
+            options={CENSORSHIP_FALLBACK_OPTIONS}
+          />
+        </div>
+      )}
+
+      <UnifiedImageGeneratorPanel
+        isScenarioMode={true}
+        promptMode={isCustomPrompt ? 'custom' : 'auto'}
       onPromptModeChange={(m) =>
         onUpdateConfig(
           { promptMode: m === 'custom' ? 'custom_template' : 'auto_context' },
@@ -259,9 +437,23 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
       initialMode={activeFn}
       initialAspectRatio={
         config.aspectRatio ||
-        (activeFn === 'func_791' ? 'auto' : activeFn === 'func_784' ? '9:16' : '16:9')
+        (activeFn === 'func_829' || activeFn === 'func_791' || activeFn === 'func_818' || activeFn === 'func_826'
+          ? 'auto'
+          : '16:9')
       }
-      initialReferenceUrl={config.referenceUrl || config.images_urls || ''}
+      initialReferenceUrl={config.referenceUrl || config.images_urls || config.filesUrl || ''}
+      initialFunc829Config={{
+        aspect_ratio: config.aspectRatio || 'auto',
+        background:
+          config.background === 'transparent'
+            ? 'transparent'
+            : config.background === 'auto'
+            ? 'auto'
+            : 'opaque',
+        images_urls: config.referenceUrl || config.images_urls || config.filesUrl || '',
+        resolution: '1K',
+        debug: Boolean(config.debug)
+      }}
       initialFunc787Config={{
         size: config.size || '1024x1024',
         quality: 'auto',
@@ -273,9 +465,19 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
         mode: 'sync',
         debug: false
       }}
+      initialFunc826Config={{
+        aspect_ratio: config.aspectRatio || 'auto',
+        filesUrl: config.referenceUrl || config.filesUrl || config.images_urls || '',
+        debug: Boolean(config.debug)
+      }}
       initialFunc791Config={{
         aspect_ratio: config.aspectRatio || 'auto',
-        images_urls: config.images_urls || config.referenceUrl || '',
+        images_urls: config.referenceUrl || config.images_urls || config.filesUrl || '',
+        debug: Boolean(config.debug)
+      }}
+      initialFunc818Config={{
+        aspect_ratio: config.aspectRatio || 'auto',
+        images_urls: config.referenceUrl || config.images_urls || config.filesUrl || '',
         debug: Boolean(config.debug)
       }}
       onApplyResult={(urls, targetMode, synced) => {
@@ -292,8 +494,9 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
           );
         }
       }}
-      userId={activeUserId}
-      userBalance={userBalance}
-    />
+        userId={activeUserId}
+        userBalance={userBalance}
+      />
+    </div>
   );
 };

@@ -39,6 +39,19 @@ export async function claimPromoReminderInPg(
   return true;
 }
 
+export async function resetPromoReminderInPg(
+  table: 'promo_selections' | 'promo_folders',
+  rowId: string,
+  db?: any
+): Promise<void> {
+  try {
+    if (db) {
+      db.run(`UPDATE ${table} SET reminder_sent = 0 WHERE id = ?`, [rowId]);
+    }
+    await pgQuery(`UPDATE ${table} SET reminder_sent = 0 WHERE id = $1`, [rowId]).catch(() => {});
+  } catch {}
+}
+
 export async function claimPromoDeliverySlot(params: {
   table: 'promo_selection_channels' | 'promo_folder_participants';
   column: 'post_published' | 'repeat_post_published';
@@ -212,6 +225,16 @@ export function sendDeduplicatedAlert(userTelegramId: number, alertKey: string, 
   errorAlertCooldownMap.set(alertKey, now);
   sendPrivateTelegramNotification(userTelegramId, messageHtml, undefined, {
     category: 'folders',
-    title: 'Уведомление о папке или подборке'
-  }).catch(() => {});
+    title: 'Уведомление о папке или подборке',
+    dedupKey: `promo_alert:${alertKey}`
+  })
+    .then((ok) => {
+      if (!ok) {
+        // Exception: allow immediate retry on error
+        errorAlertCooldownMap.delete(alertKey);
+      }
+    })
+    .catch(() => {
+      errorAlertCooldownMap.delete(alertKey);
+    });
 }

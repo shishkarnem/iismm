@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" prefix="og: https://ogp.me/ns#">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -16,22 +16,22 @@
     <meta name="geo.position" content="55.7558;37.6173" />
     <meta name="ICBM" content="55.7558, 37.6173" />
 
-    <!-- Favicons & App Icons (Primary direct ProTalk TGF + public fallback icons for browsers, Yandex 120x120, Google x48px, iOS Safari, Android PWA) -->
-    <link rel="icon" type="image/png" sizes="48x48" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECAIjNygaPS4aNz4aQAtiERQFIRRKCx8LZDogPS0sKy8ZEXcYQA0xBAQ4FTZLIDcYDSgCVCxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="shortcut icon" type="image/png" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECAIjNygaPS4aNz4aQAtiERQFIRRKCx8LZDogPS0sKy8ZEXcYQA0xBAQ4FTZLIDcYDSgCVCxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="120x120" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECDwjNygaMiI4Gxw9Bw9_ExJQATsBdggaMF87AAssKy8zEXcYQA0xBAQ-SQYULgU_C3Y7NyxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="192x192" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECDQjNygaMAJdPToURRhxBCgDBTsqLB8zZCcjMi0sKy9kEXcYQA0xBAQ-Ny0bbAQ6HjMKWBJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECDAjNygaMwVZMSAsUhJncFZEBxkmMQttZQcIMAssKy8jEXcYQA0xBAQ_IwQvNmUxDXE7OzxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoEThYgKi4mMltfOBtTRWFBDDAFHBM7LzVgMQ1QAy0sKxRlL3cYUj4zexQsPXBIFSI9KRBiVDxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="32x32" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoETgogKi4mMjQrEj8YdCFgdCYKAyMXPD4aHjkmDS0sKxceL3cYUj4zexQiNCAAPyMLKjU0PAJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="96x96" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoETg4gKi4mMwcKKX8RBR8NJAwLYDEYJz9oPRpUFS0sKxcwL3cYUj4zexQiTAgfNGYNJXYNAgJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
-    <link rel="icon" type="image/png" sizes="144x144" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoETgIgKi4mMFkOPxBUaRJkAAJdFSJNLE0pC1A2FwssKxcgL3cYUj4zexQjNh8JFSRbBz02BBJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
+    <!-- Favicons & App Icons (Local server fallback routes proxying ProTalk TGF assets without browser timeout) -->
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48x48.png" />
+    <link rel="shortcut icon" type="image/png" href="/icons/favicon-48x48.png" />
+    <link rel="icon" type="image/png" sizes="120x120" href="/icons/favicon-120x120.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/icons/favicon-96x96.png" />
+    <link rel="icon" type="image/png" sizes="144x144" href="/pwa/icon-144x144.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECDAjNygaMwVZMSAsUhJncFZEBxkmMQttZQcIMAssKy8jEXcYQA0xBAQ_IwQvNmUxDXE7OzxpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="yandex-tableau-widget" href="/yandex-tableau.json" />
     <meta name="msapplication-config" content="/browserconfig.xml" />
     <meta name="msapplication-TileColor" content="#fce7f3" />
-    <meta name="msapplication-TileImage" content="https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoETgIgKi4mMFkOPxBUaRJkAAJdFSJNLE0pC1A2FwssKxcgL3cYUj4zexQjNh8JFSRbBz02BBJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png" />
+    <meta name="msapplication-TileImage" content="/pwa/icon-144x144.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="alternate" type="application/rss+xml" title="ИИSMM — Блог и новости (RSS)" href="/rss.xml" />
     <link rel="sitemap" type="application/xml" title="Sitemap" href="/sitemap.xml" />
@@ -42,31 +42,31 @@
 
     <!-- Theme Color for Light Devices -->
     <meta name="theme-color" content="#fce7f3" />
-    <link rel="image_src" href="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
-    <link rel="alternate" type="image/jpeg" media="(prefers-color-scheme: dark)" href="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCwjNygaNwsMawsBU2xRLVR3ZXkTIQI6MQIdLxssKzgBBkQeGA0xBAQ_EzIYCSI7Nw0fBDkcEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" title="Превью ИИSMM для тёмной темы" />
+    <link rel="image_src" href="https://iismm.ru/social/og-light.jpg" />
+    <link rel="alternate" type="image/jpeg" media="(prefers-color-scheme: dark)" href="https://iismm.ru/social/og-dark.jpg" title="Превью ИИSMM для тёмной темы" />
 
     <!-- Open Graph / VK / Telegram / Facebook Social Preview (Light Theme) -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://iismm.ru/" />
     <meta property="og:title" content="ИИSMM — Умный Автопостинг и Нейросети для Соцсетей" />
     <meta property="og:description" content="Интеллектуальная платформа автопостинга в Telegram, VK, OK, Дзен, Max, Сетка. Создавайте уникальный контент с нейросетью за секунды!" />
-    <meta property="og:image" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
-    <meta property="og:image:secure_url" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
+    <meta property="og:image" content="https://iismm.ru/social/og-light.jpg" />
+    <meta property="og:image:secure_url" content="https://iismm.ru/social/og-light.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="675" />
     <meta property="og:image:alt" content="ИИSMM — Сервис Автопостинга и Нейросетей" />
     <meta property="og:site_name" content="ИИSMM" />
     <meta property="og:locale" content="ru_RU" />
-    <meta property="vk:image" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
-    <meta itemprop="image" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
+    <meta property="vk:image" content="https://iismm.ru/social/og-light.jpg" />
+    <meta itemprop="image" content="https://iismm.ru/social/og-light.jpg" />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="ИИSMM — Интеллектуальный Автопостинг и SMM Комбайн" />
     <meta name="twitter:description" content="Автоматизируйте ведение соцсетей с ИИSMM. Умный планировщик, нейрогенератор постов и аналитика." />
-    <meta name="twitter:image" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
-    <meta name="twitter:image:src" content="https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoECCgjNygaNlUOKmE3VHQDMglfHnJLCTQQHjANEi0sKzgRBkQeGA0xBAQ-DzA8CCcgHiYoWQ8cEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg" />
+    <meta name="twitter:image" content="https://iismm.ru/social/og-light.jpg" />
+    <meta name="twitter:image:src" content="https://iismm.ru/social/og-light.jpg" />
 
     <!-- Structured Data JSON-LD (Schema.org) -->
     <script type="application/ld+json">

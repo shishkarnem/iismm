@@ -13,17 +13,22 @@ import {
   calculateTotalCost,
   createDefaultWorkflow,
   buildBasicNodeSubtitle,
-  getScenarioActiveFormat
+  getScenarioActiveFormat,
+  getScenarioStoredFormat
 } from './scenarios/scenarioDefinitions';
 import { useScenarioWorkflowActions } from './scenarios/useScenarioWorkflowActions';
 import { ScenarioCanvasAndList } from './scenarios/ScenarioCanvasAndList';
 import { ScenarioBlockConfigModal } from './scenarios/ScenarioBlockConfigModal';
 import {
   ScenarioTestChoiceModal,
-  ScenarioTestResultModal,
+  ScenarioTestResultModal
+} from './scenarios/views/ScenarioModals';
+import { ManualScenarioTriggerModal } from './scenarios/views/ManualScenarioTriggerModal';
+import {
   ScenarioCatalogModal,
   ScenarioConnectModal
-} from './scenarios/views/ScenarioModals';
+} from './scenarios/views/ScenarioCatalogAndConnectModals';
+import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
 import {
   ScenarioListTab,
   ScenarioLogsTab,
@@ -51,6 +56,13 @@ import { ScenarioEdgeInfoModal } from './scenarios/edges/ScenarioEdgeModals';
 import { TariffGateModal } from './tariffs/TariffGateBanner';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { formatIirkyCount } from '../shared/pricingConfig';
+import {
+  isV2AlbumScenario,
+  stripInlineButtonsFromV2AlbumGraph
+} from '../utils/telegram/v2AlbumButtonsGuard';
+import { createReplacedStarterNode, StarterTriggerType } from '../shared/scenarios/starterTriggerBuilder';
+import { layoutScenarioGraphParallelAware, repairScenarioGraphIfNeeded, toFiniteCoord } from '../shared/scenarios/scenarioGraphLayoutRepair';
+import { ScenarioPauseModal } from './scenarios/schedule/ScenarioPauseModal';
 
 export { NODE_DEFINITIONS };
 
@@ -81,11 +93,20 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   const nameCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeUserId = String(currentUser?.id || currentUser?.telegramId || '16926299042');
+  const activeUserEmail = String(currentUser?.email || '').trim().toLowerCase();
+  const activeUserRole = String(currentUser?.role || '').trim().toLowerCase();
+  const isActorAdmin =
+    ['16926299042', '169262990'].includes(activeUserId) ||
+    ['airoborent@gmail.com', 'shishkarnem@gmail.com'].includes(activeUserEmail) ||
+    activeUserRole === 'admin' ||
+    activeUserRole === 'superadmin';
   const { pricing } = usePricingConfig(activeUserId);
   const costs: ScenarioImageCosts = {
+    cost829: pricing.imageModels.func_829,
     cost787: pricing.imageModels.func_787,
     cost621: pricing.imageModels.func_621,
-    cost784: pricing.imageModels.func_784,
+    cost826: pricing.imageModels.func_826,
+    cost818: pricing.imageModels.func_818,
     cost791: pricing.imageModels.func_791,
     pricingConfig: pricing
   };
@@ -94,6 +115,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [isImageBuilderOpen, setIsImageBuilderOpen] = useState(false);
+  const [isCustomRunModalOpen, setIsCustomRunModalOpen] = useState(false);
 
   const [testChoiceNode, setTestChoiceNode] = useState<WorkflowNode | null>(null);
   const [resultModalNode, setResultModalNode] = useState<WorkflowNode | null>(null);
@@ -102,10 +124,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   const [scenarioToDelete, setScenarioToDelete] = useState<Scenario | null>(null);
   const [blockToDeleteId, setBlockToDeleteId] = useState<string | null>(null);
   const [helpPopup, setHelpPopup] = useState<{
-    title: string;
-    summary: string;
-    instructionText: string;
-    examples?: string;
+    title: string; summary: string; instructionText: string; examples?: string;
   } | null>(null);
   const [instructions, setInstructions] = useState<any[]>([]);
 
@@ -127,7 +146,17 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       ]);
       if (scenRes.ok) {
         const scenData = await scenRes.json();
-        if (Array.isArray(scenData)) setScenarios(scenData);
+        if (Array.isArray(scenData)) {
+          setScenarios(scenData);
+          const params = new URLSearchParams(window.location.search);
+          const requestedId = String(params.get('scenarioId') || '').trim();
+          if (requestedId) {
+            const matched = scenData.find((s: Scenario) => s.id === requestedId);
+            if (matched) {
+              setTimeout(() => handleOpenScenario(matched), 0);
+            }
+          }
+        }
       }
       if (logsRes.ok) {
         const logsData = await logsRes.json();
@@ -203,12 +232,18 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     saveScenarioNodesToDb,
     handleUpdateNode,
     flushPendingSave,
-    scheduleAutoSave
+    scheduleAutoSave,
+    cancelPendingAutoSave
   } = useScenarioAutoSave({
     currentScenario,
     setCurrentScenario,
     setScenarios,
-    activeUserId
+    activeUserId,
+    onButtonsAutoRemoved: () =>
+      setStatusMessage({
+        type: 'success',
+        text: 'Блок инлайн-кнопок автоматически удален: в формате v2 Telegram не поддерживает кнопки для альбома.'
+      })
   });
 
   const edgesCtrl = useScenarioEdgesController({
@@ -228,12 +263,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     }
   };
 
-  const openHelp = (
-    e: React.MouseEvent,
-    targetKey: string,
-    fallbackTitle: string,
-    fallbackText: string
-  ) => {
+  const openHelp = (e: React.MouseEvent, targetKey: string, fallbackTitle: string, fallbackText: string) => {
     e.stopPropagation();
     e.preventDefault();
     const inst = instructions.find(
@@ -255,6 +285,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   const handleOpenScenario = (scen: Scenario) => {
     let prepared = scen;
     const fmt = getScenarioActiveFormat(scen);
+    const storedFmt = getScenarioStoredFormat(scen);
     if (!scen.nodes || scen.nodes.length === 0) {
       const converted = createDefaultWorkflow(
         scen.name,
@@ -264,7 +295,19 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       );
       prepared = { ...scen, messageFormat: fmt, nodes: converted.nodes, edges: converted.edges };
     } else if (!scen.messageFormat) {
-      prepared = { ...scen, messageFormat: fmt };
+      prepared = { ...scen, messageFormat: storedFmt };
+    }
+    const strippedOpen = stripInlineButtonsFromV2AlbumGraph(
+      prepared.nodes || [],
+      prepared.edges || [],
+      fmt
+    );
+    if (strippedOpen.removedCount > 0) {
+      prepared = { ...prepared, nodes: strippedOpen.nodes, edges: strippedOpen.edges };
+    }
+    const repairedOpen = repairScenarioGraphIfNeeded(prepared.nodes || [], prepared.edges || []);
+    if (repairedOpen.didRepair) {
+      prepared = { ...prepared, nodes: repairedOpen.nodes, edges: repairedOpen.edges };
     }
     setNameError(null);
     setCurrentScenario(prepared);
@@ -273,6 +316,9 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     setActiveTab('editor');
     setEditorViewMode('canvas');
     fetchScenarioTestResultsFromDb(prepared.id);
+    if (repairedOpen.didRepair && prepared.id) {
+      scheduleAutoSave(prepared, true);
+    }
   };
 
   const handleConfirmCreateScenario = async (params: {
@@ -281,7 +327,10 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     templateId: string;
     category: string;
     targetChannels: string[];
+    selectedTemplate?: any;
     customTemplate?: { title: string; prompt: string };
+    starterMode?: 'template' | 'empty';
+    starterTriggerType?: StarterTriggerType;
   }) => {
     const newScen = createDefaultWorkflow(
       params.name,
@@ -290,7 +339,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       params.format,
       params.templateId,
       params.targetChannels,
-      params.customTemplate
+      params.selectedTemplate || params.customTemplate,
+      { starterMode: params.starterMode, starterTriggerType: params.starterTriggerType }
     );
     setIsCreateModalOpen(false);
     setNameError(null);
@@ -356,6 +406,14 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         return copy;
       });
       const activeFormat = getScenarioActiveFormat(currentScenario);
+      const storedFormat = getScenarioStoredFormat(currentScenario);
+      const strippedSave = stripInlineButtonsFromV2AlbumGraph(
+        cleanNodes,
+        currentScenario.edges || [],
+        activeFormat
+      );
+      const savedNodesToSend = strippedSave.nodes;
+      const savedEdgesToSend = strippedSave.edges;
 
       const res = await fetch(url, {
         method,
@@ -363,10 +421,10 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         body: JSON.stringify({
           ...currentScenario,
           name: trimmedName,
-          messageFormat: activeFormat,
+          messageFormat: storedFormat,
           userId: activeUserId,
-          nodes: cleanNodes,
-          edges: currentScenario.edges || [],
+          nodes: savedNodesToSend,
+          edges: savedEdgesToSend,
           workflowLayout: editorViewMode
         })
       });
@@ -381,7 +439,15 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
 
       setNameError(null);
       setCurrentScenario((prev) =>
-        prev ? { ...prev, name: trimmedName, messageFormat: activeFormat, nodes: cleanNodes } : prev
+        prev
+          ? {
+              ...prev,
+              name: trimmedName,
+              messageFormat: storedFormat,
+              nodes: savedNodesToSend,
+              edges: savedEdgesToSend
+            }
+          : prev
       );
       setStatusMessage({
         type: 'success',
@@ -398,15 +464,12 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   };
 
   const {
-    isTestingNode,
-    testProgress,
-    isExecutingWorkflow,
-    duplicatingScenarioId,
-    handleStopScenarioRun,
-    handleRunWholeScenario,
-    handleRunNodeOrChainTest,
-    handleDuplicateScenario
+    isTestingNode, testProgress, isExecutingWorkflow, duplicatingScenarioId,
+    togglingScenarioId, pauseModalScenario, setPauseModalScenario, isAutoFixingWorkflow,
+    handleStopScenarioRun, handleRunWholeScenario, handleRunNodeOrChainTest,
+    handleDuplicateScenario, handleToggleScenarioEnabled, handlePauseScenario, handleResumeScenario, handleAutoFixWorkflow
   } = useScenarioWorkflowActions({
+    scenarios,
     currentScenario,
     activeUserId,
     telegramId: currentUser?.telegramId,
@@ -416,6 +479,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     fetchScenarioTestResultsFromDb,
     fetchScenariosAndLogs,
     onRefreshPosts,
+    onUpdateCurrentScenario: setCurrentScenario,
+    onCancelPendingSave: cancelPendingAutoSave,
     setScenarios,
     setDbTestResults,
     setStatusMessage,
@@ -437,6 +502,20 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     if (commitToDb) saveScenarioNodesToDb(updatedNodes, currentScenario.edges || []);
   };
 
+  const handleAutoLayoutCanvas = () => {
+    if (!currentScenario) return;
+    const laidOut = layoutScenarioGraphParallelAware(
+      currentScenario.nodes || [],
+      currentScenario.edges || [],
+      { autoConnectOrphans: false, autoConnectWhenEmpty: true }
+    );
+    setCurrentScenario((prev) =>
+      prev ? { ...prev, nodes: laidOut.nodes, edges: laidOut.edges } : prev
+    );
+    saveScenarioNodesToDb(laidOut.nodes, laidOut.edges);
+    setStatusMessage({ type: 'success', text: 'Карточки на схеме выровнены без наложений.' });
+  };
+
   const handleRenameNode = (nodeId: string, newTitle: string) => {
     if (!currentScenario || !newTitle.trim()) return;
     const cleanTitle = newTitle.trim();
@@ -456,12 +535,20 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       return;
     }
     if (!currentScenario) return;
+    if (def.type === 'format_inline_buttons' && isV2AlbumScenario(currentScenario)) {
+      setStatusMessage({
+        type: 'error',
+        text: 'В формате v2 нельзя добавить инлайн-кнопки при наличии альбома: Telegram не поддерживает кнопки у медиагрупп.'
+      });
+      return;
+    }
 
     const activeFmt = getScenarioActiveFormat(currentScenario);
     const existingNodes = currentScenario.nodes || [];
-    const maxY = existingNodes.reduce((max, n) => Math.max(max, n.y), 0);
+    const maxY = existingNodes.reduce((max, n) => Math.max(max, toFiniteCoord(n.y, 0)), 0);
     const initialConfig = {
       ...def.defaultConfig,
+      ...(def.type === 'trigger_schedule' ? { cronTime: pickRandomMorningTimeMsk() } : {}),
       ...(def.type === 'ai_generate_text' || def.type === 'ai_generate_image'
         ? {
             messageFormat: activeFmt,
@@ -509,13 +596,36 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     setStatusMessage({ type: 'success', text: `Блок «${def.title}» добавлен в сценарий.` });
   };
 
+  const handleReplaceStarterTrigger = (nodeId: string, nextType: StarterTriggerType) => {
+    if (!currentScenario) return;
+    const existingNode = (currentScenario.nodes || []).find((n) => n.id === nodeId);
+    if (!existingNode || existingNode.type === nextType) return;
+
+    const { node: replacedNode, scheduleLabel } = createReplacedStarterNode(existingNode, nextType);
+    const updatedNodes = (currentScenario.nodes || []).map((n) =>
+      n.id === nodeId ? replacedNode : n
+    );
+    const nextSnap: Scenario = {
+      ...currentScenario,
+      nodes: updatedNodes,
+      schedule: scheduleLabel,
+      enabled: nextType === 'trigger_telegram_webhook' ? false : true
+    };
+    setCurrentScenario(nextSnap);
+    scheduleAutoSave(nextSnap, true);
+    setStatusMessage({
+      type: 'success',
+      text: `Стартовый триггер заменен на «${replacedNode.title}». Связи и остальные шаги сохранены.`
+    });
+  };
+
   const handleRequestDeleteNode = (nodeId: string) => {
     if (!currentScenario) return;
     const firstNode = currentScenario.nodes?.[0];
     if (firstNode && firstNode.id === nodeId) {
       setStatusMessage({
         type: 'error',
-        text: 'Первый блок триггера обязателен для сценария и не может быть удален.'
+        text: 'Стартовый блок обязателен для сценария и не удаляется, но вы можете заменить его на расписание, парсер, Rss или ручной запуск в настройках блока.'
       });
       return;
     }
@@ -542,6 +652,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
 
   const confirmDeleteScenario = async (scenId: string) => {
     try {
+      cancelPendingAutoSave(scenId);
       const res = await fetch(`/api/scenarios/${encodeURIComponent(scenId)}`, {
         method: 'DELETE'
       });
@@ -565,6 +676,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     currentScenario?.nodes?.find((n) => n.id === blockToDeleteId) || null;
   const totalWorkflowCost = calculateTotalCost(currentScenario, costs);
   const currentScenarioFormat = getScenarioActiveFormat(currentScenario);
+  const storedScenarioFormat = getScenarioStoredFormat(currentScenario);
+  const isRssScenario = Boolean(currentScenario?.nodes?.some((n) => n.type === 'trigger_rss_feed'));
 
   const userIirkaBalance = Number(
     currentUser?.iirky ?? currentUser?.pointsBalance ?? currentUser?.balance ?? currentUser?.tokens ?? 0
@@ -596,6 +709,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         logsCount={logs.length}
         currentScenario={currentScenario}
         currentScenarioFormat={currentScenarioFormat}
+        storedFormat={storedScenarioFormat}
         statusMessage={statusMessage}
         onChangeTab={(tab) => setActiveTab(tab)}
         onClearStatus={() => setStatusMessage(null)}
@@ -608,32 +722,33 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       />
 
       {activeTab === 'list' && (
-        <ScenarioListTab
-          scenarios={scenarios}
-          isLoading={isLoading}
-          costs={costs}
-          duplicatingScenarioId={duplicatingScenarioId}
-          onCreateNew={() => setIsCreateModalOpen(true)}
-          onOpenIirkaCreate={iirka.openForCreate}
-          onOpenIirkaEditScenario={(scen) => iirka.openForEdit(scen)}
-          onOpenScenario={handleOpenScenario}
-          onDuplicateScenario={handleDuplicateScenario}
-          onRequestDelete={(scen) => setScenarioToDelete(scen)}
-        />
+      <ScenarioListTab
+        scenarios={scenarios} isLoading={isLoading} costs={costs}
+        duplicatingScenarioId={duplicatingScenarioId}
+        togglingScenarioId={togglingScenarioId}
+        onCreateNew={() => setIsCreateModalOpen(true)}
+        onOpenIirkaCreate={iirka.openForCreate}
+        onOpenIirkaEditScenario={(scen) => iirka.openForEdit(scen)}
+        onOpenScenario={handleOpenScenario}
+        onDuplicateScenario={handleDuplicateScenario}
+        onToggleScenarioEnabled={(scen) => void handleToggleScenarioEnabled(scen)}
+        onRequestDelete={(scen) => setScenarioToDelete(scen)}
+      />
       )}
 
       {activeTab === 'editor' && currentScenario && (
         <div className="space-y-4">
           <ScenarioEditorToolbar
             scenarioName={currentScenario.name}
-            currentScenarioFormat={currentScenarioFormat}
-            nameError={nameError}
-            isCheckingName={isCheckingName}
-            editorViewMode={editorViewMode}
-            isExecutingWorkflow={isExecutingWorkflow}
-            isSavingScenario={isSavingScenario}
-            totalWorkflowCost={totalWorkflowCost}
+            scenarioEnabled={currentScenario.enabled !== false}
+            pausedUntil={currentScenario.pausedUntil}
+            pauseReason={currentScenario.pauseReason}
+            isTogglingEnabled={togglingScenarioId === currentScenario.id}
+            currentScenarioFormat={currentScenarioFormat} storedFormat={storedScenarioFormat} isRssScenario={isRssScenario}
+            nameError={nameError} isCheckingName={isCheckingName} editorViewMode={editorViewMode}
+            isExecutingWorkflow={isExecutingWorkflow} isSavingScenario={isSavingScenario} totalWorkflowCost={totalWorkflowCost}
             onNameChange={handleScenarioNameChange}
+            onToggleScenarioEnabled={() => void handleToggleScenarioEnabled(currentScenario)}
             onChangeViewMode={setEditorViewMode}
             onOpenIirkaEditor={() => iirka.openForEdit(currentScenario)}
             onOpenCatalog={() => {
@@ -641,14 +756,19 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
               edgesCtrl.setConnectingBranch(undefined);
               setIsCatalogOpen(true);
             }}
-            onRunScenario={handleRunWholeScenario}
+            onRunScenario={() => void handleRunWholeScenario()}
+            onOpenCustomRun={() => setIsCustomRunModalOpen(true)}
             onStopScenario={handleStopScenarioRun}
             onSaveScenario={() => {
               handleSaveScenario();
             }}
           />
 
-          <ScenarioValidationBar scenario={currentScenario} />
+          <ScenarioValidationBar
+            scenario={currentScenario}
+            onAutoFixScenario={() => void handleAutoFixWorkflow()}
+            isAutoFixing={isAutoFixingWorkflow}
+          />
 
           <ScenarioLiveTestBanner
             testProgress={testProgress}
@@ -688,6 +808,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
             onDeleteNode={handleRequestDeleteNode}
             onRenameNode={handleRenameNode}
             onMoveNode={handleMoveNode}
+            onAutoLayout={handleAutoLayoutCanvas}
             onOpenHelp={openHelp}
           />
         </div>
@@ -700,6 +821,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       <ScenarioCreateModal
         isOpen={isCreateModalOpen}
         userId={activeUserId}
+        userEmail={activeUserEmail}
+        isAdmin={isActorAdmin}
         existingScenarios={scenarios}
         channels={channels}
         onClose={() => setIsCreateModalOpen(false)}
@@ -736,6 +859,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
           dbTestResults={dbTestResults}
           onClose={handleCloseConfigModal}
           onUpdateNode={handleUpdateNode}
+          onReplaceStarterTrigger={handleReplaceStarterTrigger}
           onOpenImageConstructor={() => {
             flushPendingSave();
             setIsImageBuilderOpen(true);
@@ -748,6 +872,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
             flushPendingSave();
             setResultModalNode(node);
           }}
+          onToggleScenarioEnabled={handleToggleScenarioEnabled}
           onStopTest={handleStopScenarioRun}
           onOpenHelp={openHelp}
         />
@@ -800,6 +925,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       <ScenarioCatalogModal
         isOpen={isCatalogOpen}
         scenarioFormat={currentScenarioFormat}
+        isV2Album={isV2AlbumScenario(currentScenario)}
         costs={costs}
         onClose={() => {
           setIsCatalogOpen(false);
@@ -836,19 +962,33 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       />
 
       <ScenarioImageBuilderBridge
-        isOpen={isImageBuilderOpen}
-        onClose={() => setIsImageBuilderOpen(false)}
-        selectedNode={selectedNode}
-        currentScenario={currentScenario}
-        activeUserId={activeUserId}
-        userBalance={userIirkaBalance}
-        costs={costs}
+        isOpen={isImageBuilderOpen} onClose={() => setIsImageBuilderOpen(false)}
+        selectedNode={selectedNode} currentScenario={currentScenario} activeUserId={activeUserId} userBalance={userIirkaBalance} costs={costs}
         onCommitNodes={(updatedNodes, edges, notice) => {
-          setCurrentScenario((prev) => (prev ? { ...prev, nodes: updatedNodes } : prev));
-          saveScenarioNodesToDb(updatedNodes, edges);
-          if (notice) setStatusMessage({ type: 'success', text: notice });
+          const fmt = getScenarioActiveFormat(currentScenario);
+          const stripped = stripInlineButtonsFromV2AlbumGraph(updatedNodes, edges, fmt);
+          setCurrentScenario((prev) => (prev ? { ...prev, nodes: stripped.nodes, edges: stripped.edges } : prev));
+          saveScenarioNodesToDb(stripped.nodes, stripped.edges);
+          const finalNotice = stripped.removedCount > 0 ? 'Инлайн-кнопки автоматически удалены: в формате v2 Telegram не поддерживает кнопки для альбома.' : notice;
+          if (finalNotice) setStatusMessage({ type: 'success', text: finalNotice });
         }}
       />
+
+      <ScenarioPauseModal
+        target={pauseModalScenario}
+        isSubmitting={Boolean(pauseModalScenario && togglingScenarioId === pauseModalScenario.id)}
+        onClose={() => setPauseModalScenario(null)}
+        onConfirmPause={async (id, payload) => { await handlePauseScenario(id, payload); }}
+        onConfirmResume={async (id) => { await handleResumeScenario(id); }}
+      />
+      {currentScenario && (
+        <ManualScenarioTriggerModal
+          isOpen={isCustomRunModalOpen} scenarioName={currentScenario.name} defaultFormat={currentScenarioFormat}
+          activeUserId={activeUserId} isExecuting={isExecutingWorkflow} totalWorkflowCost={totalWorkflowCost}
+          onClose={() => setIsCustomRunModalOpen(false)}
+          onSubmit={(payload) => { setIsCustomRunModalOpen(false); void handleRunWholeScenario(payload); }}
+        />
+      )}
     </div>
   );
 };

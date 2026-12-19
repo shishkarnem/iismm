@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ArrowLeft, FileText, Plus, Sparkles } from 'lucide-react';
 import { Channel, DayRequest, PostTemplate, User } from '../types';
 import { canUseRazgon } from '../utils/tariff/tariffUtils';
+import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
 import {
   consumeTakeStylePayload,
   GenerationTemplateItem,
@@ -419,7 +420,7 @@ export default function Posts({
             postText: t.postText || '',
             imagePrompt: t.imagePrompt || '',
             scheduledDate: t.scheduledDate || '',
-            scheduledTime: t.scheduledTime || '10:00',
+            scheduledTime: t.scheduledTime || pickRandomMorningTimeMsk(),
             selected: true,
             expanded: false
           }))
@@ -443,7 +444,7 @@ export default function Posts({
         postText: t.postText || '',
         imagePrompt: t.imagePrompt || '',
         scheduledDate: t.scheduledDate || '',
-        scheduledTime: t.scheduledTime || '10:00'
+        scheduledTime: t.scheduledTime || pickRandomMorningTimeMsk()
       }));
 
     if (selected.length === 0) {
@@ -689,7 +690,14 @@ export default function Posts({
 
             <div className="flex items-center gap-2">
               <AcademyHelpButton
-                sectionSlug={currentSubTab === 'scenarios' ? 'automation-scenarios' : 'posts-v2-rich'}
+                sectionSlug={
+                  currentSubTab === 'crosspost'
+                    ? 'crossposting-parser'
+                    : currentSubTab === 'scenarios'
+                    ? 'automation-scenarios'
+                    : 'posts-v2-rich'
+                }
+                articleId={currentSubTab === 'neuroplan' ? 'acad_posts_2' : undefined}
                 onNavigate={onNavigate}
               />
               {currentSubTab === 'posts' && (

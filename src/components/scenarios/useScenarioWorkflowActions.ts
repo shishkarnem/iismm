@@ -7,13 +7,18 @@ import {
 } from '../../types';
 import { ScenarioImageCosts } from './ScenarioImageNodeConfig';
 import {
+  buildBasicNodeSubtitle,
   calculateTotalCost,
   computeChainToTarget,
-  getScenarioActiveFormat,
+  getDynamicNodeCost,
+  getScenarioStoredFormat,
   runScenarioNodeStreamClient
 } from './scenarioDefinitions';
+import { applyScenarioAutoFix } from '../../shared/scenarios/validation';
+import { formatMskShortLabel } from '../../shared/scenarios/pauseScheduleHelpers';
 
 interface UseScenarioWorkflowActionsParams {
+  scenarios?: Scenario[];
   currentScenario: Scenario | null;
   activeUserId: string;
   telegramId?: number | string;
@@ -23,6 +28,8 @@ interface UseScenarioWorkflowActionsParams {
   fetchScenarioTestResultsFromDb: (scenarioId: string) => Promise<void>;
   fetchScenariosAndLogs: () => Promise<void>;
   onRefreshPosts?: () => Promise<void> | void;
+  onUpdateCurrentScenario?: (scen: Scenario) => void;
+  onCancelPendingSave?: (scenarioId?: string) => void;
   setScenarios: React.Dispatch<React.SetStateAction<Scenario[]>>;
   setDbTestResults: React.Dispatch<React.SetStateAction<Record<string, ScenarioNodeTestRecord>>>;
   setStatusMessage: React.Dispatch<
@@ -33,6 +40,7 @@ interface UseScenarioWorkflowActionsParams {
 }
 
 export function useScenarioWorkflowActions({
+  scenarios = [],
   currentScenario,
   activeUserId,
   telegramId,
@@ -42,6 +50,8 @@ export function useScenarioWorkflowActions({
   fetchScenarioTestResultsFromDb,
   fetchScenariosAndLogs,
   onRefreshPosts,
+  onUpdateCurrentScenario,
+  onCancelPendingSave,
   setScenarios,
   setDbTestResults,
   setStatusMessage,
@@ -52,6 +62,9 @@ export function useScenarioWorkflowActions({
   const [testProgress, setTestProgress] = useState<ScenarioTestProgressState | null>(null);
   const [isExecutingWorkflow, setIsExecutingWorkflow] = useState(false);
   const [duplicatingScenarioId, setDuplicatingScenarioId] = useState<string | null>(null);
+  const [togglingScenarioId, setTogglingScenarioId] = useState<string | null>(null);
+  const [pauseModalScenario, setPauseModalScenario] = useState<Scenario | null>(null);
+  const [isAutoFixingWorkflow, setIsAutoFixingWorkflow] = useState(false);
   const activeRunAbortRef = useRef<AbortController | null>(null);
   const activeRunScenarioIdRef = useRef<string | null>(null);
 
@@ -78,7 +91,7 @@ export function useScenarioWorkflowActions({
     fetchScenariosAndLogs();
   };
 
-  const handleRunWholeScenario = async () => {
+  const handleRunWholeScenario = async (customInitialContext?: Record<string, any>) => {
     if (!currentScenario) return;
     const savedOk = await handleSaveScenario();
     if (!savedOk) return;
@@ -110,7 +123,11 @@ export function useScenarioWorkflowActions({
       const data = await runScenarioNodeStreamClient({
         endpoint: `/api/scenarios/${encodeURIComponent(currentScenario.id)}/run-stream`,
         scenarioId: currentScenario.id,
-        payload: { userId: activeUserId, telegramId },
+        payload: {
+          userId: activeUserId,
+          telegramId,
+          ...(customInitialContext ? { initialContext: customInitialContext } : {})
+        },
         abortSignal: controller.signal,
         onProgressUpdate: (updater) => setTestProgress(updater),
         onStepRecord: (nodeId, record) =>
@@ -209,7 +226,7 @@ export function useScenarioWorkflowActions({
           scenarioId: currentScenario.id,
           scenarioSnapshot: {
             ...currentScenario,
-            messageFormat: getScenarioActiveFormat(currentScenario),
+            messageFormat: getScenarioStoredFormat(currentScenario),
             userId: activeUserId,
             nodes: cleanNodes
           },
@@ -296,14 +313,190 @@ export function useScenarioWorkflowActions({
     }
   };
 
+  const applyScenarioPausePatchLocally = (data: any, fallbackId: string) => {
+    setScenarios((prev) =>
+      prev.map((s) => (s.id === fallbackId ? { ...s, ...data, enabled: data.enabled !== false } : s))
+    );
+    if (currentScenario?.id === fallbackId) {
+      onUpdateCurrentScenario?.({
+        ...currentScenario,
+        ...data,
+        enabled: data.enabled !== false
+      });
+    }
+  };
+
+  const handlePauseScenario = async (
+    scenId: string,
+    payload: { pausedUntil: string | null; durationMinutes?: number; reason?: string | null }
+  ): Promise<boolean> => {
+    if (!scenId || togglingScenarioId === scenId) return false;
+    setTogglingScenarioId(scenId);
+    onCancelPendingSave?.(scenId);
+    try {
+      const res = await fetch(`/api/scenarios/${encodeURIComponent(scenId)}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: activeUserId,
+          pausedUntil: payload.pausedUntil,
+          durationMinutes: payload.durationMinutes,
+          reason: payload.reason || null
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Не удалось поставить сценарий на паузу');
+      }
+      applyScenarioPausePatchLocally(data, scenId);
+      setPauseModalScenario(null);
+      setStatusMessage({
+        type: 'success',
+        text: data.pausedUntil
+          ? `Сценарий «${data.name || ''}» на паузе до ${formatMskShortLabel(data.pausedUntil)} (запустится автоматически).`
+          : `Сценарий «${data.name || ''}» поставлен на бессрочную паузу.`
+      });
+      return true;
+    } catch (err: any) {
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Ошибка постановки сценария на паузу'
+      });
+      return false;
+    } finally {
+      setTogglingScenarioId(null);
+    }
+  };
+
+  const handleResumeScenario = async (scenId: string): Promise<boolean> => {
+    if (!scenId || togglingScenarioId === scenId) return false;
+    setTogglingScenarioId(scenId);
+    onCancelPendingSave?.(scenId);
+    try {
+      const res = await fetch(`/api/scenarios/${encodeURIComponent(scenId)}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: activeUserId })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Не удалось возобновить сценарий');
+      }
+      applyScenarioPausePatchLocally(data, scenId);
+      setPauseModalScenario(null);
+      setStatusMessage({
+        type: 'success',
+        text: `Сценарий «${data.name || ''}» возобновлён и активен в реальном времени.`
+      });
+      return true;
+    } catch (err: any) {
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Ошибка возобновления сценария'
+      });
+      return false;
+    } finally {
+      setTogglingScenarioId(null);
+    }
+  };
+
+  const handleToggleScenarioEnabled = async (
+    targetOrId: Scenario | string,
+    explicitEnabled?: boolean
+  ): Promise<boolean> => {
+    const targetObj =
+      typeof targetOrId === 'string'
+        ? currentScenario?.id === targetOrId
+          ? currentScenario
+          : scenarios.find((s) => s.id === targetOrId) || null
+        : targetOrId;
+    const scenId = typeof targetOrId === 'string' ? targetOrId : targetOrId?.id;
+    if (!scenId || togglingScenarioId === scenId) return false;
+
+    if (explicitEnabled === true) {
+      return handleResumeScenario(scenId);
+    }
+    if (explicitEnabled === false) {
+      return handlePauseScenario(scenId, { pausedUntil: null, reason: null });
+    }
+    if (targetObj) {
+      setPauseModalScenario(targetObj);
+      return true;
+    }
+    return false;
+  };
+
+  const handleAutoFixWorkflow = async () => {
+    if (!currentScenario || isAutoFixingWorkflow) return;
+    setIsAutoFixingWorkflow(true);
+    onCancelPendingSave?.(currentScenario.id);
+    try {
+      const fixedRes = applyScenarioAutoFix(currentScenario);
+      const nextScenarioBase = fixedRes.scenario;
+      const styledNodes = (nextScenarioBase.nodes || []).map((n) => ({
+        ...n,
+        cost: getDynamicNodeCost(n, costs, nextScenarioBase),
+        subtitle: buildBasicNodeSubtitle(n, nextScenarioBase, costs)
+      }));
+      const cleanNodes = styledNodes.map((n) => {
+        const copy = { ...n };
+        delete copy.lastOutput;
+        return copy;
+      });
+      const updatedSnapshot: Scenario = {
+        ...nextScenarioBase,
+        nodes: styledNodes
+      };
+
+      onUpdateCurrentScenario?.(updatedSnapshot);
+      const isExisting = scenarios.some((s) => s.id === updatedSnapshot.id);
+      if (isExisting) {
+        const res = await fetch(`/api/scenarios/${encodeURIComponent(updatedSnapshot.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...updatedSnapshot,
+            userId: activeUserId,
+            nodes: cleanNodes
+          })
+        });
+        const saved = await res.json().catch(() => null);
+        if (res.ok && saved?.id) {
+          setScenarios((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
+          onUpdateCurrentScenario?.(saved);
+        }
+      }
+      const summaryText =
+        fixedRes.appliedFixes.length > 0
+          ? `Цепочка автоматически исправлена: ${fixedRes.appliedFixes.join(' ')}`
+          : 'Связи и порядок блоков выровнены и сохранены.';
+      setStatusMessage({ type: 'success', text: summaryText });
+    } catch (err: any) {
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'Не удалось применить автоисправление цепочки'
+      });
+    } finally {
+      setIsAutoFixingWorkflow(false);
+    }
+  };
+
   return {
     isTestingNode,
     testProgress,
     isExecutingWorkflow,
     duplicatingScenarioId,
+    togglingScenarioId,
+    pauseModalScenario,
+    setPauseModalScenario,
+    isAutoFixingWorkflow,
     handleStopScenarioRun,
     handleRunWholeScenario,
     handleRunNodeOrChainTest,
-    handleDuplicateScenario
+    handleDuplicateScenario,
+    handleToggleScenarioEnabled,
+    handlePauseScenario,
+    handleResumeScenario,
+    handleAutoFixWorkflow
   };
 }

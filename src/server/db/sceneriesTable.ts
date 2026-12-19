@@ -1,4 +1,12 @@
 import type { PgCloudDatabase as Database } from '../pg/cache/pgMemAdapter';
+import { pgQuery } from '../pg/client/pgHttpClient';
+import { interpolatePgParams } from '../pg/cache/pgHydrator';
+import {
+  repairScenarioGraphIfNeeded,
+  toFiniteCoord
+} from '../../shared/scenarios/scenarioGraphLayoutRepair';
+
+export const DELETED_SCENARIO_IDS_SETTING_KEY = 'deleted_scenario_ids';
 
 export interface ScenarioNodeTestRecord {
   nodeId: string;
@@ -36,6 +44,9 @@ export function initSceneriesTable(db: Database) {
       runs_count INTEGER DEFAULT 0,
       last_status TEXT,
       last_error TEXT,
+      paused_until TEXT,
+      paused_at TEXT,
+      pause_reason TEXT,
       created_at TEXT
     );
   `);
@@ -49,6 +60,9 @@ export function initSceneriesTable(db: Database) {
   try { db.run("ALTER TABLE sceneries ADD COLUMN last_run_slot TEXT;"); } catch (e) {}
   try { db.run("ALTER TABLE sceneries ADD COLUMN is_sent INTEGER DEFAULT 0;"); } catch (e) {}
   try { db.run("ALTER TABLE sceneries ADD COLUMN runs_count INTEGER DEFAULT 0;"); } catch (e) {}
+  try { db.run("ALTER TABLE sceneries ADD COLUMN paused_until TEXT;"); } catch (e) {}
+  try { db.run("ALTER TABLE sceneries ADD COLUMN paused_at TEXT;"); } catch (e) {}
+  try { db.run("ALTER TABLE sceneries ADD COLUMN pause_reason TEXT;"); } catch (e) {}
 
   // Backfill completion/delivery state for scenarios that already executed previously
   try {
@@ -105,6 +119,9 @@ export function parseScenarioRow(row: any): any {
     });
   }
 
+  const parsedEdges = safeJsonParse<any[]>(row.edges, []);
+  const repairedGraph = repairScenarioGraphIfNeeded(cleanNodes, parsedEdges);
+
   return {
     id: String(row.id),
     userId: row.user_id ? String(row.user_id) : undefined,
@@ -117,8 +134,8 @@ export function parseScenarioRow(row: any): any {
     enabled: row.enabled !== 0 && row.enabled !== false,
     schedule: parsedSchedule,
     steps: safeJsonParse<any[]>(row.steps, []),
-    nodes: cleanNodes,
-    edges: safeJsonParse<any[]>(row.edges, []),
+    nodes: repairedGraph.nodes,
+    edges: repairedGraph.edges,
     workflowLayout: (row.workflow_layout === 'list' ? 'list' : 'canvas') as 'canvas' | 'list',
     testResults: rowTestResults,
     lastRunAt: row.last_run_at || undefined,
@@ -129,6 +146,9 @@ export function parseScenarioRow(row: any): any {
     runsCount: Number(row.runs_count || 0),
     lastStatus: row.last_status || undefined,
     lastError: row.last_error || undefined,
+    pausedUntil: row.paused_until || null,
+    pausedAt: row.paused_at || null,
+    pauseReason: row.pause_reason || null,
     createdAt: row.created_at || new Date().toISOString()
   };
 }
@@ -211,11 +231,23 @@ export function upsertScenarioInDb(db: Database, scen: any) {
       ? merged.nodes.map((n: any) => {
           if (!n || typeof n !== 'object') return n;
           const { lastOutput: _dropLocalOutput, ...rest } = n;
+          if (typeof rest.x === 'number' && !Number.isFinite(rest.x)) rest.x = undefined;
+          if (typeof rest.y === 'number' && !Number.isFinite(rest.y)) rest.y = undefined;
+          if (rest.x === null) rest.x = undefined;
+          if (rest.y === null) rest.y = undefined;
           return rest;
         })
       : [];
-    const nodesStr = JSON.stringify(cleanedNodes);
-    const edgesStr = Array.isArray(merged.edges) ? JSON.stringify(merged.edges) : '[]';
+    const incomingEdges = Array.isArray(merged.edges) ? merged.edges : [];
+    const hasMissingCoords = cleanedNodes.some(
+      (n: any) => !Number.isFinite(toFiniteCoord(n?.x, Number.NaN)) || !Number.isFinite(toFiniteCoord(n?.y, Number.NaN))
+    );
+    const repairedForDb =
+      hasMissingCoords || (cleanedNodes.length > 1 && incomingEdges.length === 0)
+        ? repairScenarioGraphIfNeeded(cleanedNodes, incomingEdges)
+        : { nodes: cleanedNodes, edges: incomingEdges };
+    const nodesStr = JSON.stringify(repairedForDb.nodes);
+    const edgesStr = JSON.stringify(repairedForDb.edges);
 
     const testResultsObj: Record<string, ScenarioNodeTestRecord> =
       merged.testResults && typeof merged.testResults === 'object'
@@ -228,8 +260,8 @@ export function upsertScenarioInDb(db: Database, scen: any) {
         id, user_id, name, category, description, topic_category, target_channels,
         message_format, enabled, schedule, steps, nodes, edges, workflow_layout,
         test_results, last_run_at, next_run_at, last_sent_at, last_run_slot,
-        is_sent, runs_count, last_status, last_error, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        is_sent, runs_count, last_status, last_error, paused_until, paused_at, pause_reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         merged.id,
         merged.userId || existing?.userId || null,
@@ -254,6 +286,9 @@ export function upsertScenarioInDb(db: Database, scen: any) {
         Number(merged.runsCount ?? existing?.runsCount ?? 0),
         merged.lastStatus ?? existing?.lastStatus ?? null,
         merged.lastError !== undefined ? merged.lastError : null,
+        merged.pausedUntil !== undefined ? merged.pausedUntil : (existing?.pausedUntil ?? null),
+        merged.pausedAt !== undefined ? merged.pausedAt : (existing?.pausedAt ?? null),
+        merged.pauseReason !== undefined ? merged.pauseReason : (existing?.pauseReason ?? null),
         merged.createdAt || existing?.createdAt || new Date().toISOString()
       ]
     );
@@ -309,4 +344,82 @@ export function deleteScenarioInDb(db: Database, id: string) {
   } catch (e) {
     console.error('[PostgreSQL] Error deleting scenario from db:', e);
   }
+}
+
+export function getDeletedScenarioIdsFromDb(db: Database): Set<string> {
+  const result = new Set<string>();
+  try {
+    const rows = db.exec(
+      'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1',
+      [DELETED_SCENARIO_IDS_SETTING_KEY]
+    );
+    const raw = rows[0]?.values?.[0]?.[0];
+    if (raw) {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const clean = String(item || '').trim();
+          if (clean) result.add(clean);
+        }
+      }
+    }
+  } catch {}
+  return result;
+}
+
+export function isScenarioDeletedInDb(db: Database, scenarioId: string): boolean {
+  const cleanId = String(scenarioId || '').trim();
+  if (!cleanId) return false;
+  return getDeletedScenarioIdsFromDb(db).has(cleanId);
+}
+
+export async function addDeletedScenarioIdsInDb(
+  db: Database,
+  scenarioIds: string[]
+): Promise<Set<string>> {
+  const current = getDeletedScenarioIdsFromDb(db);
+  for (const rawId of scenarioIds) {
+    const clean = String(rawId || '').trim();
+    if (clean) current.add(clean);
+  }
+  const serialized = JSON.stringify(Array.from(current));
+  const nowIso = new Date().toISOString();
+  const upsertSql = `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`;
+  try {
+    db.mem?.public?.none(
+      interpolatePgParams(upsertSql, [DELETED_SCENARIO_IDS_SETTING_KEY, serialized, nowIso])
+    );
+  } catch {}
+  await pgQuery(upsertSql, [DELETED_SCENARIO_IDS_SETTING_KEY, serialized, nowIso], {
+    safeMode: false,
+    retries: 2
+  }).catch(() => null);
+  return current;
+}
+
+export async function removeDeletedScenarioIdInDb(
+  db: Database,
+  scenarioId: string
+): Promise<void> {
+  const cleanId = String(scenarioId || '').trim();
+  if (!cleanId) return;
+  const current = getDeletedScenarioIdsFromDb(db);
+  if (!current.has(cleanId)) return;
+  current.delete(cleanId);
+  const serialized = JSON.stringify(Array.from(current));
+  const nowIso = new Date().toISOString();
+  const upsertSql = `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`;
+  try {
+    db.mem?.public?.none(
+      interpolatePgParams(upsertSql, [DELETED_SCENARIO_IDS_SETTING_KEY, serialized, nowIso])
+    );
+  } catch {}
+  await pgQuery(upsertSql, [DELETED_SCENARIO_IDS_SETTING_KEY, serialized, nowIso], {
+    safeMode: false,
+    retries: 2
+  }).catch(() => null);
 }

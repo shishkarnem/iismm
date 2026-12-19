@@ -69,7 +69,8 @@ export async function notifyOrganizerRecruitmentClosed(
       title: `Набор в папку «${cleanTitle}» окончен`,
       message: `Собрано каналов: ${acceptedParticipants.length} (мин. ${minCount}). Сформируйте папку в Telegram и вставьте ссылку в настройках папки до ${dateReadable}.`,
       type: 'publish',
-      link: organizerLinkPath
+      link: organizerLinkPath,
+      dedupKey: `fld_closed_bell:${folder.id}`
     });
   }
 
@@ -96,13 +97,15 @@ export async function notifyOrganizerRecruitmentClosed(
     await sendPrivateTelegramNotification(orgTgId, fullText, replyMarkup, {
       category: 'folders',
       title: `Набор в папку «${cleanTitle}» окончен`,
-      link: organizerLinkPath
+      link: organizerLinkPath,
+      dedupKey: `fld_closed_tg:${folder.id}`
     }).catch(() => {});
   } else {
     await sendPrivateTelegramNotification(orgTgId, headerMsg + '(список ниже)', replyMarkup, {
       category: 'folders',
       title: `Набор в папку «${cleanTitle}» окончен`,
-      link: organizerLinkPath
+      link: organizerLinkPath,
+      dedupKey: `fld_closed_tg:${folder.id}`
     }).catch(() => {});
     let buffer = '';
     for (const line of lines) {
@@ -161,7 +164,8 @@ export async function notifyPromoPostponed(
       title: `Перенос ${entityGen} «${cleanTitle}»`,
       message: `${reason}. Новая дата публикации: ${newDateReadable}${deadlineReadable ? `. Дедлайн набора: ${deadlineReadable}` : ''}.`,
       type: 'publish',
-      link: orgPath
+      link: orgPath,
+      dedupKey: `promo_postpone_bell:${type}:${item.id}:${newScheduledAt}`
     });
   }
 
@@ -177,7 +181,12 @@ export async function notifyPromoPostponed(
       orgTgId,
       orgMsg,
       { inline_keyboard: [[{ text: `${emoji} Открыть на платформе`, url: `${baseUrl}${orgPath}` }]] },
-      { category: 'folders', title: `Перенос ${entityGen} «${cleanTitle}»`, link: orgPath }
+      {
+        category: 'folders',
+        title: `Перенос ${entityGen} «${cleanTitle}»`,
+        link: orgPath,
+        dedupKey: `promo_postpone_org_tg:${type}:${item.id}:${newScheduledAt}`
+      }
     ).catch(() => {});
   }
 
@@ -207,7 +216,8 @@ export async function notifyPromoPostponed(
         title: `Перенос публикации ${entityGen} «${cleanTitle}»`,
         message: `${reason}. Новая дата публикации: ${newDateReadable}. Каналы: ${channelsLabel}.`,
         type: 'publish',
-        link: joinedPath
+        link: joinedPath,
+        dedupKey: `promo_postpone_part_bell:${type}:${item.id}:${newScheduledAt}`
       });
     }
 
@@ -224,7 +234,12 @@ export async function notifyPromoPostponed(
         tgId,
         partMsg,
         { inline_keyboard: [[{ text: `${emoji} Открыть «Где я участвую»`, url: `${baseUrl}${joinedPath}` }]] },
-        { category: 'folders', title: `Перенос ${entityGen} «${cleanTitle}»`, link: joinedPath }
+        {
+          category: 'folders',
+          title: `Перенос ${entityGen} «${cleanTitle}»`,
+          link: joinedPath,
+          dedupKey: `promo_postpone_part_tg:${type}:${item.id}:${newScheduledAt}`
+        }
       ).catch(() => {});
     }
   }
@@ -256,7 +271,8 @@ export async function notifyFolderReadyToParticipants(
         title: `Папка «${cleanTitle}» готова к публикации`,
         message: `Организатор добавил ссылку на папку (${folderLink}). Дата выхода: ${dateReadable}.`,
         type: 'publish',
-        link: `/folders?tab=folders&scope=joined&folderId=${folder.id}`
+        link: `/folders?tab=folders&scope=joined&folderId=${folder.id}`,
+        dedupKey: `fld_ready_bell:${folder.id}`
       });
     }
     const tgId = resolveUserTelegramId(db, String(p.user_id || ''));
@@ -270,7 +286,11 @@ export async function notifyFolderReadyToParticipants(
           `📅 <b>Дата выхода:</b> ${escapeHtml(dateReadable)}\n\n` +
           `Проверьте, что бот @IIrkiBot назначен администратором вашего канала.`,
         { inline_keyboard: buttons },
-        { category: 'folders', title: `Папка «${cleanTitle}» готова` }
+        {
+          category: 'folders',
+          title: `Папка «${cleanTitle}» готова`,
+          dedupKey: `fld_ready_tg:${folder.id}`
+        }
       ).catch(() => {});
     }
   }

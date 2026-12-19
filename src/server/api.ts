@@ -5,6 +5,7 @@ import multer from 'multer';
 import FormData from 'form-data';
 import { DB, Prompt, DayRequest, Publication, Settings, User, Channel, getDefaultChannelIdentifier, detectMessageFormat } from './db';
 import { sendEmailWithDbSmtp } from './admin/mailing/smtpConfigService';
+import { handleMediaProxyRequest } from './media/mediaProxyHandler';
 
 const uploadMiddleware = multer({ storage: multer.memoryStorage() });
 import { 
@@ -16,6 +17,7 @@ import {
   runProTalkModeratorForMessage, 
   runProTalkModeratorForComment, 
   runProTalkModeratorForReview,
+  moderateImagePromptWith763,
   callProTalkFunction621,
   analyzeChannelStyleFromPosts,
   generateNeuroplanTopics,
@@ -28,11 +30,27 @@ import {
   getTelegramBotConfig
 } from './telegram';
 import { fetchTelegramBotApi, fetchTelegramBotFileBuffer } from './telegram/apiEndpointFallback';
-import { getScenarioByIdFromDb } from './db/sceneriesTable';
+import {
+  addDeletedScenarioIdsInDb,
+  getScenarioByIdFromDb,
+  isScenarioDeletedInDb,
+  removeDeletedScenarioIdInDb
+} from './db/sceneriesTable';
 import { ensureUserJoinedIismmChat } from './social/autoJoinGroupService';
 import { syncPublishedPostToPlatformBlog } from './social/blogFeedSyncHelper';
 import { recordTemplateExampleFromGeneration } from './templates/templateExampleTracker';
 import { extractStyleMetaFromPayload } from './templates/postStyleMetaHelper';
+import {
+  syncCrosspostRuleFromScenario,
+  handleScenarioDeletedCrosspostSync
+} from './crosspost/crosspostRuleService';
+import {
+  pauseScenarioInDb,
+  processAutoResumePausedScenarios,
+  resumeScenarioInDb
+} from './scenarios/schedule/scenarioPauseService';
+import { syncMonitoredChannelFromDbChannel } from './crosspost/monitoredChannelsService';
+import { syncChannelStatsAcrossTables } from './channels/channelStatsSync';
 import { sanitizeSlopCliches } from '../shared/humanPrompts/antiSlopRules';
 import { truncateToLastSentenceFit } from '../shared/humanPrompts/sentenceClamp';
 import { 
@@ -42,7 +60,7 @@ import {
   incrementBlogPostViewsInPg, incrementBlogPostLikesInPg, incrementBlogPostSharesInPg,
   getBotTokenFromPg, getBotDetailsFromPg,
   DEFAULT_TOKEN, getGalleryUploadTokenFromPg,
-  getPgDB, fetchAllUsersFromPg, savePgDB, flushPendingPgWrites, refreshTableCacheFromCloud, normalizeUserId,
+  getPgDB, pgQuery, fetchAllUsersFromPg, savePgDB, flushPendingPgWrites, refreshTableCacheFromCloud, normalizeUserId,
   fetchCommentsForPostFromPg, addCommentToPostInPg,
   fetchReactionsForPostFromPg, toggleReactionForPostInPg,
   getSubscriptionsFromPg, addSubscriptionInPg, removeSubscriptionInPg, isSubscribedInPg, getSubscribersCountFromPg,
@@ -62,6 +80,9 @@ import { computeTopupIirkyAmount, formatIirkyCount } from '../shared/pricingConf
 import { getUserByIdFromDb, getUserByTelegramIdFromDb, insertOrUpdateUserInDb, checkAndSyncReferralTransactions, reconcileAllUserBalancesFromTransactions, checkAndApplyStartRegistrationBonus } from './db/usersTable';
 import { getUserNotificationsFromDb, markNotificationAsReadInDb, markAllNotificationsAsReadInDb, createNotificationInDb } from './db/notificationsTable';
 import { addTransactionWithBalanceUpdate, getUserTransactionsFromDb, getAllTransactionsFromDb } from './db/transactionsTable';
+import { notifyBalanceChangeTelegram, resolveUserTelegramId } from './billing/balanceTelegramNotify';
+import { notifyAdminNewUserRegistered, notifyAdminPaymentReceived } from './billing/adminTelegramAlerts';
+import { buildAiDedupSignature, runWithAiHourlyDedup } from './notifications/aiCallDedupGuard';
 import { ServerTariffLevel, resolveUserTariffInDb, checkTariffPermission } from './tariffs/tariffAccess';
 import { changeUserTariffInDb, setAutoRenewTariffInDb } from './tariffs/tariffLifecycle';
 import { getAllSystemConfigsFromDb, getSystemConfigByDomainFromDb, updateSystemConfigInDb } from './payments/systemConfigsDb';
@@ -134,6 +155,8 @@ import { parseScheduleWithAi1Iirka } from './scenarios/schedule/aiScheduleParser
 import { executeIirkaScenarioAssistant } from './scenarios/runners/assistant/iirkaScenarioHandler';
 import { createUnbufferedStreamWriter } from './scenarios/live/liveScenarioRoutes';
 import { registerScenarioRunController } from './scenarios/live/runCancellationRegistry';
+import { validateScenarioParserTriggers } from './crosspost/parserChannelGuard';
+import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
 import {
   isProTalkBotError,
   isScenarioAbortedError,
@@ -155,6 +178,7 @@ import { SystemPromptsDomain } from './domains/settings/systemPromptsDomain';
 import { registerAcademyRoutes } from './academy/academyRoutes';
 import { registerConsultantRoutes } from './consultant/consultantRoutes';
 import { registerPostgresBackupRoutes } from './pg/backup/backupAdminRoutes';
+import { registerPostgresMirrorRoutes } from './pg/mirror/mirrorRoutes';
 import {
   buildJsonBackupBuffer,
   buildPostgresSqlDumpBuffer,
@@ -174,6 +198,7 @@ apiRouter.use('/push', pushRouter);
 registerAcademyRoutes(apiRouter);
 registerConsultantRoutes(apiRouter);
 registerPostgresBackupRoutes(apiRouter);
+registerPostgresMirrorRoutes(apiRouter);
 
 /**
  * Automatically syncs published posts to user's Social Network profile/wall & Public Blog
@@ -195,6 +220,7 @@ export function syncToSocialNetworkFeed(params: {
   prompt?: string;
   includeTitleInPost?: boolean;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   styleMeta?: any;
   styleId?: string;
   styleTitle?: string;
@@ -1333,6 +1359,22 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
       ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db }).catch(() => null);
     } catch (e) {}
 
+    void notifyAdminNewUserRegistered({
+      source: 'Telegram Widget / Вход',
+      userId: newUser.id,
+      telegramId: newUser.telegramId,
+      firstName: newUser.firstName,
+      lastName: newUser.lastName,
+      username: newUser.username,
+      email: newUser.email,
+      tariff: newUser.tariff,
+      balance: newUser.balance,
+      isPremium: newUser.isPremium,
+      referredBy: newUser.referredBy,
+      referrerName: referrer?.firstName || referrer?.username || null,
+      createdAt: newUser.createdAt
+    }).catch(() => null);
+
     void syncTelegramUserProfileInBackground(parsedTelegramId, newUser.id, {
       initDataUser: verifiedTgUser || null,
       forcePhotoCheck: true
@@ -1634,6 +1676,27 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       await flushPendingPgWrites().catch(() => null);
       ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db: pgDb }).catch(() => null);
     } catch (e) {}
+
+    void notifyAdminNewUserRegistered({
+      source: 'Telegram Mini App',
+      userId: newUser.id,
+      telegramId: newUser.telegramId,
+      firstName: newUser.firstName,
+      lastName: newUser.lastName,
+      username: newUser.telegramUsername,
+      email: newUser.email,
+      phone: newUser.phone,
+      tariff: newUser.tariff,
+      balance: newUser.balance,
+      isPremium: newUser.isPremium,
+      languageCode: newUser.languageCode,
+      referredBy: newUser.referredBy,
+      referrerName: twaReferrer?.firstName || twaReferrer?.username || null,
+      utmSource: newUser.utmSource,
+      utmMedium: newUser.utmMedium,
+      utmCampaign: newUser.utmCampaign,
+      createdAt: newUser.createdAt
+    }).catch(() => null);
 
     void syncTelegramUserProfileInBackground(telegramId, newUser.id, {
       initDataUser: parsedUser,
@@ -2865,6 +2928,21 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     ensureUserJoinedIismmChat(newUser.id, { clearLeftStatus: true, db }).catch(() => null);
   } catch (e) {}
 
+  void notifyAdminNewUserRegistered({
+    source: 'Email / Сайт',
+    userId: newUser.id,
+    firstName: newUser.firstName,
+    lastName: newUser.lastName,
+    username: newUser.username,
+    email: newUser.email,
+    tariff: newUser.tariff,
+    balance: newUser.balance,
+    referredBy: newUser.referredBy,
+    referrerName: referrer?.firstName || referrer?.username || null,
+    emailMarketingConsent: emailConsentInt === 1,
+    createdAt: newUser.createdAt
+  }).catch(() => null);
+
   // Send welcome email via SMTP
   sendEmail({
     to: cleanEmail,
@@ -3805,6 +3883,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     channels,
     userId,
     linkPreviewEnabled,
+    linkPreviewAboveText,
     includeTitleInPost,
     protectContent
   } = req.body;
@@ -3821,6 +3900,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
     title: effectiveTitle,
     signature: signature || '',
     linkPreviewEnabled: linkPreviewEnabled !== false,
+    linkPreviewAboveText: linkPreviewAboveText === true,
     includeTitleInPost: includeTitleInPost === true
   };
 
@@ -3832,6 +3912,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
   const resolvedAudioPerformer = audioPerformer !== undefined ? audioPerformer : dayRequest.audioPerformer;
   const resolvedProtectContent = protectContent !== undefined ? Boolean(protectContent) : Boolean(dayRequest.protectContent);
   const resolvedLinkPreview = linkPreviewEnabled !== undefined ? Boolean(linkPreviewEnabled) : (dayRequest.linkPreviewEnabled !== false);
+  const resolvedLinkPreviewAboveText = linkPreviewAboveText !== undefined ? Boolean(linkPreviewAboveText) : (dayRequest.linkPreviewAboveText === true);
   const resolvedIncludeTitle = includeTitleInPost !== undefined ? includeTitleInPost === true : dayRequest.includeTitleInPost === true;
 
   let user: any = null;
@@ -3847,6 +3928,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
       uppercaseHeader,
       signature,
       linkPreviewEnabled: resolvedLinkPreview,
+      linkPreviewAboveText: resolvedLinkPreviewAboveText,
       includeTitleInPost: resolvedIncludeTitle,
       protectContent: resolvedProtectContent,
       attachmentType: resolvedAttachmentType,
@@ -3858,7 +3940,8 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
       inlineButtons,
       channels,
       telegramId: user?.telegramId || req.body.telegramId || 169262990,
-      dedupKey: dayRequestId && dayRequestId !== 'req_default' ? `manual_pub:${dayRequestId}:${manualBucket}` : undefined
+      dedupKey: dayRequestId && dayRequestId !== 'req_default' ? `manual_pub:${dayRequestId}:${manualBucket}` : undefined,
+      allowAfterAmbiguousTimeout: dayRequest.status !== 'опубликован'
     });
 
     const updatedBalance = user ? user.balance : undefined;
@@ -3873,8 +3956,11 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
 
     const incomingStyleMeta = extractStyleMetaFromPayload({ ...dayRequest, ...req.body });
 
+    const isDup = Boolean((result as any).duplicatePrevented || result.messageId === 'duplicate_prevented');
+    const delivered = Boolean(result.ok && !result.simulated && !isDup);
+
     let blogPost: any = null;
-    if (result.ok) {
+    if (delivered) {
       const shouldSyncBlog =
         req.body.publishToSocialFeed !== undefined
           ? Boolean(req.body.publishToSocialFeed)
@@ -3901,6 +3987,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
             publishedAt: nowIso,
             includeTitleInPost: resolvedIncludeTitle,
             linkPreviewEnabled: resolvedLinkPreview,
+            linkPreviewAboveText: resolvedLinkPreviewAboveText,
             publishToSocialFeed: shouldSyncBlog,
             attachmentType: resolvedAttachmentType,
             attachmentUrl: attachmentUrl || existingPostRecord.attachmentUrl,
@@ -3913,6 +4000,25 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
           if (!isRecurring) {
             const dbPg = await getPgDB();
             dbPg.run("UPDATE cron SET status = 'paused' WHERE id = ?", [`cron_post_${existingPostRecord.id}`]);
+            dbPg.run(
+              "UPDATE scheduled_jobs SET status = 'cancelled', updated_at = ? WHERE entity_id = ? AND job_type IN ('post', 'pub') AND status = 'queued'",
+              [nowIso, existingPostRecord.id]
+            );
+            pgQuery(
+              "UPDATE scheduled_jobs SET status = 'cancelled', updated_at = $1 WHERE entity_id = $2 AND job_type IN ('post', 'pub') AND status = 'queued'",
+              [nowIso, existingPostRecord.id],
+              { safeMode: false, retries: 1 }
+            ).catch(() => null);
+            const schedPubs = DB.getPublications().filter(
+              (p) => p.statusType === 'scheduled' && String(p.promptId || '') === String(existingPostRecord.id)
+            );
+            for (const sp of schedPubs) {
+              DB.updatePublication(sp.id, {
+                status: false,
+                statusType: 'cancelled',
+                response: 'Опубликовано вручную'
+              });
+            }
             savePgDB();
           }
         } catch (syncErr) {
@@ -3932,6 +4038,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
             messageFormat: effectiveFormat,
             includeTitleInPost: resolvedIncludeTitle,
             linkPreviewEnabled: resolvedLinkPreview,
+            linkPreviewAboveText: resolvedLinkPreviewAboveText,
             publishToSocialFeed: shouldSyncBlog,
             attachmentType: resolvedAttachmentType,
             attachmentUrl: attachmentUrl || dayRequest.attachmentUrl || '',
@@ -3966,6 +4073,7 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
           prompt: req.body.requestTemplate || dayRequest.requestTemplate || '',
           includeTitleInPost: resolvedIncludeTitle,
           linkPreviewEnabled: resolvedLinkPreview,
+          linkPreviewAboveText: resolvedLinkPreviewAboveText,
           ...(incomingStyleMeta ? { styleMeta: incomingStyleMeta } : {})
         });
       } else if (effectivePersistedId) {
@@ -3985,16 +4093,23 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
       text: content,
       channel: result.channel || dayRequest.channel || '@SAV_AI',
       messageId: result.messageId,
-      status: result.ok,
-      statusType: result.ok ? 'published' : 'failed',
+      status: delivered,
+      statusType: delivered ? 'published' : 'failed',
       publishedAt: nowIso,
-      response: result.error ? `Ошибка отправки. ${result.error}` : (result.simulated ? 'Имитация публикации в Telegram' : 'Опубликовано'),
+      response: result.error
+        ? `Ошибка отправки. ${result.error}`
+        : result.simulated
+        ? 'Отправка не выполнена (нет активного токена Telegram бота)'
+        : isDup
+        ? 'Дубликат публикации заблокирован защитой от повторной отправки'
+        : 'Опубликовано',
       attachmentType: resolvedAttachmentType,
       audioFormat: resolvedAudioFormat,
       audioTitle: resolvedAudioTitle,
       audioPerformer: resolvedAudioPerformer,
       protectContent: resolvedProtectContent,
       linkPreviewEnabled: resolvedLinkPreview,
+      linkPreviewAboveText: resolvedLinkPreviewAboveText,
       includeTitleInPost: resolvedIncludeTitle,
       attachmentUrl: attachmentUrl || dayRequest.attachmentUrl,
       attachmentUrls: attachmentUrls || dayRequest.attachmentUrls,
@@ -4008,25 +4123,33 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
 
     DB.addLog({
       publicationId: publication.id,
-      action: result.ok ? 'PUBLISHED' : 'FAILED',
-      details: result.error || 'Публикация отправлена в Telegram'
+      action: delivered ? 'PUBLISHED' : 'FAILED',
+      details: result.error || (result.simulated ? 'Отправка не выполнена (нет токена)' : 'Публикация отправлена в Telegram')
     });
 
-    if (result.ok) {
+    if (delivered) {
       res.json({
         success: true,
         publication,
         persistedPostId: effectivePersistedId || undefined,
-        simulated: result.simulated,
+        simulated: false,
         fallbackNotice: result.fallbackNotice,
         updatedBalance,
         blogPost
       });
     } else {
-      res.status(400).json({
+      res.status(isDup ? 409 : 400).json({
         success: false,
+        duplicatePrevented: isDup,
+        simulated: Boolean(result.simulated),
         publication,
-        error: result.error || 'Не удалось отправить публикацию в Telegram',
+        error:
+          result.error ||
+          (result.simulated
+            ? 'Отправка не выполнена: проверьте токен Telegram бота.'
+            : isDup
+            ? 'Дубликат публикации заблокирован защитой от повторной отправки.'
+            : 'Не удалось отправить публикацию в Telegram'),
         updatedBalance
       });
     }
@@ -4117,6 +4240,7 @@ apiRouter.post('/day-requests', async (req: Request, res: Response) => {
       messageFormat: body.messageFormat || 'v2',
       uppercaseHeader: body.uppercaseHeader !== false,
       linkPreviewEnabled: body.linkPreviewEnabled !== false,
+      linkPreviewAboveText: body.linkPreviewAboveText === true,
       includeTitleInPost: body.includeTitleInPost === true,
       publishToSocialFeed: body.publishToSocialFeed !== false,
       attachmentType: body.attachmentType || 'none',
@@ -4223,6 +4347,7 @@ apiRouter.put('/day-requests/:id', async (req: Request, res: Response) => {
           messageFormat: updated.messageFormat === 'rich' ? 'rich' : 'v2',
           includeTitleInPost: updated.includeTitleInPost,
           linkPreviewEnabled: updated.linkPreviewEnabled,
+          linkPreviewAboveText: updated.linkPreviewAboveText,
           ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {}),
           album:
             Array.isArray(updated.attachmentUrls) && updated.attachmentUrls.length > 1
@@ -4252,6 +4377,7 @@ apiRouter.put('/day-requests/:id', async (req: Request, res: Response) => {
           prompt: updated.requestTemplate || '',
           includeTitleInPost: updated.includeTitleInPost,
           linkPreviewEnabled: updated.linkPreviewEnabled,
+          linkPreviewAboveText: updated.linkPreviewAboveText,
           ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
         });
         if (createdBlog?.slug) resolvedSlug = createdBlog.slug;
@@ -4271,6 +4397,7 @@ apiRouter.put('/day-requests/:id', async (req: Request, res: Response) => {
             messageFormat: updated.messageFormat,
             includeTitleInPost: updated.includeTitleInPost,
             linkPreviewEnabled: updated.linkPreviewEnabled,
+            linkPreviewAboveText: updated.linkPreviewAboveText,
             publishToSocialFeed: updated.publishToSocialFeed,
             ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
           }).catch(() => null);
@@ -4319,6 +4446,7 @@ apiRouter.put('/channels/:id', (req: Request, res: Response) => {
   const { id } = req.params;
   try {
     const updated = DB.updateChannel(id, req.body);
+    void syncChannelStatsAcrossTables(updated).catch(() => null);
     res.json(updated);
   } catch (e: any) {
     res.status(404).json({ error: e.message });
@@ -4430,32 +4558,47 @@ apiRouter.post('/channels/check', async (req: Request, res: Response) => {
       }
     }
 
-    // Fetch subscribers count
-    let subscribersCount = 0;
-    try {
-      const countData = await fetchTelegramBotApi({
-        primaryBase: botCfg?.apiBaseUrl,
-        proxyType: botCfg?.proxyType,
-        token: effectiveToken,
-        endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(cleanUsername)}`,
-        timeoutMs: 8000
-      });
-      if (countData.ok) {
-        subscribersCount = countData.result;
+    const telegramId = String(chat.id);
+    const resolvedUsername = chat.username
+      ? '@' + String(chat.username).replace(/^@+/, '')
+      : cleanUsername.startsWith('@')
+      ? cleanUsername
+      : '';
+    const countTargetList = Array.from(new Set([telegramId, cleanUsername].filter(Boolean)));
+
+    // Fetch real subscribers count (try chat.id and username without overwriting with 0 on transient errors)
+    let subscribersCount: number | undefined = undefined;
+    for (const target of countTargetList) {
+      try {
+        const countData = await fetchTelegramBotApi({
+          primaryBase: botCfg?.apiBaseUrl,
+          proxyType: botCfg?.proxyType,
+          token: effectiveToken,
+          endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(target)}`,
+          timeoutMs: 8000
+        });
+        if (countData.ok && typeof countData.result === 'number' && Number.isFinite(countData.result)) {
+          subscribersCount = Number(countData.result);
+          break;
+        }
+      } catch (countErr) {
+        console.error('Error fetching chat member count:', countErr);
       }
-    } catch (countErr) {
-      console.error('Error fetching chat member count:', countErr);
     }
 
     const effectiveUserId = req.body.userId || (req.headers['x-user-id'] as string) || '';
     const name = chat.title || chat.username || cleanUsername;
     const inviteLink = chat.invite_link || (chat.username ? `https://t.me/${chat.username}` : '');
     const description = chat.description || 'Канал добавлен через автопроверку бота.';
-    const telegramId = String(chat.id);
     const existingChannels = DB.getChannels(effectiveUserId);
-    let channel = existingChannels.find(c => c.username === cleanUsername || c.telegramId === telegramId);
+    let channel = existingChannels.find(
+      (c) =>
+        (resolvedUsername && c.username?.toLowerCase() === resolvedUsername.toLowerCase()) ||
+        c.username?.toLowerCase() === cleanUsername.toLowerCase() ||
+        (telegramId && c.telegramId === telegramId)
+    );
 
-    const cleanHandle = cleanUsername.replace('@', '');
+    const cleanHandle = (resolvedUsername || cleanUsername).replace(/^@+/, '');
     let photoUrl = '';
     if (channel?.photoUrl && isFullGalleryDirectUrl(channel.photoUrl)) {
       photoUrl = channel.photoUrl;
@@ -4467,15 +4610,18 @@ apiRouter.post('/channels/check', async (req: Request, res: Response) => {
       );
     }
 
+    const nextSubscribers =
+      typeof subscribersCount === 'number' ? subscribersCount : channel?.subscribersCount ?? 0;
+
     if (channel) {
       channel = DB.updateChannel(channel.id, {
         userId: effectiveUserId || channel.userId,
         name,
-        username: cleanUsername,
-        subscribersCount,
-        inviteLink,
+        username: resolvedUsername || cleanUsername,
+        subscribersCount: nextSubscribers,
+        inviteLink: inviteLink || channel.inviteLink,
         telegramId,
-        description,
+        description: chat.description || channel.description || description,
         photoUrl: photoUrl || channel.photoUrl || '',
         isActive: true
       });
@@ -4483,9 +4629,9 @@ apiRouter.post('/channels/check', async (req: Request, res: Response) => {
       channel = DB.addChannel({
         userId: effectiveUserId,
         name,
-        username: cleanUsername,
+        username: resolvedUsername || cleanUsername,
         isActive: true,
-        subscribersCount,
+        subscribersCount: nextSubscribers,
         inviteLink,
         telegramId,
         description,
@@ -4493,6 +4639,7 @@ apiRouter.post('/channels/check', async (req: Request, res: Response) => {
       });
     }
 
+    void syncChannelStatsAcrossTables(channel).catch(() => null);
     res.json({ success: true, channel });
   } catch (err: any) {
     console.error('Error in channels check endpoint:', err);
@@ -4506,20 +4653,32 @@ apiRouter.post('/channels/check', async (req: Request, res: Response) => {
 async function checkBotInTelegramChannel(
   usernameOrId: string,
   ownerUserId?: string,
-  existingPhotoUrl?: string
+  existingPhotoUrl?: string,
+  fallbackTelegramId?: string
 ): Promise<{
   ok: boolean;
   name?: string;
+  username?: string;
+  telegramId?: string;
   subscribersCount?: number;
   photoUrl?: string;
   description?: string;
   inviteLink?: string;
   error?: string;
 }> {
-  let cleanUsername = String(usernameOrId || '').trim();
-  if (!cleanUsername.startsWith('-') && !cleanUsername.startsWith('@') && !/^\d+$/.test(cleanUsername)) {
-    cleanUsername = '@' + cleanUsername;
-  }
+  const formatTarget = (raw: string): string => {
+    const t = String(raw || '').trim();
+    if (!t) return '';
+    if (!t.startsWith('-') && !t.startsWith('@') && !/^\d+$/.test(t)) {
+      return '@' + t;
+    }
+    return t;
+  };
+
+  const candidates = Array.from(
+    new Set([formatTarget(usernameOrId), formatTarget(fallbackTelegramId || '')].filter(Boolean))
+  );
+  const cleanUsername = candidates[0] || '';
 
   const settings = DB.getSettings();
   const token = getBotTokenFromPg() || settings.telegramBotToken || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
@@ -4547,58 +4706,86 @@ async function checkBotInTelegramChannel(
       }
     } catch {}
 
-    const chatData = await fetchTelegramBotApi({
-      primaryBase: botCfg?.apiBaseUrl,
-      proxyType: botCfg?.proxyType,
-      token: effectiveToken,
-      endpoint: `getChat?chat_id=${encodeURIComponent(cleanUsername)}`,
-      timeoutMs: 7000
-    });
-
-    if (!chatData.ok) {
-      return { ok: false, error: `Бот @${botUsername} не может найти канал ${cleanUsername} или был удален из него.` };
-    }
-
-    if (botUserId) {
-      const memberData = await fetchTelegramBotApi({
+    let chatData: any = null;
+    let activeTarget = cleanUsername;
+    for (const candidate of candidates) {
+      const attempt = await fetchTelegramBotApi({
         primaryBase: botCfg?.apiBaseUrl,
         proxyType: botCfg?.proxyType,
         token: effectiveToken,
-        endpoint: `getChatMember?chat_id=${encodeURIComponent(cleanUsername)}&user_id=${botUserId}`,
+        endpoint: `getChat?chat_id=${encodeURIComponent(candidate)}`,
         timeoutMs: 7000
       });
+      if (attempt?.ok && attempt.result) {
+        chatData = attempt;
+        activeTarget = candidate;
+        break;
+      }
+      chatData = attempt;
+    }
 
-      if (!memberData.ok || !memberData.result) {
-        return { ok: false, error: `Бот @${botUsername} не найден в канале ${cleanUsername}.` };
+    if (!chatData || !chatData.ok || !chatData.result) {
+      return { ok: false, error: `Бот @${botUsername} не может найти канал ${cleanUsername} или был удален из него.` };
+    }
+
+    const resolvedTelegramId = chatData.result.id ? String(chatData.result.id) : '';
+    const resolvedUsername = chatData.result.username
+      ? `@${String(chatData.result.username).replace(/^@+/, '')}`
+      : undefined;
+
+    if (botUserId) {
+      let memberData: any = null;
+      const memberTargets = Array.from(new Set([resolvedTelegramId, activeTarget, cleanUsername].filter(Boolean)));
+      for (const mTarget of memberTargets) {
+        const mRes = await fetchTelegramBotApi({
+          primaryBase: botCfg?.apiBaseUrl,
+          proxyType: botCfg?.proxyType,
+          token: effectiveToken,
+          endpoint: `getChatMember?chat_id=${encodeURIComponent(mTarget)}&user_id=${botUserId}`,
+          timeoutMs: 7000
+        });
+        if (mRes?.ok && mRes.result) {
+          memberData = mRes;
+          break;
+        }
+        memberData = mRes;
+      }
+
+      if (!memberData || !memberData.ok || !memberData.result) {
+        return { ok: false, error: `Бот @${botUsername} не найден в канале ${resolvedUsername || cleanUsername}.` };
       }
 
       const status = memberData.result.status;
       if (status !== 'administrator' && status !== 'creator') {
-        return { ok: false, error: `Бот @${botUsername} не является Администратором в канале ${cleanUsername}.` };
+        return { ok: false, error: `Бот @${botUsername} не является Администратором в канале ${resolvedUsername || cleanUsername}.` };
       }
     }
 
-    // Fetch member count
-    let subscribersCount = 0;
-    try {
-      const countData = await fetchTelegramBotApi({
-        primaryBase: botCfg?.apiBaseUrl,
-        proxyType: botCfg?.proxyType,
-        token: effectiveToken,
-        endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(cleanUsername)}`,
-        timeoutMs: 5000
-      });
-      if (countData.ok) {
-        subscribersCount = countData.result;
-      }
-    } catch {}
+    // Fetch real member count (never fall back to 0 on transient error)
+    let subscribersCount: number | undefined = undefined;
+    const countTargets = Array.from(new Set([resolvedTelegramId, activeTarget, cleanUsername].filter(Boolean)));
+    for (const cTarget of countTargets) {
+      try {
+        const countData = await fetchTelegramBotApi({
+          primaryBase: botCfg?.apiBaseUrl,
+          proxyType: botCfg?.proxyType,
+          token: effectiveToken,
+          endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(cTarget)}`,
+          timeoutMs: 5000
+        });
+        if (countData?.ok && typeof countData.result === 'number' && Number.isFinite(countData.result)) {
+          subscribersCount = Number(countData.result);
+          break;
+        }
+      } catch {}
+    }
 
     // Reuse existing permanent ProTalk gallery URL if already present; otherwise ensure once via deduplicated service
-    const cleanHandle = cleanUsername.replace('@', '');
+    const cleanHandle = (resolvedUsername || cleanUsername).replace(/^@+/, '');
     let photoUrl = existingPhotoUrl && isFullGalleryDirectUrl(existingPhotoUrl) ? existingPhotoUrl : '';
     if (!photoUrl) {
       photoUrl = await ensureChannelAvatarInGallery(
-        cleanHandle || String(chatData.result.id || ''),
+        cleanHandle || resolvedTelegramId,
         existingPhotoUrl || '',
         ownerUserId || 'admin'
       );
@@ -4606,14 +4793,16 @@ async function checkBotInTelegramChannel(
 
     return { 
       ok: true, 
-      name: chatData.result.title || cleanUsername,
-      subscribersCount,
+      name: chatData.result.title || resolvedUsername || cleanUsername,
+      username: resolvedUsername,
+      telegramId: resolvedTelegramId || undefined,
+      ...(typeof subscribersCount === 'number' ? { subscribersCount } : {}),
       photoUrl,
       description: chatData.result.description || '',
       inviteLink: chatData.result.invite_link || ''
     };
   } catch (e: any) {
-    return { ok: false, error: e.message || 'Ошибка сети при проверке канала' };
+    return { ok: false, error: e?.message || 'Ошибка сети при проверке канала' };
   }
 }
 
@@ -4632,20 +4821,26 @@ apiRouter.post('/channels/verify-all', async (req: Request, res: Response) => {
           const checkResult = await checkBotInTelegramChannel(
             ch.username || ch.telegramId || '',
             ch.userId || userId,
-            expandedOld
+            expandedOld,
+            ch.telegramId
           );
           const newStatus = checkResult.ok;
           const nextPhoto = checkResult.photoUrl || expandedOld || ch.photoUrl || '';
+          const nextSubs =
+            typeof checkResult.subscribersCount === 'number'
+              ? checkResult.subscribersCount
+              : ch.subscribersCount;
           const updated = DB.updateChannel(ch.id, {
             isActive: newStatus,
             name: checkResult.name || ch.name,
-            subscribersCount: checkResult.subscribersCount ?? ch.subscribersCount,
+            username: checkResult.username || ch.username,
+            telegramId: checkResult.telegramId || ch.telegramId,
+            subscribersCount: nextSubs,
             photoUrl: nextPhoto,
-            description: checkResult.description || ch.description
+            description: checkResult.description || ch.description,
+            inviteLink: checkResult.inviteLink || ch.inviteLink
           });
-          if (nextPhoto && nextPhoto !== ch.photoUrl) {
-            try { db.run('UPDATE channels SET photo_url = ? WHERE id = ?', [nextPhoto, ch.id]); } catch {}
-          }
+          void syncChannelStatsAcrossTables(updated).catch(() => null);
           updatedChannels.push(updated);
         } catch (err) {
           updatedChannels.push(ch);
@@ -4664,52 +4859,75 @@ apiRouter.post('/channels/verify-all', async (req: Request, res: Response) => {
 
 // Re-verify a single channel by ID via Telegram Bot check button
 apiRouter.post('/channels/:id/verify', async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const userId = req.body.userId || (req.headers['x-user-id'] as string) || '';
-  const db = await getPgDB();
-  const channels = DB.getChannels(userId);
-  const ch = channels.find(c => c.id === id);
+  try {
+    const { id } = req.params;
+    const userId = req.body?.userId || (req.headers['x-user-id'] as string) || '';
+    const db = await getPgDB();
+    let channels = DB.getChannels(userId);
+    let ch = channels.find((c) => c.id === id);
+    if (!ch) {
+      ch = DB.getChannels().find((c) => c.id === id);
+    }
 
-  if (!ch) {
-    res.status(404).json({ error: 'Канал не найден в базе данных' });
-    return;
-  }
+    if (!ch) {
+      res.status(404).json({ success: false, error: 'Канал не найден в базе данных' });
+      return;
+    }
 
-  const expandedOld = expandShortGalleryUrlToFull(db, ch.photoUrl) || (isFullGalleryDirectUrl(ch.photoUrl) ? ch.photoUrl : '');
-  const checkResult = await checkBotInTelegramChannel(
-    ch.username || ch.telegramId || ch.name,
-    ch.userId || userId,
-    expandedOld
-  );
-  const resolvedFullPhoto = checkResult.photoUrl || expandedOld || ch.photoUrl || '';
-  const updated = DB.updateChannel(ch.id, { 
-    isActive: checkResult.ok,
-    name: checkResult.name || ch.name,
-    subscribersCount: checkResult.subscribersCount ?? ch.subscribersCount,
-    photoUrl: resolvedFullPhoto,
-    description: checkResult.description || ch.description
-  });
-  if (resolvedFullPhoto) {
-    try {
-      db.run('UPDATE channels SET photo_url = ? WHERE id = ?', [resolvedFullPhoto, ch.id]);
-      savePgDB();
-    } catch {}
-  }
+    const expandedOld =
+      expandShortGalleryUrlToFull(db, ch.photoUrl) ||
+      (isFullGalleryDirectUrl(ch.photoUrl) ? ch.photoUrl : '');
+    const checkResult = await checkBotInTelegramChannel(
+      ch.username || ch.telegramId || ch.name,
+      ch.userId || userId,
+      expandedOld,
+      ch.telegramId
+    );
+    const resolvedFullPhoto = checkResult.photoUrl || expandedOld || ch.photoUrl || '';
+    const nextSubs =
+      typeof checkResult.subscribersCount === 'number'
+        ? checkResult.subscribersCount
+        : ch.subscribersCount;
 
-  if (checkResult.ok) {
-    res.json({
-      success: true,
-      channel: updated,
-      isActive: true,
-      message: `🎉 Канал «${updated.name}» успешно проверен! Наш Telegram-бот найден и активен.`
+    const updated = DB.updateChannel(ch.id, {
+      isActive: checkResult.ok,
+      name: checkResult.name || ch.name,
+      username: checkResult.username || ch.username,
+      telegramId: checkResult.telegramId || ch.telegramId,
+      subscribersCount: nextSubs,
+      photoUrl: resolvedFullPhoto,
+      description: checkResult.description || ch.description,
+      inviteLink: checkResult.inviteLink || ch.inviteLink
     });
-  } else {
-    res.status(400).json({
-      success: false,
-      channel: updated,
-      isActive: false,
-      error: checkResult.error || `Бот не найден в канале «${ch.name}». Пожалуйста, добавьте бота @IIrkiBot администратором.`
-    });
+
+    await syncChannelStatsAcrossTables(updated).catch(() => null);
+    savePgDB();
+
+    if (checkResult.ok) {
+      res.json({
+        success: true,
+        channel: updated,
+        isActive: true,
+        message: `🎉 Канал «${updated.name}» успешно проверен! Подписчиков: ${(updated.subscribersCount ?? 0).toLocaleString('ru-RU')}.`
+      });
+    } else {
+      res.status(400).json({
+        success: false,
+        channel: updated,
+        isActive: false,
+        error:
+          checkResult.error ||
+          `Бот не найден в канале «${ch.name}». Пожалуйста, добавьте бота @IIrkiBot администратором.`
+      });
+    }
+  } catch (err: any) {
+    console.error('[POST /api/channels/:id/verify] Error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || 'Внутренняя ошибка сервера при проверке канала'
+      });
+    }
   }
 });
 
@@ -4852,11 +5070,23 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
     if ((dbUser || user) && postGenCost > 0) {
       if (currentLiveBalance < postGenCost) {
         // Send PM Telegram notification if telegramId exists
-        const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
+        const notifyTgId = resolveUserTelegramId(
+          db,
+          String(dbUser?.id || user?.id || userId),
+          telegramId || user?.telegramId
+        );
         if (notifyTgId) {
           await sendPrivateTelegramNotification(
             notifyTgId,
-            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию поста по теме "<b>${categoryName}</b>".\nСтоимость генерации: ${formatIirkyCount(postGenCost)}.\nВаш текущий баланс: ${formatIirkyCount(currentLiveBalance)}.\n\nПожалуйста, пополните баланс в профиле!`
+            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию поста по теме "<b>${categoryName}</b>".\nСтоимость генерации: ${formatIirkyCount(postGenCost)}.\nВаш текущий баланс: ${formatIirkyCount(currentLiveBalance)}.\n\nПожалуйста, пополните баланс в профиле!`,
+            undefined,
+            {
+              userId: String(dbUser?.id || user?.id || userId),
+              category: 'balance',
+              type: 'balance',
+              title: 'Недостаточно ИИрок на балансе',
+              dedupKey: `low_bal_post:${normalizeUserId(String(dbUser?.id || user?.id || userId))}`
+            }
           );
         }
         res.status(402).json({
@@ -4904,72 +5134,102 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
   res.on('close', onResClose);
 
   try {
-    // Generate prompt with ProTalk & DB System Prompt
-    const result = await generateProkhorPrompt(
-      dayName,
-      categoryName,
-      requestTemplate || '',
-      undefined,
-      recentPostsText,
-      {
-        title,
-        currentText,
+    const routeGenUserId = userId || user?.id || (telegramId ? String(telegramId) : '16926299042');
+    const routeDedupKey = buildAiDedupSignature({
+      fn: 'route_protalk_generate',
+      userId: routeGenUserId,
+      prompt: `${title || ''}|${requestTemplate || ''}|${currentText || ''}`,
+      extra: {
+        categoryName,
+        dayName,
         maxChars: maxChars ? Number(maxChars) : undefined,
         messageFormat,
-        escapeMode: Boolean(escapeMode),
-        postStyle: effectivePostStyle,
-        styleDesc: styleDesc || stylePrompt,
-        structureFlags,
-        userId: userId || user?.id || (telegramId ? String(telegramId) : '16926299042'),
-        signal: controller.signal
+        effectivePostStyle
       }
-    );
-
-    const fmt = messageFormat === 'rich' ? 'rich' : 'v2';
-    const numericMax = maxChars ? Number(maxChars) : 0;
-    let cleanContent = sanitizeSlopCliches(result.content || '');
-    if (numericMax > 0) {
-      cleanContent = truncateToLastSentenceFit(cleanContent, numericMax, fmt);
-    }
-
-    void recordTemplateExampleFromGeneration({
-      templateIds: [effectivePostStyle, structureId, templateId, scenarioId],
-      text: cleanContent
     });
 
-    // Deduct dynamic postGenCost ИИрок only upon confirmed success
-    let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
-    if ((dbUser || user) && postGenCost > 0) {
-      const targetUid = String(dbUser?.id || user?.id || userId);
-      const txRes = addTransactionWithBalanceUpdate(db, {
-        userId: targetUid,
-        type: 'cost',
-        balanceType: 'iirky',
-        amount: postGenCost,
-        description: `Генерация текста поста по теме «${String(categoryName).slice(0, 60)}»`,
-        status: 'completed'
-      });
-      updatedBalance = txRes.newBalances.balance;
-      savePgDB();
-      if (user) {
-        DB.updateUser(user.id, { balance: updatedBalance });
-      }
-
-      const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
-      if (notifyTgId) {
-        await sendPrivateTelegramNotification(
-          notifyTgId,
-          `✨ <b>ИИ-Промпт успешно сгенерирован!</b>\n\nТема: "<b>${categoryName}</b>"\nСписано: ${formatIirkyCount(postGenCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`
+    const { value: routePayload } = await runWithAiHourlyDedup({
+      dedupKey: routeDedupKey,
+      signal: controller.signal,
+      executor: async () => {
+        const result = await generateProkhorPrompt(
+          dayName,
+          categoryName,
+          requestTemplate || '',
+          undefined,
+          recentPostsText,
+          {
+            title,
+            currentText,
+            maxChars: maxChars ? Number(maxChars) : undefined,
+            messageFormat,
+            escapeMode: Boolean(escapeMode),
+            postStyle: effectivePostStyle,
+            styleDesc: styleDesc || stylePrompt,
+            structureFlags,
+            userId: routeGenUserId,
+            signal: controller.signal
+          }
         );
-      }
-    }
 
-    res.json({
-      title: result.title,
-      content: cleanContent,
-      imagePrompt: sanitizeSlopCliches(result.imagePrompt || ''),
-      updatedBalance
+        const fmt = messageFormat === 'rich' ? 'rich' : 'v2';
+        const numericMax = maxChars ? Number(maxChars) : 0;
+        let cleanContent = sanitizeSlopCliches(result.content || '');
+        if (numericMax > 0) {
+          const platformCeiling =
+            fmt === 'rich' ? 32000 : numericMax <= 1024 ? 1024 : 4096;
+          cleanContent = truncateToLastSentenceFit(cleanContent, platformCeiling, fmt);
+        }
+
+        void recordTemplateExampleFromGeneration({
+          templateIds: [effectivePostStyle, structureId, templateId, scenarioId],
+          text: cleanContent
+        });
+
+        let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
+        if ((dbUser || user) && postGenCost > 0) {
+          const targetUid = normalizeUserId(String(dbUser?.id || user?.id || userId));
+          const txRes = addTransactionWithBalanceUpdate(db, {
+            userId: targetUid,
+            type: 'cost',
+            balanceType: 'iirky',
+            amount: postGenCost,
+            description: `Генерация текста поста по теме «${String(categoryName).slice(0, 60)}»`,
+            status: 'completed',
+            skipTelegramNotify: true
+          });
+          updatedBalance = txRes.newBalances.balance;
+          savePgDB();
+          if (user) {
+            DB.updateUser(user.id, { balance: updatedBalance }, { skipPgSync: true });
+          }
+
+          const notifyTgId = resolveUserTelegramId(db, targetUid, telegramId || user?.telegramId);
+          if (notifyTgId) {
+            await sendPrivateTelegramNotification(
+              notifyTgId,
+              `✨ <b>ИИ-Промпт успешно сгенерирован!</b>\n\nТема: "<b>${categoryName}</b>"\nСписано: ${formatIirkyCount(postGenCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`,
+              undefined,
+              {
+                userId: targetUid,
+                category: 'balance',
+                type: 'balance',
+                title: 'Списание Иирок за генерацию текста'
+              }
+            );
+          }
+        }
+
+        return {
+          title: result.title,
+          content: cleanContent,
+          imagePrompt: sanitizeSlopCliches(result.imagePrompt || ''),
+          updatedBalance
+        };
+      }
     });
+
+    res.json(routePayload);
 
   } catch (e: any) {
     console.error('Prompt generation error:', e);
@@ -4985,14 +5245,15 @@ apiRouter.post('/protalk/generate', async (req: Request, res: Response) => {
   }
 });
 
-// Unified Image Builder generation endpoint (4 Functions: 787 [0 Иирок], 621 [5 Иирок], 784 [10 Иирок], 791 [15 Иирок])
+// Unified Image Builder generation endpoint (6 Functions: 829 🍌🍌🍌 [8], 787 Free [0], 621 Grok [5], 826 Flux [7], 818 Muse [9], 791 GPT [15])
 apiRouter.post('/ai/image-builder/generate', async (req: Request, res: Response) => {
   try {
     const {
-      mode = 'func_621',
+      mode = 'func_829',
       prompt,
-      aspectRatio = mode === 'func_791' ? 'auto' : '16:9',
+      aspectRatio = (mode === 'func_829' || mode === 'func_791' || mode === 'func_818' || mode === 'func_826' || mode === 'func_784') ? 'auto' : '16:9',
       referenceUrl,
+      filesUrl,
       userId,
       telegramId,
       ai_model,
@@ -5015,10 +5276,11 @@ apiRouter.post('/ai/image-builder/generate', async (req: Request, res: Response)
     const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
 
     const result = await handleUnifiedImageGeneration({
-      mode: mode || 'func_621',
+      mode: mode || 'func_829',
       prompt: String(prompt || '').trim(),
       aspectRatio,
       referenceUrl: referenceUrl ? String(referenceUrl).trim() : undefined,
+      filesUrl: filesUrl ? String(filesUrl).trim() : undefined,
       userId: cleanUserId,
       resolution,
       ai_model,
@@ -5036,7 +5298,7 @@ apiRouter.post('/ai/image-builder/generate', async (req: Request, res: Response)
     });
 
     if (!result.ok) {
-      res.status(result.status || 500).json({ error: result.error });
+      res.status(result.status || 500).json({ error: result.error, noCharge: true });
       return;
     }
 
@@ -5084,7 +5346,7 @@ apiRouter.post('/ai/image-builder/carousel-plan', async (req: Request, res: Resp
   }
 });
 
-// Cascading unified-style carousel generator (strictly func_791 or func_784 with reference anchoring; supports SSE streaming)
+// Cascading unified-style carousel generator (791 GPT, 818 Muse, or 826 Flux with reference anchoring; supports SSE streaming)
 apiRouter.post('/ai/image-builder/carousel-cascade', async (req: Request, res: Response) => {
   const {
     storyPrompt = '',
@@ -5224,6 +5486,21 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
   }
 
   const cleanUserId = userId ? String(userId) : (telegramId ? String(telegramId) : '16926299042');
+  const modPromptRes = await moderateImagePromptWith763({
+    prompt: imagePrompt.trim(),
+    userId: cleanUserId,
+    context: 'protalk_generate_image'
+  });
+  if (!modPromptRes.ok) {
+    res.status(403).json({
+      error:
+        modPromptRes.reason ||
+        'Промпт изображения отклонен модератором безопасности (Функция 763). Иирки не списаны.',
+      noCharge: true
+    });
+    return;
+  }
+
   const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
   const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
 
@@ -5250,11 +5527,23 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
       : (user?.balance || 0);
     if ((dbUser || user) && imgCost > 0) {
       if (currentLiveBalance < imgCost) {
-        const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
+        const notifyTgId = resolveUserTelegramId(
+          db,
+          String(dbUser?.id || user?.id || cleanUserId),
+          telegramId || user?.telegramId
+        );
         if (notifyTgId) {
           await sendPrivateTelegramNotification(
             notifyTgId,
-            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию изображения через ProTalk ИИ.\nСтоимость генерации: ${formatIirkyCount(imgCost)}.\nВаш баланс: ${formatIirkyCount(currentLiveBalance)}.`
+            `⚠️ <b>Недостаточно ИИрок на балансе!</b>\n\nНе удалось запустить генерацию изображения через ProTalk ИИ.\nСтоимость генерации: ${formatIirkyCount(imgCost)}.\nВаш баланс: ${formatIirkyCount(currentLiveBalance)}.`,
+            undefined,
+            {
+              userId: normalizeUserId(String(dbUser?.id || user?.id || cleanUserId)),
+              category: 'balance',
+              type: 'balance',
+              title: 'Недостаточно ИИрок на балансе',
+              dedupKey: `low_bal_img:${normalizeUserId(String(dbUser?.id || user?.id || cleanUserId))}`
+            }
           );
         }
         res.status(402).json({
@@ -5266,59 +5555,88 @@ apiRouter.post('/protalk/generate-image', async (req: Request, res: Response) =>
   }
 
   try {
-    // 2. Direct API call to ProTalk Function 621 (automatically logs img621_<uid> and persists to user gallery)
-    const genResult = await callProTalkFunction621({
-      prompt: imagePrompt.trim(),
-      aspectRatio,
-      outputFormat: 'png',
+    const imgRouteDedupKey = buildAiDedupSignature({
+      fn: 'route_protalk_generate_image',
       userId: cleanUserId,
-      model,
-      hostProtocol: { host, protocol }
+      prompt: imagePrompt.trim(),
+      extra: { aspectRatio, model }
     });
 
-    const originalUrl = genResult.originalUrl;
-    const localUrl = genResult.imageUrl || originalUrl;
-    const fileRecord: any = null;
+    const { value: imgRoutePayload } = await runWithAiHourlyDedup({
+      dedupKey: imgRouteDedupKey,
+      executor: async () => {
+        const genResult = await callProTalkFunction621({
+          prompt: imagePrompt.trim(),
+          aspectRatio,
+          outputFormat: 'png',
+          userId: cleanUserId,
+          model,
+          hostProtocol: { host, protocol }
+        });
 
-    // 4. Deduct dynamic ИИрок only upon confirmed generation
-    let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
-    if ((dbUser || user) && imgCost > 0) {
-      const targetUid = String(dbUser?.id || user?.id || cleanUserId);
-      const txRes = addTransactionWithBalanceUpdate(db, {
-        userId: targetUid,
-        type: 'cost',
-        balanceType: 'iirky',
-        amount: imgCost,
-        description: `Генерация изображения через ProTalk 621`,
-        status: 'completed'
-      });
-      updatedBalance = txRes.newBalances.balance;
-      savePgDB();
-      if (user) {
-        DB.updateUser(user.id, { balance: updatedBalance });
+        const originalUrl = genResult.originalUrl;
+        const localUrl = genResult.imageUrl || originalUrl;
+        const fileRecord: any = null;
+
+        let updatedBalance = (dbUser || user) ? currentLiveBalance : undefined;
+        if ((dbUser || user) && imgCost > 0 && !genResult.fromDedupCache) {
+          const targetUid = normalizeUserId(String(dbUser?.id || user?.id || cleanUserId));
+          const txRes = addTransactionWithBalanceUpdate(db, {
+            userId: targetUid,
+            type: 'cost',
+            balanceType: 'iirky',
+            amount: imgCost,
+            description: `Генерация изображения через ProTalk 621`,
+            status: 'completed',
+            skipTelegramNotify: true
+          });
+          updatedBalance = txRes.newBalances.balance;
+          savePgDB();
+          if (user) {
+            DB.updateUser(user.id, { balance: updatedBalance }, { skipPgSync: true });
+          }
+
+          const notifyTgId = resolveUserTelegramId(db, targetUid, telegramId || user?.telegramId);
+          if (notifyTgId) {
+            await sendPrivateTelegramNotification(
+              notifyTgId,
+              `🖼️ <b>Изображение через ProTalk ИИ сгенерировано!</b>\n\nСписано: ${formatIirkyCount(imgCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`,
+              undefined,
+              {
+                userId: targetUid,
+                category: 'balance',
+                type: 'balance',
+                title: 'Списание Иирок за генерацию изображения'
+              }
+            );
+          }
+        }
+
+        return {
+          success: true,
+          imageUrl: localUrl,
+          originalUrl,
+          downloadUrl: localUrl,
+          file: fileRecord,
+          updatedBalance
+        };
       }
-
-      const notifyTgId = telegramId || dbUser?.telegram_id || user?.telegramId;
-      if (notifyTgId) {
-        await sendPrivateTelegramNotification(
-          notifyTgId,
-          `🖼️ <b>Изображение через ProTalk ИИ сгенерировано!</b>\n\nСписано: ${formatIirkyCount(imgCost)}\nОстаток баланса: ${formatIirkyCount(updatedBalance || 0)}.`
-        );
-      }
-    }
-
-    res.json({
-      success: true,
-      imageUrl: localUrl,
-      originalUrl,
-      downloadUrl: localUrl,
-      file: fileRecord,
-      updatedBalance
     });
+
+    res.json(imgRoutePayload);
   } catch (e: any) {
     console.error('ProTalk Image generation error:', e);
     // In case of error, NO AI coins are deducted!
-    const status = isScenarioAbortedError(e) ? 499 : isProTalkBotError(e) ? 502 : 500;
+    const isModeration763 =
+      e?.rawError === 'MODERATION_763_VIOLATION' ||
+      /отклонен модератором/i.test(String(e?.message || ''));
+    const status = isModeration763
+      ? 403
+      : isScenarioAbortedError(e)
+      ? 499
+      : isProTalkBotError(e)
+      ? 502
+      : 500;
     res.status(status).json({ error: e.message || 'Ошибка генерации картинки', noCharge: true });
   }
 });
@@ -5379,7 +5697,7 @@ apiRouter.post('/protalk/analyze-style', async (req: Request, res: Response) => 
       savePgDB();
     }
     if (user && styleCost > 0) {
-      DB.updateUser(user.id, { balance: updatedBalance });
+      DB.updateUser(user.id, { balance: updatedBalance }, { skipPgSync: true });
     }
 
     const savedStyle = await upsertUserPostStyleInDb({
@@ -5518,7 +5836,7 @@ apiRouter.post('/protalk/neuroplan', async (req: Request, res: Response) => {
       savePgDB();
     }
     if (user && neuroplanCost > 0) {
-      DB.updateUser(user.id, { balance: updatedBalance });
+      DB.updateUser(user.id, { balance: updatedBalance }, { skipPgSync: true });
     }
 
     res.json({
@@ -5566,7 +5884,7 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
       let generatedPostText = '';
       let imagePrompt = '';
       let scheduledDate = '';
-      let scheduledTime = '10:00';
+      let scheduledTime = pickRandomMorningTimeMsk();
       let itemCategory = defaultCategory;
 
       if (typeof topicItem === 'object' && topicItem !== null) {
@@ -5574,7 +5892,7 @@ apiRouter.post('/protalk/neuroplan/create-drafts', async (req: Request, res: Res
         generatedPostText = String(topicItem.postText || '').trim();
         imagePrompt = String(topicItem.imagePrompt || '').trim();
         scheduledDate = String(topicItem.scheduledDate || '').trim();
-        scheduledTime = String(topicItem.scheduledTime || '10:00').trim();
+        scheduledTime = String(topicItem.scheduledTime || pickRandomMorningTimeMsk()).trim();
         if (topicItem.category && String(topicItem.category).trim()) {
           itemCategory = String(topicItem.category).trim();
         }
@@ -5944,6 +6262,7 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
     attachmentUrls, 
     inlineButtons,
     linkPreviewEnabled,
+    linkPreviewAboveText,
     includeTitleInPost
   } = req.body;
 
@@ -5964,6 +6283,7 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
     signature: signature || '',
     messageFormat: format || 'v2',
     linkPreviewEnabled: linkPreviewEnabled !== false,
+    linkPreviewAboveText: linkPreviewAboveText === true,
     includeTitleInPost: includeTitleInPost === true
   };
 
@@ -5976,6 +6296,7 @@ apiRouter.post('/telegram/send', async (req: Request, res: Response) => {
         messageFormat: format || 'v2',
         signature,
         linkPreviewEnabled: linkPreviewEnabled !== false,
+        linkPreviewAboveText: linkPreviewAboveText === true,
         includeTitleInPost: includeTitleInPost === true,
         attachmentType,
         attachmentUrl,
@@ -6023,6 +6344,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
     messageFormat,
     format,
     linkPreviewEnabled = true,
+    linkPreviewAboveText = false,
     includeTitleInPost = false,
     protectContent = false,
     attachmentType = 'none',
@@ -6050,6 +6372,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
       signature: signature || '',
       messageFormat: effectiveFormat,
       linkPreviewEnabled: Boolean(linkPreviewEnabled),
+      linkPreviewAboveText: Boolean(linkPreviewAboveText),
       includeTitleInPost: includeTitleInPost === true,
       protectContent: Boolean(protectContent),
       audioFormat: audioFormat || (attachmentType === 'voice' ? 'voice' : 'audio'),
@@ -6062,6 +6385,7 @@ apiRouter.post('/telegram/test-send', async (req: Request, res: Response) => {
       uppercaseHeader: Boolean(uppercaseHeader),
       signature,
       linkPreviewEnabled: Boolean(linkPreviewEnabled),
+      linkPreviewAboveText: Boolean(linkPreviewAboveText),
       includeTitleInPost: includeTitleInPost === true,
       protectContent: Boolean(protectContent),
       attachmentType,
@@ -6252,7 +6576,8 @@ apiRouter.post('/telegram/webhook', async (req: Request, res: Response) => {
 });
 
 // Scenarios CRUD Endpoints
-apiRouter.get('/scenarios', (req: Request, res: Response) => {
+apiRouter.get('/scenarios', async (req: Request, res: Response) => {
+  await processAutoResumePausedScenarios().catch(() => 0);
   const userId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || '';
   res.json(DB.getScenarios(userId));
 });
@@ -6421,6 +6746,21 @@ apiRouter.post('/scenarios', async (req: Request, res: Response) => {
     res.status(409).json({ error: 'Сценарий с таким названием уже существует в базе данных. Введите уникальное название.' });
     return;
   }
+  let effectiveEnabled = enabled !== false;
+  if (effectiveEnabled && Array.isArray(nodes)) {
+    const parserVal = await validateScenarioParserTriggers(nodes, { checkLiveTelegram: true }).catch(() => ({
+      ok: false
+    }));
+    if (!parserVal.ok) {
+      effectiveEnabled = false;
+    }
+  }
+  if (id) {
+    try {
+      const db = await getPgDB();
+      await removeDeletedScenarioIdInDb(db, String(id));
+    } catch {}
+  }
   const newScen = DB.addScenario({
     id,
     userId,
@@ -6430,8 +6770,8 @@ apiRouter.post('/scenarios', async (req: Request, res: Response) => {
     topicCategory: topicCategory || category || 'Технологии и нейросети',
     targetChannels: targetChannels || [],
     messageFormat: messageFormat || 'v2',
-    enabled: enabled !== false,
-    schedule: schedule || { frequency: 'daily', time: '10:00' },
+    enabled: effectiveEnabled,
+    schedule: schedule || { frequency: 'daily', time: pickRandomMorningTimeMsk() },
     steps: steps || [],
     nodes: nodes || [],
     edges: edges || [],
@@ -6439,6 +6779,9 @@ apiRouter.post('/scenarios', async (req: Request, res: Response) => {
     testResults: testResults || {}
   });
   await syncScenarioCronEntry(newScen).catch(() => null);
+  await syncCrosspostRuleFromScenario(newScen).catch(() => null);
+  savePgDB();
+  await flushPendingPgWrites(5000).catch(() => null);
   const fresh = DB.getScenarios().find((s) => s.id === newScen.id) || newScen;
   res.status(201).json(fresh);
 });
@@ -6446,6 +6789,15 @@ apiRouter.post('/scenarios', async (req: Request, res: Response) => {
 apiRouter.put('/scenarios/:id', async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
+    const dbForCheck = await getPgDB();
+    const existingLive = DB.getScenarios().find((s) => s.id === id) || getScenarioByIdFromDb(dbForCheck, id);
+    if (!existingLive) {
+      const wasDeleted = isScenarioDeletedInDb(dbForCheck, id);
+      res.status(wasDeleted ? 410 : 404).json({
+        error: wasDeleted ? 'Сценарий был удален' : 'Сценарий не найден в базе данных'
+      });
+      return;
+    }
     if (req.body.name !== undefined) {
       const cleanName = String(req.body.name || '').trim();
       if (!cleanName) {
@@ -6460,6 +6812,42 @@ apiRouter.put('/scenarios/:id', async (req: Request, res: Response) => {
     }
     try {
       const prev = DB.getScenarios().find((s) => s.id === id);
+      const nextNodes = Array.isArray(req.body.nodes) ? req.body.nodes : prev?.nodes || [];
+      const nextEnabled =
+        req.body.enabled !== undefined
+          ? req.body.enabled !== false
+          : prev
+          ? prev.enabled !== false
+          : true;
+      const isTurningOn = req.body.enabled === true && (!prev || prev.enabled === false);
+
+      if (nextEnabled) {
+        const parserVal = await validateScenarioParserTriggers(nextNodes, {
+          checkLiveTelegram: true,
+          forceRefresh: isTurningOn
+        });
+        if (!parserVal.ok) {
+          if (isTurningOn) {
+            res.status(400).json({
+              error:
+                parserVal.error ||
+                'Перед включением сценария парсинга укажите канал-источник и добавьте @iismmAI администратором.'
+            });
+            return;
+          }
+          req.body.enabled = false;
+        }
+      }
+
+      if (req.body.enabled === true && req.body.pausedUntil === undefined) {
+        req.body.pausedUntil = null;
+        req.body.pausedAt = null;
+        req.body.pauseReason = null;
+      } else if (req.body.enabled === false && (!prev || prev.enabled !== false) && req.body.pausedUntil === undefined) {
+        req.body.pausedUntil = null;
+        req.body.pausedAt = new Date().toISOString();
+      }
+
       const updated = DB.updateScenario(id, req.body);
       const getSchedTriggersSig = (scen: any) =>
         JSON.stringify(
@@ -6471,26 +6859,73 @@ apiRouter.put('/scenarios/:id', async (req: Request, res: Response) => {
         !prev ||
         prev.name !== updated.name ||
         prev.enabled !== updated.enabled ||
+        prev.pausedUntil !== updated.pausedUntil ||
         JSON.stringify(prev.schedule || null) !== JSON.stringify(updated.schedule || null) ||
         getSchedTriggersSig(prev) !== getSchedTriggersSig(updated);
       if (scheduleChanged) {
         await syncScenarioCronEntry(updated).catch(() => null);
       }
+      await syncCrosspostRuleFromScenario(updated).catch(() => null);
+      savePgDB();
+      await flushPendingPgWrites(3000).catch(() => null);
       const fresh = DB.getScenarios().find((s) => s.id === id) || updated;
       res.json(fresh);
-    } catch {
-      const fallbackName = String(req.body.name || `Сценарий ${id.slice(-4)}`).trim();
-      const created = DB.addScenario({
-        ...req.body,
-        id,
-        name: DB.isScenarioNameTaken(fallbackName, id) ? `${fallbackName} (${id.slice(-4)})` : fallbackName
-      });
-      await syncScenarioCronEntry(created).catch(() => null);
-      const freshCreated = DB.getScenarios().find((s) => s.id === created.id) || created;
-      res.json(freshCreated);
+    } catch (updateErr: any) {
+      res.status(404).json({ error: updateErr?.message || 'Сценарий не найден в базе данных' });
     }
   } catch (e: any) {
     res.status(400).json({ error: e.message });
+  }
+});
+
+apiRouter.post('/scenarios/:id/pause', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const paused = await pauseScenarioInDb({
+      scenarioId: id,
+      userId: req.body?.userId || (req.headers['x-user-id'] as string) || undefined,
+      pausedUntil: req.body?.pausedUntil ?? null,
+      durationMinutes:
+        req.body?.durationMinutes !== undefined ? Number(req.body.durationMinutes) : undefined,
+      reason: req.body?.reason ?? null
+    });
+    res.json(paused);
+  } catch (err: any) {
+    const code = /не найден/i.test(String(err?.message || '')) ? 404 : 400;
+    res.status(code).json({ error: err?.message || 'Не удалось поставить сценарий на паузу' });
+  }
+});
+
+apiRouter.post('/scenarios/:id/resume', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const db = await getPgDB();
+    const existing =
+      DB.getScenarios().find((s) => s.id === id) || getScenarioByIdFromDb(db, id);
+    if (!existing) {
+      res.status(404).json({ error: 'Сценарий не найден в базе данных' });
+      return;
+    }
+    const parserVal = await validateScenarioParserTriggers(existing.nodes || [], {
+      checkLiveTelegram: true,
+      forceRefresh: true
+    });
+    if (!parserVal.ok) {
+      res.status(400).json({
+        error:
+          parserVal.error ||
+          'Перед возобновлением сценария парсинга укажите канал-источник и добавьте @iismmAI администратором.'
+      });
+      return;
+    }
+    const resumed = await resumeScenarioInDb({
+      scenarioId: id,
+      userId: req.body?.userId || (req.headers['x-user-id'] as string) || undefined
+    });
+    res.json(resumed);
+  } catch (err: any) {
+    const code = /не найден/i.test(String(err?.message || '')) ? 404 : 400;
+    res.status(code).json({ error: err?.message || 'Не удалось возобновить сценарий' });
   }
 });
 
@@ -6544,6 +6979,16 @@ apiRouter.post('/scenarios/:id/duplicate', async (req: Request, res: Response) =
     const requestUserId =
       req.body?.userId || (req.headers['x-user-id'] as string) || source.userId || '';
 
+    let duplicateEnabled = source.enabled !== false;
+    if (duplicateEnabled && Array.isArray(clonedNodes)) {
+      const parserVal = await validateScenarioParserTriggers(clonedNodes, {
+        checkLiveTelegram: true
+      }).catch(() => ({ ok: false }));
+      if (!parserVal.ok) {
+        duplicateEnabled = false;
+      }
+    }
+
     const created = DB.addScenario({
       userId: requestUserId,
       name: candidateName,
@@ -6552,7 +6997,7 @@ apiRouter.post('/scenarios/:id/duplicate', async (req: Request, res: Response) =
       topicCategory: source.topicCategory || source.category || 'Технологии и нейросети',
       targetChannels: Array.isArray(source.targetChannels) ? [...source.targetChannels] : [],
       messageFormat: source.messageFormat || 'v2',
-      enabled: source.enabled !== false,
+      enabled: duplicateEnabled,
       schedule:
         source.schedule && typeof source.schedule === 'object'
           ? JSON.parse(JSON.stringify(source.schedule))
@@ -6573,6 +7018,7 @@ apiRouter.post('/scenarios/:id/duplicate', async (req: Request, res: Response) =
     });
 
     await syncScenarioCronEntry(created).catch(() => null);
+    await syncCrosspostRuleFromScenario(created).catch(() => null);
     savePgDB();
     await flushPendingPgWrites();
 
@@ -6644,7 +7090,7 @@ apiRouter.post('/scenarios/ai-parse-schedule', async (req: Request, res: Respons
       newBalance = txRes.newBalances.balance;
       savePgDB();
       if (user) {
-        DB.updateUser(user.id, { balance: newBalance });
+        DB.updateUser(user.id, { balance: newBalance }, { skipPgSync: true });
       }
     }
 
@@ -6662,11 +7108,49 @@ apiRouter.post('/scenarios/ai-parse-schedule', async (req: Request, res: Respons
   }
 });
 
-apiRouter.delete('/scenarios/:id', (req: Request, res: Response) => {
+apiRouter.delete('/scenarios/:id', async (req: Request, res: Response) => {
   const { id } = req.params;
-  DB.deleteScenario(id);
-  removeScenarioCronEntry(id).catch(() => null);
-  res.json({ success: true });
+  const cleanId = String(id || '').trim();
+  try {
+    const db = await getPgDB();
+    const existing = getScenarioByIdFromDb(db, cleanId) || DB.getScenarios().find((s) => s.id === cleanId);
+    const idsToTombstone = [cleanId];
+    if (existing?.templateId) {
+      idsToTombstone.push(String(existing.templateId));
+    }
+    await addDeletedScenarioIdsInDb(db, idsToTombstone);
+
+    DB.deleteScenario(cleanId);
+    await removeScenarioCronEntry(cleanId).catch(() => null);
+    await handleScenarioDeletedCrosspostSync(cleanId).catch(() => null);
+
+    try {
+      db.run(
+        "UPDATE scheduled_jobs SET status = 'cancelled', updated_at = ? WHERE entity_id = ? AND job_type = 'scenario' AND status IN ('queued', 'running')",
+        [new Date().toISOString(), cleanId]
+      );
+    } catch {}
+
+    await Promise.all([
+      pgQuery('DELETE FROM sceneries WHERE id = $1', [cleanId], { safeMode: false, retries: 2 }).catch(() => null),
+      pgQuery("DELETE FROM cron WHERE id = $1 OR (item_type = 'scenery' AND item_id = $2)", [`cron_scen_${cleanId}`, cleanId], {
+        safeMode: false,
+        retries: 2
+      }).catch(() => null),
+      pgQuery(
+        "UPDATE scheduled_jobs SET status = 'cancelled', updated_at = $1 WHERE entity_id = $2 AND job_type = 'scenario' AND status IN ('queued', 'running')",
+        [new Date().toISOString(), cleanId],
+        { safeMode: false, retries: 2 }
+      ).catch(() => null)
+    ]);
+
+    savePgDB();
+    await flushPendingPgWrites(5000).catch(() => null);
+    res.json({ success: true });
+  } catch (err: any) {
+    console.error('[DELETE /scenarios/:id] Error:', err);
+    res.status(500).json({ error: err?.message || 'Ошибка удаления сценария' });
+  }
 });
 
 // Interactive AI Inline Buttons Generator (1 Iirka) for Scenario & Post Inline Buttons Form
@@ -6747,7 +7231,7 @@ apiRouter.post('/scenarios/generate-inline-buttons', async (req: Request, res: R
       newBalance = txRes.newBalances.balance;
       savePgDB();
       if (user) {
-        DB.updateUser(user.id, { balance: newBalance });
+        DB.updateUser(user.id, { balance: newBalance }, { skipPgSync: true });
       }
     }
 
@@ -7095,7 +7579,48 @@ apiRouter.post('/scenarios/:id/run', async (req: Request, res: Response) => {
 // Scenario Manual Trigger Streaming Execution (Real-time % and block highlighting)
 apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { userId, telegramId } = req.body || {};
+  const { userId, telegramId, initialContext } = req.body || {};
+  let sanitizedInitialContext: Record<string, any> | undefined;
+  if (initialContext && typeof initialContext === 'object') {
+    const rawUrls = Array.isArray(initialContext.imageUrls)
+      ? initialContext.imageUrls
+      : Array.isArray(initialContext.attachmentUrls)
+      ? initialContext.attachmentUrls
+      : [];
+    const safeUrls = rawUrls
+      .map((u: any) => String(u || '').trim())
+      .filter((u: string) => /^https?:\/\//i.test(u))
+      .slice(0, 10);
+    const fmt = initialContext.messageFormat === 'rich' ? 'rich' : 'v2';
+    const rawItems = Array.isArray(initialContext.mediaItems) ? initialContext.mediaItems : [];
+    const safeMediaItems = rawItems
+      .filter((m: any) => m && typeof m.url === 'string' && /^https?:\/\//i.test(m.url.trim()))
+      .slice(0, 10)
+      .map((m: any) => ({
+        type: m.type === 'video' ? 'video' : 'photo',
+        url: m.url.trim()
+      }));
+    const customText = typeof initialContext.text === 'string' ? initialContext.text.trim() : '';
+    sanitizedInitialContext = {
+      ...(customText ? { text: customText, parsedText: customText } : {}),
+      messageFormat: fmt,
+      targetFormatOverride: fmt,
+      ...(safeUrls.length > 0
+        ? {
+            imageUrls: safeUrls,
+            attachmentUrls: safeUrls,
+            imageUrl: safeUrls[0],
+            attachmentType:
+              initialContext.attachmentType === 'video' && safeUrls.length === 1
+                ? 'video'
+                : safeUrls.length > 1
+                ? 'album'
+                : 'photo',
+            mediaItems: safeMediaItems.length > 0 ? safeMediaItems : safeUrls.map((url: string) => ({ type: 'photo', url }))
+          }
+        : {})
+    };
+  }
   const writeEvent = createUnbufferedStreamWriter(res, id);
   const controller = new AbortController();
   const unregister = registerScenarioRunController(id, controller);
@@ -7107,7 +7632,14 @@ apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) 
   res.on('close', onResClose);
 
   try {
-    await runFullScenarioGraphExecution(id, userId, telegramId, writeEvent, undefined, controller.signal);
+    await runFullScenarioGraphExecution(
+      id,
+      userId,
+      telegramId,
+      writeEvent,
+      sanitizedInitialContext ? { initialContext: sanitizedInitialContext } : undefined,
+      controller.signal
+    );
     res.end();
   } catch (err: any) {
     console.error('Run scenario stream error:', err);
@@ -7462,57 +7994,9 @@ apiRouter.post('/db/table/:tableName/import-csv', async (req: Request, res: Resp
   }
 });
 
-// High Performance Media Caching Proxy for Gallery and Browser Persistence
-apiRouter.get('/media-proxy', async (req: Request, res: Response) => {
-  try {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!rawUrl || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
-      return res.status(400).json({ error: 'Некорректный URL медиафайла' });
-    }
-
-    const normalized = normalizeProTalkMediaUrl(rawUrl) || rawUrl;
-    const candidates = [normalized];
-    if (normalized !== rawUrl) {
-      candidates.push(rawUrl);
-    }
-    if (/^https?:\/\/file\.pro-talk\.ru\/tgf\//i.test(normalized)) {
-      const hash = normalized.replace(/^https?:\/\/file\.pro-talk\.ru\/tgf\//i, '');
-      candidates.push(`https://filestore.pro-talk.ru/${hash}`);
-    }
-
-    let upstreamRes: globalThis.Response | null = null;
-    for (const candidateUrl of candidates) {
-      try {
-        const attempt = await fetch(candidateUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; IISMM-MediaProxy/1.0)',
-            Accept: 'image/*,video/*,audio/*,*/*;q=0.8'
-          },
-          signal: AbortSignal.timeout(20000)
-        });
-        if (attempt.ok) {
-          upstreamRes = attempt;
-          break;
-        }
-        if (!upstreamRes) upstreamRes = attempt;
-      } catch {}
-    }
-
-    if (!upstreamRes || !upstreamRes.ok) {
-      return res.status(upstreamRes?.status || 502).send('Ошибка загрузки медиафайла с удалённого сервера');
-    }
-
-    const contentType = upstreamRes.headers.get('content-type') || 'application/octet-stream';
-    const buffer = Buffer.from(await upstreamRes.arrayBuffer());
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.send(buffer);
-  } catch (err: any) {
-    res.status(500).json({ error: 'Ошибка медиа-прокси: ' + err.message });
-  }
-});
+// High Performance Streaming Media Proxy for Gallery, Audio/Video Range Streaming, and Browser Persistence
+apiRouter.get('/media-proxy', handleMediaProxyRequest);
+apiRouter.head('/media-proxy', handleMediaProxyRequest);
 
 apiRouter.post('/db/query', async (req: Request, res: Response) => {
   try {
@@ -7600,7 +8084,7 @@ apiRouter.post('/cron/:id/run', async (req: Request, res: Response) => {
       executionResult = await processDueTariffsTask(item);
     } else if (item.item_type === 'autopost' || item.id === 'cron_autopost_dispatcher') {
       const { tickCentralizedCronWorker } = await import('./cronWorker');
-      await tickCentralizedCronWorker();
+      await tickCentralizedCronWorker({ force: true });
       executionResult = { message: 'Очередь отложенных публикаций проверена и обработана.' };
     } else if (item.item_type === 'scenery') {
       executionResult = await runScenarioExecution(item.item_id);
@@ -9553,20 +10037,40 @@ apiRouter.post('/admin/user-balance-adjust', async (req: Request, res: Response)
     }
 
     const db = await getPgDB();
+    const adjustDesc =
+      description || `Корректировка администратором: ${numAmount > 0 ? '+' : ''}${numAmount} ИИрок`;
     const result = addTransactionWithBalanceUpdate(db, {
       userId: cleanUserId,
       type: 'admin',
       balanceType: balanceType || 'admin',
       amount: numAmount,
-      description: description || `Корректировка администратором: ${numAmount > 0 ? '+' : ''}${numAmount} ИИрок`,
-      comment: comment.trim()
+      description: adjustDesc,
+      comment: comment.trim(),
+      skipTelegramNotify: true
     });
 
+    try {
+      DB.updateUser(cleanUserId, { balance: result.newBalances.balance }, { skipPgSync: true });
+    } catch {}
+
     savePgDB();
+    await flushPendingPgWrites().catch(() => null);
+
+    const telegramNotified = await notifyBalanceChangeTelegram(db, {
+      userId: cleanUserId,
+      delta: numAmount,
+      description: adjustDesc,
+      comment: comment.trim(),
+      newBalance: result.newBalances.balance,
+      title: 'Административная корректировка баланса',
+      bypassPreferences: true
+    });
+
     res.json({ 
       success: true, 
       transaction: result.transaction, 
       newBalances: result.newBalances,
+      telegramNotified,
       message: `Баланс пользователя ${cleanUserId} успешно скорректирован на ${numAmount > 0 ? '+' : ''}${numAmount} ИИрок.`
     });
   } catch (err: any) {
@@ -9957,7 +10461,36 @@ apiRouter.post('/tariffs/change', async (req: Request, res: Response) => {
     }
 
     if (result.user?.id && result.tariff) {
-      try { DB.updateUser(String(result.user.id), { tariff: result.tariff, balance: result.balance }); } catch (e) {}
+      try {
+        DB.updateUser(
+          String(result.user.id),
+          { tariff: result.tariff, balance: result.balance },
+          { skipPgSync: true }
+        );
+      } catch (e) {}
+      if ((result.creditedTariffIirky || 0) > 0 || (result.totalCost || 0) > 0) {
+        void notifyBalanceChangeTelegram(db, {
+          userId: String(result.user.id),
+          delta: Number(result.creditedTariffIirky || -(result.totalCost || 0)),
+          description: `Подключение тарифа «${result.tariff}» (${result.periodMonths || 1} мес.)`,
+          newBalance: result.balance,
+          title: `Тариф «${result.tariff}» подключен`,
+          bypassPreferences: true
+        }).catch(() => null);
+      }
+      if ((result.totalCost || 0) > 0) {
+        void notifyAdminPaymentReceived(db, {
+          paymentMethod: 'balance_tariff',
+          userId: String(result.user.id),
+          amountRub: Number(result.totalCost || 0),
+          iirkyAmount: Number(result.creditedTariffIirky || 0),
+          paymentType: 'tariff',
+          tariffName: result.tariff,
+          periodMonths: Number(result.periodMonths || 1),
+          newBalance: result.balance,
+          description: `Оплата тарифа «${result.tariff}» с платного баланса Иирок`
+        }).catch(() => null);
+      }
     }
     savePgDB();
     res.json(result);

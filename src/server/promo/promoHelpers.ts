@@ -69,39 +69,54 @@ export async function verifyBotInChannel(
     clean = '@' + clean;
   }
   const settings = DB.getSettings();
-  const token = settings.telegramBotToken || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
+  let pgToken = '';
+  try {
+    const { getBotTokenFromPg } = await import('../db/postgres');
+    pgToken = getBotTokenFromPg();
+  } catch {}
+  const token = pgToken || settings.telegramBotToken || '8142466188:AAHmgvq2mvwvKl4v1IOsSkFxE3FxPmfXn_o';
 
   try {
     const tgConfig = await getTelegramBotConfig().catch(() => null);
+    const effectiveToken = tgConfig?.botToken || token;
     const data = await fetchTelegramBotApi({
       primaryBase: tgConfig?.apiBaseUrl,
       proxyType: tgConfig?.proxyType,
-      token,
+      token: effectiveToken,
       endpoint: `getChat?chat_id=${encodeURIComponent(clean)}`,
       timeoutMs: 8000
     });
     if (!data.ok) {
       return { ok: false, error: 'Бот не может найти канал или не добавлен в него' };
     }
-    const countData = await fetchTelegramBotApi({
-      primaryBase: tgConfig?.apiBaseUrl,
-      proxyType: tgConfig?.proxyType,
-      token,
-      endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(clean)}`,
-      timeoutMs: 8000
-    });
-    const subscribersCount = countData?.ok ? Number(countData.result) : 0;
+    const resolvedChatId = data.result?.id ? String(data.result.id) : clean;
+    let subscribersCount: number | undefined = undefined;
+    for (const targetId of Array.from(new Set([resolvedChatId, clean].filter(Boolean)))) {
+      const countData = await fetchTelegramBotApi({
+        primaryBase: tgConfig?.apiBaseUrl,
+        proxyType: tgConfig?.proxyType,
+        token: effectiveToken,
+        endpoint: `getChatMemberCount?chat_id=${encodeURIComponent(targetId)}`,
+        timeoutMs: 8000
+      });
+      if (countData?.ok && typeof countData.result === 'number' && Number.isFinite(countData.result)) {
+        subscribersCount = Number(countData.result);
+        break;
+      }
+    }
     const galleryPhoto = data.result?.photo?.small_file_id
-      ? await ensureChannelAvatarInGallery(clean).catch(() => '')
+      ? await ensureChannelAvatarInGallery(
+          data.result?.username ? `@${String(data.result.username).replace(/^@/, '')}` : resolvedChatId
+        ).catch(() => '')
       : '';
 
     return {
       ok: true,
-      subscribersCount,
+      ...(typeof subscribersCount === 'number' ? { subscribersCount } : {}),
       photoUrl: galleryPhoto || undefined
     };
-  } catch {
-    return { ok: true, subscribersCount: 500 };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Ошибка при проверке канала через Telegram API' };
   }
 }
 

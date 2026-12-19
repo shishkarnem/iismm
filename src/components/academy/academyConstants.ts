@@ -32,7 +32,8 @@ export type AcademySectionSlug =
   | 'posts-v2-rich'
   | 'automation-scenarios'
   | 'calendar-history-gallery'
-  | 'folders-selections';
+  | 'folders-selections'
+  | 'crossposting-parser';
 
 export const ACADEMY_SECTIONS: AcademySectionInfo[] = [
   {
@@ -83,6 +84,13 @@ export const ACADEMY_SECTIONS: AcademySectionInfo[] = [
     shortTitle: 'Папки и подборки',
     description: 'Организация взаимного продвижения каналов через общие папки и тематические подборки с карточками участников.',
     order: 7
+  },
+  {
+    slug: 'crossposting-parser',
+    title: 'Кросспостинг, Парсер и Внешние RSS',
+    shortTitle: 'Кросспостинг и RSS',
+    description: 'Парсер Telegram @iismmAI (0 Иирок), правила рерайта, слоты очереди, готовые RSS-ленты, виджет на сайт, Дзен и Сетка.',
+    order: 8
   }
 ];
 
@@ -108,5 +116,48 @@ export async function fetchAcademyArticles(includeDrafts = false): Promise<{
   return {
     sections: Array.isArray(data.sections) && data.sections.length > 0 ? data.sections : ACADEMY_SECTIONS,
     articles: Array.isArray(data.articles) ? data.articles : []
+  };
+}
+
+export async function fetchAcademyCatalog(): Promise<{
+  sections: AcademySectionInfo[];
+  articles: AcademyArticleItem[];
+}> {
+  const res = await fetch('/api/academy/articles?summaryOnly=1');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Не удалось загрузить оглавление Академии');
+  }
+  return {
+    sections: Array.isArray(data.sections) && data.sections.length > 0 ? data.sections : ACADEMY_SECTIONS,
+    articles: Array.isArray(data.articles) ? data.articles : []
+  };
+}
+
+export async function fetchAcademyArticlesChunk(options: {
+  sectionSlug?: string;
+  articleId?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{
+  articles: AcademyArticleItem[];
+  hasMore: boolean;
+}> {
+  const params = new URLSearchParams();
+  if (options.sectionSlug) params.set('section', options.sectionSlug);
+  if (options.articleId) params.set('articleId', options.articleId);
+  if (options.search) params.set('search', options.search);
+  if (options.limit) params.set('limit', String(options.limit));
+  if (options.offset !== undefined) params.set('offset', String(options.offset));
+
+  const res = await fetch(`/api/academy/articles?${params.toString()}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Не удалось загрузить статью Академии');
+  }
+  return {
+    articles: Array.isArray(data.articles) ? data.articles : [],
+    hasMore: Boolean(data.hasMore)
   };
 }

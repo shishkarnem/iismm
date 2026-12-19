@@ -33,6 +33,80 @@ export function detectIsAndroid(): boolean {
   return /android/i.test(window.navigator.userAgent);
 }
 
+export const PWA_SESSION_FLAG_KEY = 'iismm_pwa_mode';
+export const AUTH_SESSION_KEY = 'iismm_session_auth';
+export const AUTH_USER_ID_KEY = 'iismm_saved_user_id';
+export const AUTH_USER_CACHE_KEY = 'iismm_saved_user';
+
+export function detectIsPwaLaunch(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (detectIsStandalone()) {
+      sessionStorage.setItem(PWA_SESSION_FLAG_KEY, '1');
+      return true;
+    }
+    const params = new URLSearchParams(window.location.search || '');
+    if (params.get('pwa') === '1' || params.get('source') === 'pwa') {
+      sessionStorage.setItem(PWA_SESSION_FLAG_KEY, '1');
+      return true;
+    }
+    return sessionStorage.getItem(PWA_SESSION_FLAG_KEY) === '1';
+  } catch {
+    return detectIsStandalone();
+  }
+}
+
+export function hasPersistentSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      localStorage.getItem(AUTH_SESSION_KEY) === 'true' &&
+      Boolean(localStorage.getItem(AUTH_USER_ID_KEY) || localStorage.getItem(AUTH_USER_CACHE_KEY))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function savePersistentSession(userObj: Record<string, any> | null | undefined): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
+    localStorage.setItem(AUTH_SESSION_KEY, 'true');
+    const uid = String(userObj?.id || userObj?.telegramId || '').trim();
+    if (uid) {
+      localStorage.setItem(AUTH_USER_ID_KEY, uid);
+    }
+    if (userObj && typeof userObj === 'object') {
+      const { password, passwordHash, password_hash, ...safeUser } = userObj;
+      localStorage.setItem(AUTH_USER_CACHE_KEY, JSON.stringify(safeUser));
+    }
+  } catch {}
+}
+
+export function readPersistentSessionUser(): Record<string, any> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (localStorage.getItem(AUTH_SESSION_KEY) !== 'true') return null;
+    const raw = localStorage.getItem(AUTH_USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistentSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(AUTH_SESSION_KEY);
+    localStorage.removeItem(AUTH_USER_ID_KEY);
+    localStorage.removeItem(AUTH_USER_CACHE_KEY);
+    sessionStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {}
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
     typeof window !== 'undefined' ? window.__iismmDeferredPrompt || null : null

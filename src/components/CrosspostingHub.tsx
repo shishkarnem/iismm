@@ -9,6 +9,7 @@ import {
   ChevronDown, X, EyeOff, Camera, FileText
 } from 'lucide-react';
 import { CampaignPost, SocialChannel, SocialNetwork } from '../types';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface CrosspostingHubProps {
   onPublishPost: (post: Omit<CampaignPost, 'id' | 'clicks' | 'views'>) => void;
@@ -1359,7 +1360,7 @@ export default function CrosspostingHub({
                               <div className="aspect-square w-full rounded-2xl border-2 border-sky-400 overflow-hidden relative shadow-sm bg-slate-50 flex items-center justify-center transition-all group-hover:scale-103 group-hover:shadow-md">
                                 {pub.imageUrl ? (
                                   <img 
-                                    src={pub.imageUrl} 
+                                    src={toBrowserMediaProxyUrl(pub.imageUrl) || pub.imageUrl} 
                                     alt="Publication thumb" 
                                     className="object-cover w-full h-full"
                                     referrerPolicy="no-referrer"
@@ -2265,7 +2266,7 @@ export default function CrosspostingHub({
                   {activeDetailPublication.imageUrl ? (
                     <div className="rounded-2xl overflow-hidden relative border border-slate-200 bg-slate-50 group">
                       <img 
-                        src={activeDetailPublication.imageUrl} 
+                        src={toBrowserMediaProxyUrl(activeDetailPublication.imageUrl) || activeDetailPublication.imageUrl} 
                         alt="Publication content" 
                         className="object-cover w-full max-h-[300px] sm:max-h-[380px] object-center transition-transform duration-500 group-hover:scale-101"
                         referrerPolicy="no-referrer"

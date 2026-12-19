@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { BRAND_ASSETS, GALLERY_STOCK_IMAGES, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_STOCK_IMAGES, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { 
   Users, MessageSquare, Heart, Send, Trash2, Smile, Sparkles, UserPlus, 
   Globe, Image, Share2, Award, ThumbsUp, MoreHorizontal, X, ArrowRight,
@@ -67,7 +67,7 @@ export const isBannedAuthor = (name?: string, username?: string) => {
 
 export const RainbowHeartIcon = ({ className = "w-5 h-5", id = "rainbow-heart-grad" }: { className?: string; id?: string }) => (
   <img 
-    src={BRAND_ASSETS.heartAvatar} 
+    src={toBrowserMediaProxyUrl(BRAND_ASSETS.heartAvatar) || BRAND_ASSETS.heartAvatar} 
     alt="Сердечко" 
     className={`${className} object-contain inline-block shrink-0`} 
   />
@@ -121,6 +121,7 @@ interface SocialPost {
     hasRainbowHeart?: boolean;
   };
   isPromoted?: boolean;
+  isPinned?: boolean;
   content: string;
   image?: string;
   images?: string[];
@@ -158,7 +159,7 @@ const AlbumGrid = ({ images }: { images?: string[] }) => {
         const isLastAndMore = index === 3 && count > 4;
         return (
           <div key={index} className="relative aspect-video rounded-lg overflow-hidden border border-slate-200">
-            <img src={img} className="w-full h-full object-cover" alt="Attached album detail" />
+            <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-full object-cover" alt="Attached album detail" />
             {isLastAndMore && (
               <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-white font-black text-sm select-none">
                 +{count - 4}
@@ -321,7 +322,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
   useEffect(() => {
     const fetchBlogPosts = async () => {
       try {
-        const res = await fetch('/api/blog/posts?limit=50');
+        const res = await fetch('/api/blog/posts?limit=12&page=1');
         const data = await res.json();
         if (data.success && Array.isArray(data.posts) && data.posts.length > 0) {
           const mappedPosts: SocialPost[] = data.posts
@@ -341,6 +342,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                 userId: p.author?.id || p.author_id || p.userId,
                 slug: p.slug,
                 isPromoted: Boolean(p.isPromoted || p.is_promoted),
+                isPinned: Boolean(p.isPinned || p.is_pinned),
                 author: {
                   id: p.author?.id || p.author_id,
                   name: authorName,
@@ -2034,8 +2036,9 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     }
     
     return [
-      ...interleaved.filter(p => p.isPromoted),
-      ...interleaved.filter(p => !p.isPromoted)
+      ...interleaved.filter(p => p.isPinned),
+      ...interleaved.filter(p => !p.isPinned && p.isPromoted),
+      ...interleaved.filter(p => !p.isPinned && !p.isPromoted)
     ];
   };
 
@@ -2401,7 +2404,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <img 
-                      src={normalizeProTalkMediaUrl(currentUser?.avatarUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar} 
+                      src={(() => {
+                        const rawAvatar = normalizeProTalkMediaUrl(currentUser?.avatarUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar;
+                        return toBrowserMediaProxyUrl(rawAvatar) || rawAvatar;
+                      })()} 
                       alt="Me" 
                       className="w-12 h-12 rounded-full object-cover border-2 border-pink-300 shadow-sm shrink-0"
                     />
@@ -2617,10 +2623,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                           title="Посмотреть персональную страницу соавтора"
                         >
                           <div className="relative shrink-0">
-                            <img src={post.author.avatar} alt="Avatar" className="w-10 h-10 rounded-full object-cover border group-hover:border-pink-500 transition-colors" />
+                            <img src={toBrowserMediaProxyUrl(post.author.avatar) || post.author.avatar} alt="Avatar" className="w-10 h-10 rounded-full object-cover border group-hover:border-pink-500 transition-colors" />
                             {showAuthorHeart && (
                               <img
-                                src={BRAND_ASSETS.heartAvatar}
+                                src={toBrowserMediaProxyUrl(BRAND_ASSETS.heartAvatar) || BRAND_ASSETS.heartAvatar}
                                 alt="Сердечко"
                                 title="Значок радужного сердца (тариф Разгон+)"
                                 className="w-4 h-4 object-contain absolute -top-1 -right-1 drop-shadow-xs pointer-events-none"
@@ -2633,7 +2639,12 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                               {post.author.isVip && (
                                 <CheckCircle2 className="w-4 h-4 text-sky-500 shrink-0" />
                               )}
-                              {post.isPromoted && (
+                              {post.isPinned && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold">
+                                  <span>Закреплено</span>
+                                </span>
+                              )}
+                              {post.isPromoted && !post.isPinned && (
                                 <span className="inline-flex items-center gap-1 text-[14px] font-bold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent">
                                   <TrendingUp className="w-4 h-4 text-pink-600 shrink-0" />
                                   <span>В топе ленты</span>
@@ -2713,7 +2724,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                       {/* Attached visual */}
                       {post.image && (
                         <div className="rounded-2xl overflow-hidden border max-h-80 shadow-xs">
-                          <img src={post.image} alt="Attachment" className="w-full h-full object-cover" />
+                          <img src={toBrowserMediaProxyUrl(post.image) || post.image} alt="Attachment" className="w-full h-full object-cover" />
                         </div>
                       )}
 
@@ -2862,7 +2873,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                             {post.comments.map(comm => (
                               <div key={comm.id} className="flex gap-2.5 text-[14px] text-left leading-normal">
                                 <img 
-                                  src={comm.avatar} 
+                                  src={toBrowserMediaProxyUrl(comm.avatar) || comm.avatar} 
                                   alt="Author" 
                                   onClick={() => {
                                     const cId = comm.author ? encodeURIComponent(comm.author.replace('@', '')) : '';
@@ -2902,7 +2913,8 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                           <img 
                             src={(() => {
                               const av = normalizeProTalkMediaUrl(activeUser.userAvatar || activeUser.photoUrl || activeUser.avatarUrl);
-                              return av && av !== BRAND_ASSETS.heartAvatar ? av : BRAND_ASSETS.logo;
+                              const resolved = av && av !== BRAND_ASSETS.heartAvatar ? av : BRAND_ASSETS.logo;
+                              return toBrowserMediaProxyUrl(resolved) || resolved;
                             })()} 
                             alt="Avatar" 
                             className="w-8 h-8 rounded-full object-cover shrink-0 border border-pink-200 mt-1 shadow-2xs" 
@@ -3085,7 +3097,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                             title={buddy.isGroup ? buddy.name : "Перейти в профиль пользователя"}
                             className="relative shrink-0 cursor-pointer group hover:scale-105 transition-transform"
                           >
-                            <img src={buddy.avatar} alt="Buddy photo" className="w-11 h-11 rounded-full object-cover border border-pink-200" />
+                            <img src={toBrowserMediaProxyUrl(buddy.avatar) || buddy.avatar} alt="Buddy photo" className="w-11 h-11 rounded-full object-cover border border-pink-200" />
                             <span className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white ${
                               buddy.status === 'online' ? 'bg-sky-500' : 'bg-slate-300'
                             }`} />
@@ -3144,7 +3156,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                           className={`shrink-0 ${!currentBuddy.isGroup ? 'cursor-pointer hover:scale-105 transition-transform' : ''}`}
                           title={!currentBuddy.isGroup ? "Перейти в профиль пользователя" : undefined}
                         >
-                          <img src={currentBuddy.avatar} alt="Buddy Avatar" className="w-9 h-9 rounded-full object-cover border border-pink-200" />
+                          <img src={toBrowserMediaProxyUrl(currentBuddy.avatar) || currentBuddy.avatar} alt="Buddy Avatar" className="w-9 h-9 rounded-full object-cover border border-pink-200" />
                         </div>
                         <div className="text-left">
                           <span 
@@ -3299,7 +3311,12 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                                 title="Перейти в профиль"
                               >
                                 <img 
-                                  src={isMe ? (normalizeProTalkMediaUrl(currentUser?.avatar) || BRAND_ASSETS.heartAvatar) : (normalizeProTalkMediaUrl(msg.senderAvatar || (virtualFriends.find(f => f.name === msg.senderName || f.id === msg.sender)?.avatar)) || BRAND_ASSETS.heartAvatar)} 
+                                  src={(() => {
+                                    const rawAvatar = isMe
+                                      ? (normalizeProTalkMediaUrl(currentUser?.avatar) || BRAND_ASSETS.heartAvatar)
+                                      : (normalizeProTalkMediaUrl(msg.senderAvatar || (virtualFriends.find(f => f.name === msg.senderName || f.id === msg.sender)?.avatar)) || BRAND_ASSETS.heartAvatar);
+                                    return toBrowserMediaProxyUrl(rawAvatar) || rawAvatar;
+                                  })()} 
                                   alt={isMe ? 'Вы' : (msg.senderName || 'Участник')} 
                                   className="w-5 h-5 rounded-full object-cover border border-pink-300 shadow-2xs shrink-0 group-hover:scale-105 transition-transform"
                                 />
@@ -3373,7 +3390,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                                         handleOpenImagePreview(img, safeImages);
                                       }}
                                     >
-                                      <img src={img} className="w-full h-full object-cover" alt="Chat attachment detail" />
+                                      <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-full object-cover" alt="Chat attachment detail" />
                                     </div>
                                   ))}
                                 </div>
@@ -3383,10 +3400,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                               {effectiveMediaUrl && (
                                 <div className="mt-1.5">
                                   {effectiveMediaType === 'photo' && (
-                                    <img src={effectiveMediaUrl} className="max-w-xs rounded-xl border border-pink-200 object-cover" alt="Protalk photo" />
+                                    <img src={toBrowserMediaProxyUrl(effectiveMediaUrl) || effectiveMediaUrl} className="max-w-xs rounded-xl border border-pink-200 object-cover" alt="Protalk photo" />
                                   )}
                                   {effectiveMediaType === 'video' && (
-                                    <video src={effectiveMediaUrl} controls className="max-w-xs rounded-xl border border-pink-200" />
+                                    <video src={toBrowserMediaProxyUrl(effectiveMediaUrl) || effectiveMediaUrl} controls className="max-w-xs rounded-xl border border-pink-200" />
                                   )}
                                   {msg.mediaType === 'voice' && (
                                     <VoiceMessagePlayer 
@@ -3402,7 +3419,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                                     />
                                   )}
                                   {msg.mediaType === 'file' && (
-                                    <a href={msg.mediaUrl} download className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-pink-50 border border-pink-200 text-pink-700 rounded-xl font-bold text-xs hover:bg-pink-100 transition-colors">
+                                    <a href={toBrowserMediaProxyUrl(msg.mediaUrl, { silent: false }) || msg.mediaUrl} download className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-pink-50 border border-pink-200 text-pink-700 rounded-xl font-bold text-xs hover:bg-pink-100 transition-colors">
                                       📁 Скачать документ / медиа
                                     </a>
                                   )}
@@ -3495,7 +3512,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                                         return (
                                           <div key={rIdx} className="flex items-center justify-between gap-2 text-[14px] bg-white/80 p-1 rounded-xl border border-pink-100">
                                             <div className="flex items-center gap-1.5 truncate">
-                                              <img src={rAvatar} alt={rName} className="w-5 h-5 rounded-full object-cover border border-pink-300 shrink-0" />
+                                              <img src={toBrowserMediaProxyUrl(rAvatar) || rAvatar} alt={rName} className="w-5 h-5 rounded-full object-cover border border-pink-300 shrink-0" />
                                               <span className="truncate font-bold text-slate-800 text-[14px]">{rName}</span>
                                             </div>
                                             <span className="shrink-0 text-base">{getReactionSymbol(rType)}</span>
@@ -3566,7 +3583,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                         <div className="flex gap-2 p-1.5 overflow-x-auto no-scrollbar max-h-16 mb-2 border-b">
                           {chatAttachedImages.map((img, idx) => (
                             <div key={idx} className="relative w-11 h-11 rounded-lg overflow-hidden border group shrink-0">
-                              <img src={img} className="w-full h-full object-cover" alt="Selected attachment thumbnail" />
+                              <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-full object-cover" alt="Selected attachment thumbnail" />
                               <button 
                                 type="button" 
                                 onClick={() => setChatAttachedImages(prev => prev.filter((_, i) => i !== idx))}
@@ -3872,7 +3889,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                             }`}
                           >
                             <div className="relative shrink-0">
-                              <img src={buddy.avatar} alt="Avatar" className="w-11 h-11 rounded-full object-cover border border-pink-200" />
+                              <img src={toBrowserMediaProxyUrl(buddy.avatar) || buddy.avatar} alt="Avatar" className="w-11 h-11 rounded-full object-cover border border-pink-200" />
                               <span className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white ${
                                 buddy.status === 'online' ? 'bg-sky-500' : 'bg-slate-300'
                               }`} />
@@ -4111,7 +4128,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
 
                           {/* Buddy row */}
                           <div className="flex items-center gap-2 p-2 bg-slate-50 rounded-xl">
-                            <img src={deal.partnerAvatar} alt="Partner" className="w-6.5 h-6.5 rounded-full object-cover border" />
+                            <img src={toBrowserMediaProxyUrl(deal.partnerAvatar) || deal.partnerAvatar} alt="Partner" className="w-6.5 h-6.5 rounded-full object-cover border" />
                             <div className="text-[10px]">
                               <span className="font-extrabold text-slate-700 block leading-tight">{deal.partnerName}</span>
                               <span className="text-slate-400 font-mono tracking-wider">Соавтор сделки</span>
@@ -4181,7 +4198,10 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                     <p className="font-extrabold">Кому перевод:</p>
                     <div className="flex gap-2 items-center bg-slate-50 p-2.5 rounded-xl border">
                       <img 
-                        src={virtualFriends.find(f => f.id === tippingBuddyId)?.avatar} 
+                        src={(() => {
+                          const av = virtualFriends.find(f => f.id === tippingBuddyId)?.avatar;
+                          return (av && toBrowserMediaProxyUrl(av)) || av;
+                        })()} 
                         className="w-8 h-8 rounded-full object-cover" 
                         alt="Receiver" 
                       />
@@ -4334,7 +4354,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                       >
                         <div className="flex items-center gap-3 text-left">
                           <div className="relative shrink-0">
-                            <img src={buddy.avatar} className="w-11 h-11 rounded-full object-cover border" alt={buddy.name} />
+                            <img src={toBrowserMediaProxyUrl(buddy.avatar) || buddy.avatar} className="w-11 h-11 rounded-full object-cover border" alt={buddy.name} />
                             <span className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-white ${
                               buddy.status === 'online' ? 'bg-sky-500' : 'bg-slate-350'
                             }`} />
@@ -4616,7 +4636,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                   floatingChats.map(c => c.friendId === chat.friendId ? { ...c, isMinimized: !c.isMinimized } : c)
                 )}
               >
-                <img src={chat.friendAvatar} alt="Friend avatar" className="w-6 h-6 rounded-full object-cover border" />
+                <img src={toBrowserMediaProxyUrl(chat.friendAvatar) || chat.friendAvatar} alt="Friend avatar" className="w-6 h-6 rounded-full object-cover border" />
                 <span className="text-[11px] font-black truncate">{chat.friendName}</span>
               </div>
 
@@ -4679,7 +4699,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                                 {safeImages.map((img, i) => (
                                   <img 
                                     key={i} 
-                                    src={img} 
+                                    src={toBrowserMediaProxyUrl(img) || img} 
                                     className="w-full h-8 object-cover border border-black/10 cursor-zoom-in" 
                                     alt="Floating thumbnail" 
                                     onClick={(e) => {
@@ -4706,7 +4726,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                     <div className="flex gap-1 p-1 bg-slate-50 border-b max-h-11 overflow-x-auto no-scrollbar">
                       {floatingAttachedImages[chat.friendId].map((img, idx) => (
                         <div key={idx} className="relative w-8 h-8 rounded overflow-hidden border group shrink-0">
-                          <img src={img} className="w-full h-full object-cover" alt="Thumb" />
+                          <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-full object-cover" alt="Thumb" />
                           <button 
                             type="button"
                             onClick={() => setFloatingAttachedImages(prev => ({
@@ -4851,7 +4871,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
               )}
 
               <img 
-                src={activeImagePreviewUrl} 
+                src={toBrowserMediaProxyUrl(activeImagePreviewUrl) || activeImagePreviewUrl} 
                 alt="Premium attachment preview" 
                 className="max-w-[70vw] max-h-[50vh] object-contain rounded-xl shadow-lg border border-slate-100/50 mx-auto transition-all duration-300"
                 referrerPolicy="no-referrer"
@@ -5069,7 +5089,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1">
                                 <img 
-                                  src={recAvatar} 
+                                  src={toBrowserMediaProxyUrl(recAvatar) || recAvatar} 
                                   alt={recName} 
                                   className="w-7 h-7 rounded-full object-cover border border-pink-300 shrink-0 group-hover:scale-105 transition-transform" 
                                 />
@@ -5422,7 +5442,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
 
             <div className="p-3 bg-white/80 rounded-2xl border border-pink-200 flex items-center gap-3">
               <img 
-                src={chatSubscriptionWarning.avatar} 
+                src={toBrowserMediaProxyUrl(chatSubscriptionWarning.avatar) || chatSubscriptionWarning.avatar} 
                 alt={chatSubscriptionWarning.name} 
                 className="w-11 h-11 rounded-full object-cover border-2 border-pink-300 shrink-0" 
               />

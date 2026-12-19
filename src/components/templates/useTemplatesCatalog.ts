@@ -6,6 +6,39 @@ import type {
 
 export type { GenerationTemplateItem, TemplateCategory };
 
+export type TemplateScopeFilter = 'all' | 'public' | 'mine';
+
+export interface TemplateLastExampleMeta {
+  title?: string;
+  messageFormat?: 'v2' | 'rich';
+  signature?: string;
+  inlineButtons?: any[][];
+  attachmentType?: string;
+  channel?: string;
+  publishedAt?: string;
+  includeTitleInPost?: boolean;
+  scenarioId?: string;
+  scenarioName?: string;
+  isLastSentPost?: boolean;
+}
+
+export interface TemplateBatchRunStatus {
+  running: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  total: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  currentTemplateId?: string;
+  results: Array<{
+    templateId: string;
+    scenarioId: string;
+    status: 'ok' | 'skipped' | 'error';
+    message?: string;
+  }>;
+}
+
 export interface TakeStylePayload {
   styleId?: string;
   styleTitle?: string;
@@ -54,12 +87,23 @@ export function consumeTakeStylePayload(): TakeStylePayload | null {
   }
 }
 
+function buildActorHeaders(userId?: string, userEmail?: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (userId) headers['x-user-id'] = String(userId);
+  if (userEmail) headers['x-user-email'] = String(userEmail);
+  return headers;
+}
+
 export function useTemplatesCatalog(
   category: TemplateCategory | TemplateCategory[],
-  userId?: string
+  userId?: string,
+  options?: { scope?: TemplateScopeFilter; userEmail?: string }
 ) {
   const categories = Array.isArray(category) ? category : [category];
   const categoriesKey = categories.join(',');
+  const scope = options?.scope || 'all';
+  const userEmail = options?.userEmail;
+
   const [items, setItems] = useState<GenerationTemplateItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -74,7 +118,11 @@ export function useTemplatesCatalog(
           const qs = new URLSearchParams();
           qs.set('category', cat);
           if (userId) qs.set('userId', String(userId));
-          const res = await fetch(`/api/templates?${qs.toString()}`);
+          if (scope !== 'all') qs.set('scope', scope);
+          const headers: Record<string, string> = {};
+          if (userId) headers['x-user-id'] = String(userId);
+          if (userEmail) headers['x-user-email'] = String(userEmail);
+          const res = await fetch(`/api/templates?${qs.toString()}`, { headers });
           if (!res.ok) throw new Error(`Ошибка загрузки шаблонов (${res.status})`);
           const data = await res.json();
           return Array.isArray(data?.templates)
@@ -97,7 +145,7 @@ export function useTemplatesCatalog(
     } finally {
       setLoading(false);
     }
-  }, [categoriesKey, userId]);
+  }, [categoriesKey, userId, scope, userEmail]);
 
   useEffect(() => {
     reload();
@@ -116,10 +164,11 @@ export function useTemplatesCatalog(
     }): Promise<GenerationTemplateItem> => {
       const res = await fetch('/api/templates', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildActorHeaders(userId, userEmail),
         body: JSON.stringify({
           ...payload,
           userId: userId || 'global',
+          userEmail: userEmail || undefined,
           isPublic: payload.isPublic !== false
         })
       });
@@ -130,7 +179,7 @@ export function useTemplatesCatalog(
       await reload();
       return data.template as GenerationTemplateItem;
     },
-    [userId, reload]
+    [userId, userEmail, reload]
   );
 
   const updateTemplate = useCallback(
@@ -149,10 +198,11 @@ export function useTemplatesCatalog(
     ): Promise<GenerationTemplateItem> => {
       const res = await fetch(`/api/templates/${encodeURIComponent(id)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildActorHeaders(userId, userEmail),
         body: JSON.stringify({
           ...payload,
-          userId: userId || 'global'
+          userId: userId || 'global',
+          userEmail: userEmail || undefined
         })
       });
       const data = await res.json();
@@ -162,14 +212,18 @@ export function useTemplatesCatalog(
       await reload();
       return data.template as GenerationTemplateItem;
     },
-    [userId, reload]
+    [userId, userEmail, reload]
   );
 
   const deleteTemplate = useCallback(
     async (id: string): Promise<void> => {
       const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+      const headers: Record<string, string> = {};
+      if (userId) headers['x-user-id'] = String(userId);
+      if (userEmail) headers['x-user-email'] = String(userEmail);
       const res = await fetch(`/api/templates/${encodeURIComponent(id)}${qs}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -177,7 +231,7 @@ export function useTemplatesCatalog(
       }
       await reload();
     },
-    [userId, reload]
+    [userId, userEmail, reload]
   );
 
   const saveExample = useCallback(
@@ -187,7 +241,7 @@ export function useTemplatesCatalog(
     ): Promise<GenerationTemplateItem> => {
       const res = await fetch(`/api/templates/${encodeURIComponent(id)}/example`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildActorHeaders(userId, userEmail),
         body: JSON.stringify(example)
       });
       const data = await res.json();
@@ -197,8 +251,43 @@ export function useTemplatesCatalog(
       await reload();
       return data.template as GenerationTemplateItem;
     },
-    [reload]
+    [userId, userEmail, reload]
   );
+
+  const runExamplesOnRestreamsav = useCallback(
+    async (opts?: { templateId?: string; forceRerunAll?: boolean }): Promise<TemplateBatchRunStatus> => {
+      const res = await fetch('/api/templates/run-examples', {
+        method: 'POST',
+        headers: buildActorHeaders(userId, userEmail),
+        body: JSON.stringify({
+          userId: userId || undefined,
+          userEmail: userEmail || undefined,
+          templateId: opts?.templateId || undefined,
+          forceRerunAll: Boolean(opts?.forceRerunAll)
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.status) {
+        throw new Error(data?.error || 'Не удалось запустить тест шаблонов для @restreamsav');
+      }
+      if (opts?.templateId) {
+        await reload();
+      }
+      return data.status as TemplateBatchRunStatus;
+    },
+    [userId, userEmail, reload]
+  );
+
+  const getRunExamplesStatus = useCallback(async (): Promise<TemplateBatchRunStatus | null> => {
+    try {
+      const res = await fetch('/api/templates/run-examples/status');
+      if (!res.ok) return null;
+      const data = await res.json();
+      return (data?.status as TemplateBatchRunStatus) || null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   return {
     items,
@@ -208,6 +297,8 @@ export function useTemplatesCatalog(
     createTemplate,
     updateTemplate,
     deleteTemplate,
-    saveExample
+    saveExample,
+    runExamplesOnRestreamsav,
+    getRunExamplesStatus
   };
 }

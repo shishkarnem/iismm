@@ -1,10 +1,4 @@
-import {
-  generateProkhorPrompt,
-  generateTopicFromHistory,
-  removeMarkdownEscaping
-} from '../protalk';
-import { enforceParagraphsAndRichBlocks } from '../formatting/textParagraphFormatter';
-import { handleUnifiedImageGeneration } from '../imageBuilderService';
+import { generateTopicFromHistory } from '../protalk';
 import { ScenarioRichPart } from '../../types';
 import {
   generateFastTopic1Iirka,
@@ -13,8 +7,7 @@ import {
   generateInlineButtonsFromPost1Iirka,
   resolveStepHandoffContext,
   applyScenarioTemplateVariables,
-  buildScenarioMacroContext,
-  normalizeRichGeneratedMarkdown
+  buildScenarioMacroContext
 } from './scenarioAiHelpers';
 import {
   resolveImageNodeFnMode,
@@ -25,29 +18,20 @@ import {
   assembleRichPartsIntoMessage,
   evaluateLogicFilterNode,
   executeRichPartVisualNode,
-  executePublishPostNode,
-  hasV2MediaInScenarioChain,
-  clampV2MediaCaptionText
+  executePublishPostNode
 } from './scenarioGraphHelpers';
+import { executeRichAssemblePostNode } from './publish/richPublishMediaHelper';
 import { runFullScenarioGraphExecution } from './runners/scenarioFullRunner';
-import {
-  buildV2TextStylingContext,
-  executeBeautyPostNode,
-  runV2BeautyAiPolishPass
-} from './styling/beautyPostRunner';
-import { resolvePostStyleForScenario } from './styling/postStylesDb';
-import { hasConfiguredV2BeautyStep } from '../../shared/beautyPostPresets';
+import { executeBeautyPostNode } from './styling/beautyPostRunner';
 import { getPricingConfigFromDb } from '../pricing/pricingService';
 import { formatIirkyCount } from '../../shared/pricingConfig';
-import {
-  combineSystemAndUserPrompt,
-  getRequiredScenarioPrompt,
-  renderPromptTemplate
-} from './prompts/scenarioPromptsRepo';
 import { throwIfAborted } from '../protalk/protalkBotTransport';
-import { truncateToLastSentenceFit } from '../../shared/humanPrompts/sentenceClamp';
-import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
-import { recordTemplateExampleFromGeneration } from '../templates/templateExampleTracker';
+import { executeAiRewriteNode } from './nodes/aiRewriteRunner';
+import { executeAiGenerateTextNode } from './nodes/aiTextNodeRunner';
+import { executeAiImageNode } from './nodes/aiImageNodeRunner';
+import { executeTriggerTelegramWebhookNode } from './nodes/triggerWebhookNodeRunner';
+import { executeTriggerRssFeedNode } from '../rss/rssTriggerService';
+import { isV2AlbumScenario } from '../../utils/telegram/v2AlbumButtonsGuard';
 
 export {
   resolveImageNodeFnMode,
@@ -65,7 +49,7 @@ function resolveDownstreamVisualTargets(
   allNodes?: any[],
   edges?: any[]
 ): {
-  targetFunctionMode: 'func_621' | 'func_784' | 'func_787' | 'func_791';
+  targetFunctionMode: 'func_829' | 'func_621' | 'func_826' | 'func_787' | 'func_791' | 'func_818';
   aspectRatio: string;
   mediaType: string;
   hasDownstreamImageConsumer: boolean;
@@ -112,12 +96,13 @@ function resolveDownstreamVisualTargets(
   const firstPromptNode = downstreamOrdered.find((n) => n.type === 'ai_generate_image_prompt');
   const targetFunctionMode = firstVisualNode
     ? resolveImageNodeFnMode(firstVisualNode.type, firstVisualNode.config)
-    : 'func_621';
+    : 'func_829';
   const defaultAspect =
-    targetFunctionMode === 'func_791'
+    targetFunctionMode === 'func_829' ||
+    targetFunctionMode === 'func_791' ||
+    targetFunctionMode === 'func_818' ||
+    targetFunctionMode === 'func_826'
       ? 'auto'
-      : targetFunctionMode === 'func_784'
-      ? '9:16'
       : '16:9';
   const aspectRatio = String(firstVisualNode?.config?.aspectRatio || defaultAspect);
   const mediaType = firstVisualNode
@@ -162,7 +147,7 @@ export async function executeSingleScenarioNode(params: {
     name?: string;
     category?: string;
     targetChannels?: string[];
-    messageFormat?: 'v2' | 'rich';
+    messageFormat?: 'v2' | 'rich' | 'auto';
   };
   onSubProgress?: (fraction: number, detail: string) => void;
   signal?: AbortSignal;
@@ -218,11 +203,8 @@ export async function executeSingleScenarioNode(params: {
   });
   const baseMacroVars = buildScenarioMacroContext(runningContext, handoff);
 
-  if (node.isUnderDevelopment || nodeType === 'ai_rewrite' || nodeType === 'publish_crosspost') {
-    const infoMsg =
-      nodeType === 'ai_rewrite'
-        ? 'Блок «Рерайт и уникализация» находится в разработке (чтение внешних ссылок скоро появится) — шаг пропущен без списания'
-        : `Блок «${node.title}» находится в разработке — шаг пропущен`;
+  if (node.isUnderDevelopment || nodeType === 'publish_crosspost') {
+    const infoMsg = `Блок «${node.title}» находится в разработке — шаг пропущен`;
     return {
       output: { skippedUnderDevelopment: true, info: infoMsg },
       message: infoMsg,
@@ -254,6 +236,43 @@ export async function executeSingleScenarioNode(params: {
       message: 'Блок ручного запуска готов к работе',
       actualCost: 0
     };
+  }
+
+  if (nodeType === 'trigger_telegram_webhook') {
+    return executeTriggerTelegramWebhookNode({
+      config,
+      runningContext,
+      allNodes,
+      cleanUserId,
+      isTestRun,
+      signal
+    });
+  }
+
+  if (nodeType === 'trigger_rss_feed') {
+    return executeTriggerRssFeedNode({
+      config,
+      runningContext,
+      allNodes,
+      cleanUserId,
+      scenarioId: scenarioMeta?.id,
+      scenarioMeta,
+      isTestRun,
+      signal
+    });
+  }
+
+  if (nodeType === 'ai_rewrite') {
+    return executeAiRewriteNode({
+      config,
+      runningContext,
+      handoff,
+      allNodes,
+      cleanUserId,
+      scenarioMeta,
+      onSubProgress,
+      signal
+    });
   }
 
   if (nodeType === 'ai_generate_topic') {
@@ -337,286 +356,40 @@ export async function executeSingleScenarioNode(params: {
   }
 
   if (nodeType === 'ai_generate_text') {
-    const format: 'v2' | 'rich' =
-      (config.messageFormat ||
-        scenarioMeta?.messageFormat ||
-        runningContext.messageFormat ||
-        'v2') === 'rich'
+    const downstreamTargets = resolveDownstreamVisualTargets(node.id, allNodes, edges);
+    const resolvedAutoFmt: 'v2' | 'rich' =
+      runningContext.targetFormatOverride === 'rich'
+        ? 'rich'
+        : runningContext.targetFormatOverride === 'v2'
+        ? 'v2'
+        : runningContext.messageFormat === 'rich'
+        ? 'rich'
+        : runningContext.messageFormat === 'v2'
+        ? 'v2'
+        : runningContext.detectedFormat === 'rich'
         ? 'rich'
         : 'v2';
-    const v2MediaInfo =
-      format === 'v2'
-        ? hasV2MediaInScenarioChain(allNodes, runningContext)
-        : { hasMedia: false, signatureReserve: 0 };
-    const maxLimit =
-      format === 'rich'
-        ? 32000
-        : v2MediaInfo.hasMedia
-        ? Math.max(300, 1024 - v2MediaInfo.signatureReserve - 16)
-        : 4096;
-    const rawConfiguredMax = Number(
-      config.maxChars || (format === 'rich' ? 6000 : v2MediaInfo.hasMedia ? 900 : 2500)
-    );
-    const maxChars = Math.min(
-      maxLimit,
-      Math.max(
-        200,
-        v2MediaInfo.hasMedia && rawConfiguredMax > maxLimit
-          ? Math.min(900, maxLimit)
-          : rawConfiguredMax
-      )
-    );
-    const expandedTopicCat = applyScenarioTemplateVariables(
-      String(config.topicCategory || ''),
-      baseMacroVars
-    ).trim();
-    const topic =
-      handoff.effectiveTopic ||
-      expandedTopicCat ||
-      scenarioMeta?.category ||
-      'Экспертный пост';
-    const textMacroVars = buildScenarioMacroContext(runningContext, handoff, {
-      topic,
-      title: topic
+    const resolvedMeta = scenarioMeta
+      ? {
+          ...scenarioMeta,
+          messageFormat: (scenarioMeta.messageFormat === 'auto'
+            ? resolvedAutoFmt
+            : scenarioMeta.messageFormat) as 'v2' | 'rich' | undefined
+        }
+      : undefined;
+    return executeAiGenerateTextNode({
+      nodeId: node.id,
+      config,
+      runningContext,
+      handoff,
+      baseMacroVars,
+      allNodes,
+      cleanUserId,
+      scenarioMeta: resolvedMeta,
+      downstreamTargets,
+      onSubProgress,
+      signal
     });
-
-    const downstreamTargets = resolveDownstreamVisualTargets(node.id, allNodes, edges);
-    const needImagePrompt = downstreamTargets.hasDownstreamImageConsumer;
-    const imagePromptMaxChars =
-      downstreamTargets.targetFunctionMode === 'func_791' ? 5000 : 450;
-
-    const rawInstruction = String(config.userPrompt || '').trim();
-    const filledPrompt = rawInstruction
-      ? applyScenarioTemplateVariables(rawInstruction, textMacroVars).trim()
-      : '';
-    const rawStyleId = String(config.postStyleId || '').trim();
-    const isNoneStyle =
-      rawStyleId === 'none' ||
-      String(config.postStyle || '').trim().toLowerCase() === 'не выбрано';
-    const expandedPostStyle = isNoneStyle
-      ? 'Не выбрано'
-      : applyScenarioTemplateVariables(
-          String(config.postStyle || 'Стандартный экспертный'),
-          textMacroVars
-        ).trim();
-    const expandedStyleDesc = isNoneStyle
-      ? applyScenarioTemplateVariables(
-          String(config.stylePromptOverride || config.styleDesc || ''),
-          textMacroVars
-        ).trim()
-      : applyScenarioTemplateVariables(
-          String(config.styleDesc || 'Экспертный стиль'),
-          textMacroVars
-        ).trim();
-
-    const hasV2Beauty = format === 'v2' && hasConfiguredV2BeautyStep(config);
-    const v2Styling =
-      format === 'v2' && hasV2Beauty
-        ? await buildV2TextStylingContext({
-            config,
-            macroVars: textMacroVars,
-            topic,
-            cleanUserId
-          })
-        : null;
-    const directResolvedStyle =
-      !v2Styling && !isNoneStyle
-        ? await resolvePostStyleForScenario({
-            styleId: rawStyleId,
-            styleTitle: expandedPostStyle,
-            stylePromptOverride: applyScenarioTemplateVariables(
-              String(config.stylePromptOverride || ''),
-              textMacroVars
-            ).trim(),
-            userId: cleanUserId,
-            messageFormat: format
-          })
-        : null;
-
-    const memLimit =
-      config.uniquenessMemoryCount !== undefined
-        ? Math.min(30, Math.max(0, Number(config.uniquenessMemoryCount)))
-        : 15;
-    const uniqueHistory =
-      memLimit > 0 ? collectRecentAuthorHistory(cleanUserId).slice(0, memLimit) : [];
-    onSubProgress?.(
-      format === 'v2' && hasV2Beauty ? 0.22 : 0.45,
-      format === 'v2'
-        ? hasV2Beauty
-          ? `Шаг 1/2: Генерация основного текста поста v2...`
-          : 'Генерация текста поста v2 (без доп. ИИ-оформления)...'
-        : 'Написание текста поста (Rich)...'
-    );
-    const resText = await generateProkhorPrompt(
-      'Сегодня',
-      topic,
-      filledPrompt,
-      undefined,
-      uniqueHistory,
-      {
-        title: topic,
-        currentText: handoff.effectiveText || '',
-        handoffPayload: handoff.formattedPayloadText,
-        minChars: config.minChars ? Number(config.minChars) : undefined,
-        maxChars,
-        messageFormat: format,
-        postStyle:
-          v2Styling?.resolvedStyleTitle ||
-          directResolvedStyle?.title ||
-          expandedPostStyle ||
-          'Стандартный экспертный',
-        styleDesc: v2Styling
-          ? v2Styling.resolvedStylePrompt
-          : directResolvedStyle?.prompt || expandedStyleDesc,
-        needImagePrompt,
-        imagePromptMaxChars,
-        deferBudgetGuard: hasV2Beauty,
-        beautyVars: v2Styling
-          ? {
-              presetTitle: v2Styling.presetTitle,
-              presetRules: v2Styling.presetRules,
-              headingRule: v2Styling.headingRule,
-              formatFlagsRules: v2Styling.formatFlagsRules,
-              exampleSection: v2Styling.exampleSection,
-              extraWishes: v2Styling.extraWishes
-            }
-          : undefined,
-        structureFlags: {
-          includeHeading:
-            format === 'v2'
-              ? config.includeTopicHeading !== undefined
-                ? Boolean(config.includeTopicHeading)
-                : config.richIncludeHeadings !== false
-              : config.richIncludeHeadings !== false,
-          includeLists: config.richIncludeLists !== false,
-          includeChecklist: Boolean(config.richIncludeChecklist),
-          includeQuotes: Boolean(config.richIncludeQuotes),
-          includeSpoilers: Boolean(config.richIncludeSpoilers),
-          includeTable: Boolean(config.richIncludeTables),
-          includeCallout: Boolean(config.richIncludeCallout),
-          includeRichButtons: Boolean(config.richIncludeButtons)
-        },
-        userId: cleanUserId,
-        signal
-      }
-    );
-    throwIfAborted(signal);
-
-    const rawUnescapedPass1 = sanitizeSlopCliches(
-      enforceParagraphsAndRichBlocks(
-        format === 'rich'
-          ? normalizeRichGeneratedMarkdown(resText.content)
-          : removeMarkdownEscaping(resText.content),
-        format
-      )
-    );
-
-    let cleanedText =
-      format === 'v2'
-        ? truncateToLastSentenceFit(rawUnescapedPass1, Math.min(maxChars, maxLimit), 'v2')
-        : truncateToLastSentenceFit(rawUnescapedPass1, Math.min(maxChars, maxLimit), 'rich');
-    let beautyPassExecuted = false;
-
-    // Pass 2 (V2 only, OPTIONAL): strictly awaited ONLY if beauty formatting or formatting template is configured
-    if (format === 'v2' && hasV2Beauty) {
-      const targetMin = config.minChars
-        ? Math.min(maxChars, Math.max(150, Number(config.minChars)))
-        : Math.max(150, Math.round(maxChars * 0.78));
-      const beautyResult = await runV2BeautyAiPolishPass({
-        sourceText: rawUnescapedPass1,
-        topic: resText.title || topic,
-        config,
-        macroVars: textMacroVars,
-        cleanUserId,
-        targetMinChars: targetMin,
-        targetMaxChars: maxChars,
-        hardCeiling: maxLimit,
-        hasMediaCaption: v2MediaInfo.hasMedia,
-        v2Styling: v2Styling || undefined,
-        onSubProgress,
-        signal
-      });
-      cleanedText = truncateToLastSentenceFit(
-        sanitizeSlopCliches(beautyResult.text),
-        Math.min(maxChars, maxLimit),
-        'v2'
-      );
-      beautyPassExecuted = true;
-    }
-
-    const finalTitle = resText.title || topic;
-    runningContext.title = finalTitle;
-    runningContext.topic = runningContext.topic || finalTitle;
-    runningContext.text = cleanedText;
-    runningContext.maxChars = maxChars;
-    runningContext.messageFormat = format;
-    runningContext.includeTitleInPost = false;
-    const effectiveStyleId =
-      config.postStyleId && String(config.postStyleId) !== 'none'
-        ? String(config.postStyleId)
-        : runningContext.styleMeta?.styleId;
-    const effectiveStyleTitle =
-      (v2Styling?.resolvedStyleTitle && v2Styling.resolvedStyleTitle !== 'Не выбрано'
-        ? v2Styling.resolvedStyleTitle
-        : expandedPostStyle && expandedPostStyle !== 'Не выбрано'
-        ? expandedPostStyle
-        : undefined) || runningContext.styleMeta?.styleTitle;
-
-    runningContext.styleMeta = {
-      ...(runningContext.styleMeta || {}),
-      styleId: effectiveStyleId,
-      styleTitle: effectiveStyleTitle,
-      styleCategory: 'post_style',
-      structureId:
-        config.v2LayoutPreset && config.v2LayoutPreset !== 'none'
-          ? String(config.v2LayoutPreset)
-          : config.richLayoutPreset && config.richLayoutPreset !== 'none'
-          ? String(config.richLayoutPreset)
-          : runningContext.styleMeta?.structureId,
-      scenarioId: scenarioMeta?.id || runningContext.styleMeta?.scenarioId,
-      messageFormat: format
-    };
-    void recordTemplateExampleFromGeneration({
-      templateIds: [
-        effectiveStyleId,
-        config.v2LayoutPreset,
-        config.richLayoutPreset,
-        scenarioMeta?.id
-      ],
-      text: cleanedText
-    });
-    if (config.linkPreviewEnabled !== undefined) {
-      runningContext.linkPreviewEnabled = config.linkPreviewEnabled;
-    }
-    if (resText.imagePrompt) runningContext.imagePrompt = resText.imagePrompt;
-
-    const pricing = getPricingConfigFromDb();
-    const actualCost =
-      format === 'rich'
-        ? pricing.scenarioAi.textGeneration
-        : beautyPassExecuted
-        ? pricing.scenarioAi.textGenerationV2
-        : pricing.scenarioAi.textGeneration;
-
-    return {
-      output: {
-        title: finalTitle,
-        topic: runningContext.topic,
-        text: cleanedText,
-        messageFormat: format,
-        v2BeautyApplied: beautyPassExecuted,
-        linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
-        includeTitleInPost: false,
-        imagePrompt: resText.imagePrompt
-      },
-      message:
-        format === 'rich'
-          ? `Текст поста (Rich) сгенерирован: ${cleanedText.length} симв.`
-          : beautyPassExecuted
-          ? `Текст v2 сгенерирован и оформлен в 2 шага ИИ: ${cleanedText.length} симв.`
-          : `Текст v2 сгенерирован (1 шаг без доп. оформления): ${cleanedText.length} симв.`,
-      actualCost
-    };
   }
 
   if (nodeType === 'rich_split_parts') {
@@ -640,6 +413,7 @@ export async function executeSingleScenarioNode(params: {
     runningContext.parts = parts;
     runningContext.keepPartHeadings = keepHeadings;
     runningContext.messageFormat = 'rich';
+    runningContext.richAssembled = false;
     const cost = splitMode === 'headings_paragraphs' ? 0 : pricing.scenarioAi.richSplitAi;
     return {
       output: {
@@ -789,61 +563,11 @@ export async function executeSingleScenarioNode(params: {
   if (nodeType === 'rich_assemble_post') {
     const rawAssembleSig = String(config.signature || runningContext.signature || '');
     const effectiveSignature = applyScenarioTemplateVariables(rawAssembleSig, baseMacroVars).trim();
-    const shouldAttachSignature =
-      config.appendSignatureInAssemble !== false &&
-      config.assembleAttachSignature !== false &&
-      Boolean(
-        config.appendSignatureInAssemble === true ||
-          config.assembleAttachSignature === true ||
-          runningContext.signature
-      );
-
-    const includeMainTitleInAssemble =
-      config.includeMainTitle !== false && config.assembleIncludeTitle !== false;
-    const assembled = assembleRichPartsIntoMessage({
-      title: runningContext.title || runningContext.topic,
-      parts: Array.isArray(runningContext.parts) ? runningContext.parts : [],
-      fallbackText: runningContext.text || '',
-      includeTitle: includeMainTitleInAssemble,
-      includePartHeadings: runningContext.keepPartHeadings !== false,
-      headingLevel: config.assembleHeadingLevel || 'h2',
-      separator: config.partSeparator || config.assembleSeparator || 'blank_line',
-      signature: effectiveSignature,
-      attachSignature: shouldAttachSignature,
-      coverUrl:
-        (!Array.isArray(runningContext.parts) ||
-          runningContext.parts.length === 0 ||
-          !runningContext.parts.some(
-            (p: any) => Array.isArray(p?.imageUrls) && p.imageUrls.length > 0
-          )) &&
-        runningContext.imageUrl
-          ? runningContext.imageUrl
-          : undefined
+    return executeRichAssemblePostNode({
+      config,
+      runningContext,
+      effectiveSignature
     });
-
-    runningContext.text = assembled;
-    runningContext.messageFormat = 'rich';
-    runningContext.richAssembled = true;
-    runningContext.includeTitleInPost = false;
-    if (effectiveSignature) {
-      runningContext.signature = effectiveSignature;
-    }
-
-    return {
-      output: {
-        title: runningContext.title || runningContext.topic,
-        text: assembled,
-        messageFormat: 'rich',
-        richAssembled: true,
-        includeTitleInPost: false,
-        partsMerged: Array.isArray(runningContext.parts) ? runningContext.parts.length : 1,
-        imageUrls: runningContext.imageUrls || [],
-        signature: effectiveSignature,
-        inlineButtons: runningContext.inlineButtons || []
-      },
-      message: `Единое Rich-сообщение собрано (${assembled.length} симв.)`,
-      actualCost: 0
-    };
   }
 
   // Standard Image Generation Node
@@ -853,167 +577,17 @@ export async function executeSingleScenarioNode(params: {
     nodeType === 'ai_generate_image_free' ||
     nodeType === 'ai_generate_image_no_text'
   ) {
-    const genMode = resolveImageNodeFnMode(nodeType, config);
-    const batchCount = Math.min(10, Math.max(1, Number(config.imageCount || 1)));
-    const topicStr = String(
-      handoff.effectiveTopic || runningContext.category || 'Экспертный контент'
-    ).trim();
-    const textSnippet = handoff.effectiveSummary.slice(0, genMode === 'func_791' ? 1200 : 240);
-    const effectiveAspectRatio =
-      config.aspectRatio ||
-      (genMode === 'func_791' ? 'auto' : genMode === 'func_784' ? '9:16' : '16:9');
-    const refUrls791 =
-      config.images_urls ||
-      config.imagesUrls791 ||
-      config.images ||
-      config.referenceUrl ||
-      config.filesUrl ||
-      undefined;
-
-    let basePrompt = '';
-    const imgMacroVars = buildScenarioMacroContext(runningContext, handoff, {
-      topic: topicStr,
-      summary: textSnippet
+    return executeAiImageNode({
+      nodeType,
+      config,
+      runningContext,
+      handoff,
+      cleanUserId,
+      settings,
+      scenarioMeta,
+      onSubProgress,
+      signal
     });
-    const expandedStyleHint = applyScenarioTemplateVariables(
-      String(config.styleHint || ''),
-      imgMacroVars
-    ).trim();
-
-    if (config.promptMode === 'auto_context' || !String(config.imagePrompt || '').trim()) {
-      if (handoff.effectiveImagePrompt) {
-        basePrompt = handoff.effectiveImagePrompt;
-      } else {
-        const dbImgPromptRec = await getRequiredScenarioPrompt('ai_generate_image', genMode);
-        const renderedImgUser = renderPromptTemplate(dbImgPromptRec.user_prompt_template, {
-          topic: topicStr,
-          text_snippet: textSnippet,
-          style_hint: expandedStyleHint,
-          aspect_ratio: effectiveAspectRatio,
-          media_type: config.mediaType || 'photo',
-          has_references: Boolean(refUrls791)
-        });
-        basePrompt = combineSystemAndUserPrompt(dbImgPromptRec.system_prompt, renderedImgUser);
-      }
-    } else {
-      basePrompt = applyScenarioTemplateVariables(String(config.imagePrompt), imgMacroVars);
-    }
-
-    const maxPromptLen = genMode === 'func_791' ? 5000 : 520;
-    basePrompt = basePrompt
-      .replace(/[\u2028\u2029]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, maxPromptLen);
-
-    const batchSeriesRecord =
-      batchCount > 1 ? await getRequiredScenarioPrompt('ai_generate_image', 'batch_series') : null;
-
-    const generatedList: string[] = [];
-    for (let i = 0; i < batchCount; i++) {
-      throwIfAborted(signal);
-      onSubProgress?.(
-        Math.min(0.92, 0.2 + (i / batchCount) * 0.72),
-        batchCount > 1
-          ? `Генерация изображения ${i + 1} из ${batchCount} (${genMode})...`
-          : `Генерация изображения (${genMode})...`
-      );
-      const framePrompt = batchSeriesRecord
-        ? combineSystemAndUserPrompt(
-            batchSeriesRecord.system_prompt,
-            renderPromptTemplate(batchSeriesRecord.user_prompt_template, {
-              base_prompt: basePrompt,
-              frame_index: i + 1,
-              frames_total: batchCount,
-              media_type: config.mediaType || 'album',
-              aspect_ratio: effectiveAspectRatio
-            })
-          )
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, maxPromptLen)
-        : basePrompt;
-      const fnRes = await handleUnifiedImageGeneration({
-        mode: genMode,
-        prompt: framePrompt,
-        userId: cleanUserId,
-        aspectRatio: effectiveAspectRatio,
-        referenceUrl: config.referenceUrl || config.filesUrl || undefined,
-        resolution: '1K',
-        ai_model:
-          genMode === 'func_791'
-            ? 'gpt-image-2.5-sunburst'
-            : config.ai_model || 'am/flux.2-klein-4b',
-        size: genMode === 'func_791' ? '' : config.size,
-        quality: config.quality,
-        output_format: config.output_format,
-        response_format: config.response_format,
-        images: config.images,
-        images_url: config.images_url,
-        images_urls: refUrls791,
-        background: config.background,
-        generation_mode: config.mode || config.generation_mode,
-        debug: Boolean(config.debug),
-        skipBilling: true,
-        skipHiddenRule: true,
-        signal
-      });
-      if (!fnRes.ok || !fnRes.imageUrl) {
-        throw new Error(fnRes.error || 'Ошибка генерации изображения');
-      }
-      generatedList.push(fnRes.imageUrl);
-      onSubProgress?.(
-        Math.min(0.97, 0.2 + ((i + 1) / batchCount) * 0.75),
-        `Готово кадров: ${i + 1} из ${batchCount}`
-      );
-    }
-
-    const targetMediaType = batchCount <= 1 ? 'photo' : config.mediaType || 'album';
-    runningContext.imageUrl = generatedList[0];
-    runningContext.imageUrls = generatedList;
-    runningContext.mediaType = targetMediaType;
-    runningContext.attachmentType =
-      batchCount > 1 && runningContext.messageFormat !== 'rich' ? 'album' : 'photo';
-    runningContext.imagePrompt = basePrompt;
-    runningContext.styleMeta = {
-      ...(runningContext.styleMeta || {}),
-      imageStyleId:
-        (config.imageStyleId && String(config.imageStyleId) !== 'none' ? String(config.imageStyleId) : undefined) ||
-        runningContext.styleMeta?.imageStyleId
-    };
-    void recordTemplateExampleFromGeneration({
-      templateIds: [config.imageStyleId, config.albumTemplateId, scenarioMeta?.id],
-      mediaUrls: generatedList
-    });
-
-    const pricing = getPricingConfigFromDb();
-    const cost621 = Number(pricing?.imageModels?.func_621 ?? settings?.costImage621Iirky ?? settings?.costImageNoTextIirky ?? 5);
-    const cost784 = Number(pricing?.imageModels?.func_784 ?? settings?.costImage784Iirky ?? settings?.costImageWithTextIirky ?? 10);
-    const cost787 = Number(pricing?.imageModels?.func_787 ?? settings?.costImage787Iirky ?? 0);
-    const cost791 = Number(pricing?.imageModels?.func_791 ?? settings?.costImage791Iirky ?? 15);
-    const unit =
-      genMode === 'func_791'
-        ? cost791
-        : genMode === 'func_784'
-        ? cost784
-        : genMode === 'func_621'
-        ? cost621
-        : cost787;
-
-    return {
-      output: {
-        imageUrl: generatedList[0],
-        imageUrls: generatedList,
-        mediaType: targetMediaType,
-        functionMode: genMode,
-        prompt: basePrompt
-      },
-      message:
-        generatedList.length > 1
-          ? `Сгенерировано картинок: ${generatedList.length} шт. (${targetMediaType})`
-          : 'Изображение успешно сгенерировано',
-      actualCost: unit * generatedList.length
-    };
   }
 
   // Dedicated v2 Media Attachments (7 types) + legacy format_media
@@ -1123,6 +697,22 @@ export async function executeSingleScenarioNode(params: {
   }
 
   if (nodeType === 'format_inline_buttons') {
+    const activeFmtForButtons: 'v2' | 'rich' =
+      scenarioMeta?.messageFormat === 'rich' || runningContext.messageFormat === 'rich'
+        ? 'rich'
+        : 'v2';
+    if (
+      activeFmtForButtons === 'v2' &&
+      (runningContext.attachmentType === 'album' || isV2AlbumScenario(allNodes, 'v2'))
+    ) {
+      runningContext.inlineButtons = [];
+      return {
+        output: { inlineButtons: [], skippedDueToV2Album: true },
+        message: 'Инлайн-кнопки пропущены: Telegram не поддерживает кнопки для медиа-альбома в формате v2',
+        actualCost: 0
+      };
+    }
+
     const expandButtonsRows = (rows: any): any[] =>
       Array.isArray(rows)
         ? rows.map((row) =>
@@ -1246,6 +836,26 @@ export async function executeSingleScenarioNode(params: {
     nodeType === 'publish_telegram' ||
     nodeType === 'save_draft'
   ) {
+    const resolvedAutoPubFmt: 'v2' | 'rich' =
+      runningContext.targetFormatOverride === 'rich'
+        ? 'rich'
+        : runningContext.targetFormatOverride === 'v2'
+        ? 'v2'
+        : runningContext.messageFormat === 'rich'
+        ? 'rich'
+        : runningContext.messageFormat === 'v2'
+        ? 'v2'
+        : runningContext.detectedFormat === 'rich'
+        ? 'rich'
+        : 'v2';
+    const resolvedMeta = scenarioMeta
+      ? {
+          ...scenarioMeta,
+          messageFormat: (scenarioMeta.messageFormat === 'auto'
+            ? resolvedAutoPubFmt
+            : scenarioMeta.messageFormat) as 'v2' | 'rich' | undefined
+        }
+      : undefined;
     return executePublishPostNode({
       nodeType,
       config,
@@ -1254,7 +864,7 @@ export async function executeSingleScenarioNode(params: {
       isTestRun,
       allowLivePublishInTest,
       runStartedAt: runStartedAt || (runningContext.runStartedAt ? new Date(runningContext.runStartedAt) : new Date()),
-      scenarioMeta,
+      scenarioMeta: resolvedMeta,
       signal
     });
   }

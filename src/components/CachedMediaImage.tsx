@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ImageIcon } from 'lucide-react';
-import { getCachedMediaUrl } from '../utils/mediaCache';
-import { normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { getCachedMediaUrl, isMediaUrlKnownFailed } from '../utils/mediaCache';
+import { markProTalkMediaUrlFailed, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
 
 interface CachedMediaImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   fallbackIcon?: React.ReactNode;
@@ -15,52 +15,68 @@ export const CachedMediaImage: React.FC<CachedMediaImageProps> = ({
   ...props
 }) => {
   const normalizedSrc = useMemo(() => normalizeProTalkMediaUrl(src || '') || (src || ''), [src]);
-  const proxySrc = useMemo(
-    () => (normalizedSrc.startsWith('http') ? `/api/media-proxy?url=${encodeURIComponent(normalizedSrc)}` : normalizedSrc),
-    [normalizedSrc]
-  );
 
-  const [cachedSrc, setCachedSrc] = useState<string>(normalizedSrc);
-  const [fallbackStage, setFallbackStage] = useState<0 | 1 | 2>(0);
-  const [hasError, setHasError] = useState(false);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const isDirectLoadable = useMemo(() => {
+    if (!normalizedSrc) return false;
+    return (
+      normalizedSrc.startsWith('data:') ||
+      normalizedSrc.startsWith('blob:') ||
+      normalizedSrc.startsWith('/') ||
+      /^https?:\/\/file\.pro-talk\.ru\/tgf\//i.test(normalizedSrc)
+    );
+  }, [normalizedSrc]);
+
+  const [cachedSrc, setCachedSrc] = useState<string>(() => {
+    if (!normalizedSrc || isMediaUrlKnownFailed(normalizedSrc)) return '';
+    return isDirectLoadable ? normalizedSrc : '';
+  });
+  const [hasError, setHasError] = useState<boolean>(() => !normalizedSrc || isMediaUrlKnownFailed(normalizedSrc));
+  const [isLoaded, setIsLoaded] = useState<boolean>(false);
+  const [triedProxyFallback, setTriedProxyFallback] = useState<boolean>(false);
 
   useEffect(() => {
     let isMounted = true;
-    setHasError(false);
-    setFallbackStage(0);
+    setTriedProxyFallback(false);
 
-    if (!normalizedSrc) {
+    if (!normalizedSrc || isMediaUrlKnownFailed(normalizedSrc)) {
       setCachedSrc('');
+      setHasError(true);
       setIsLoaded(false);
       return;
     }
 
-    if (normalizedSrc.startsWith('data:') || normalizedSrc.startsWith('blob:')) {
+    if (isDirectLoadable) {
+      setHasError(false);
       setCachedSrc(normalizedSrc);
-      setIsLoaded(true);
+      setIsLoaded(false);
       return;
     }
 
+    setHasError(false);
     setIsLoaded(false);
-    setCachedSrc(proxySrc);
+    setCachedSrc('');
 
     getCachedMediaUrl(normalizedSrc)
       .then((resolvedUrl) => {
-        if (isMounted && resolvedUrl) {
-          setCachedSrc(resolvedUrl);
+        if (!isMounted) return;
+        if (!resolvedUrl) {
+          setCachedSrc('');
+          setHasError(true);
+          return;
         }
+        setCachedSrc(resolvedUrl);
       })
       .catch(() => {
         if (isMounted) {
-          setCachedSrc(proxySrc);
+          setCachedSrc('');
+          setHasError(true);
         }
       });
 
     return () => {
       isMounted = false;
     };
-  }, [normalizedSrc, proxySrc]);
+  }, [normalizedSrc, isDirectLoadable]);
 
   if (hasError || !normalizedSrc) {
     return (
@@ -72,22 +88,46 @@ export const CachedMediaImage: React.FC<CachedMediaImageProps> = ({
     );
   }
 
+  if (!cachedSrc) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-gradient-to-br from-sky-100/60 via-pink-100/60 to-orange-100/60 text-pink-500/70 border border-pink-200/60 animate-pulse ${className}`}
+      >
+        {fallbackIcon || <ImageIcon size={20} />}
+      </div>
+    );
+  }
+
   return (
     <img
-      src={cachedSrc || proxySrc}
+      src={cachedSrc}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       className={`${className} ${!isLoaded ? 'opacity-90' : 'opacity-100'} transition-opacity duration-200`}
       onLoad={() => setIsLoaded(true)}
       onError={() => {
-        if (fallbackStage === 0 && cachedSrc !== proxySrc && proxySrc) {
-          setFallbackStage(1);
-          setCachedSrc(proxySrc);
-        } else if (fallbackStage < 2 && cachedSrc !== normalizedSrc) {
-          setFallbackStage(2);
-          setCachedSrc(normalizedSrc);
-        } else {
-          setHasError(true);
+        if (isDirectLoadable && !triedProxyFallback && normalizedSrc.startsWith('http')) {
+          setTriedProxyFallback(true);
+          getCachedMediaUrl(normalizedSrc)
+            .then((resolvedUrl) => {
+              if (resolvedUrl) {
+                setCachedSrc(resolvedUrl);
+              } else {
+                markProTalkMediaUrlFailed(normalizedSrc);
+                setHasError(true);
+              }
+            })
+            .catch(() => {
+              markProTalkMediaUrlFailed(normalizedSrc);
+              setHasError(true);
+            });
+          return;
         }
+        if (normalizedSrc) {
+          markProTalkMediaUrlFailed(normalizedSrc);
+        }
+        setHasError(true);
       }}
       referrerPolicy="no-referrer"
       {...props}

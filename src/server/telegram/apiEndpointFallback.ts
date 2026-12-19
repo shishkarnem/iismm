@@ -8,35 +8,46 @@ try {
 
 export const TELEGRAM_GATEWAY_PRESETS = {
   dialog_ai: 'https://eu1.account.dialog.ai.atiks.org',
-  direct: 'https://eu1.account.dialog.ai.atiks.org'
+  direct: 'https://api.telegram.org'
 } as const;
 
 export function normalizeTelegramGatewayUrl(rawUrl?: string): string {
   if (!rawUrl || typeof rawUrl !== 'string') return TELEGRAM_GATEWAY_PRESETS.dialog_ai;
   let u = rawUrl.trim().replace(/\/+$/, '');
   u = u.replace(/\/bot[^/]+.*$/i, '');
-  if (!u || u.includes('api.telegram.org')) return TELEGRAM_GATEWAY_PRESETS.dialog_ai;
+  if (!u) return TELEGRAM_GATEWAY_PRESETS.dialog_ai;
   if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
   return u;
 }
 
 /**
  * Returns an ordered, deduplicated list of Telegram Bot API gateway URLs.
- * Always routes all Telegram Bot API & file requests through https://eu1.account.dialog.ai.atiks.org
- * (or a user-configured custom Cloudflare/reverse proxy first, falling back to dialog.ai).
- * Never sends requests to blocked https://api.telegram.org.
+ * - Default ('dialog_ai'): routes through EU proxy https://eu1.account.dialog.ai.atiks.org
+ *   (with optional direct fallback only when ALLOW_DIRECT_TELEGRAM_API=1).
+ * - 'custom_cloudflare': configured reverse proxy first, then EU proxy fallback.
+ * - 'direct': direct https://api.telegram.org first, then EU proxy fallback.
  */
 export function buildTelegramBaseCandidates(
   configuredBase?: string,
   proxyType?: string
 ): string[] {
   const candidates: string[] = [];
+  const allowDirect = proxyType === 'direct' || process.env.ALLOW_DIRECT_TELEGRAM_API === '1';
   const pushUnique = (url?: string) => {
     if (!url || !url.trim()) return;
-    if (url.includes('api.telegram.org')) return;
+    if (!allowDirect && url.includes('api.telegram.org')) return;
     const norm = normalizeTelegramGatewayUrl(url);
     if (!candidates.includes(norm)) candidates.push(norm);
   };
+
+  if (proxyType === 'direct') {
+    pushUnique(TELEGRAM_GATEWAY_PRESETS.direct);
+    if (configuredBase && !configuredBase.includes('api.telegram.org')) {
+      pushUnique(configuredBase);
+    }
+    pushUnique(TELEGRAM_GATEWAY_PRESETS.dialog_ai);
+    return candidates;
+  }
 
   if (
     proxyType === 'custom_cloudflare' &&
@@ -53,6 +64,9 @@ export function buildTelegramBaseCandidates(
   }
 
   pushUnique(TELEGRAM_GATEWAY_PRESETS.dialog_ai);
+  if (allowDirect) {
+    pushUnique(TELEGRAM_GATEWAY_PRESETS.direct);
+  }
   return candidates;
 }
 
@@ -88,7 +102,12 @@ export async function fetchTelegramBotApi(params: {
     for (let idx = 0; idx < candidates.length; idx++) {
       const base = candidates[idx];
       const hasMoreFallbacks = idx < candidates.length - 1;
-      const attemptTimeout = hasMoreFallbacks ? Math.min(timeoutMs, 14000) : timeoutMs;
+      // Never truncate timeoutMs to 14s on mutating sends (videos/albums can legitimately need 60–180s)
+      const attemptTimeout = isMutatingSend
+        ? timeoutMs
+        : hasMoreFallbacks
+        ? Math.min(timeoutMs, 15000)
+        : timeoutMs;
       const url = `${base}/bot${token}/${cleanEp}`;
 
       const init = buildInit ? buildInit() : { method: 'GET' };
@@ -147,8 +166,10 @@ export async function fetchTelegramBotApi(params: {
         }
 
         const { res, text, parsed } = out;
+        // If Telegram itself returned valid JSON with ok boolean (even ok:false 4xx/API error like "file is too big"),
+        // do NOT failover to another endpoint — return the explicit Telegram API response immediately.
         if (parsed && typeof parsed.ok === 'boolean') {
-          if (parsed.ok || res.status < 500) {
+          if (parsed.ok || res.status < 500 || typeof parsed.error_code === 'number') {
             return parsed;
           }
           lastError = new Error(parsed.description || `HTTP ${res.status}`);

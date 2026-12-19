@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeft, RefreshCw, FileText, Scale } from 'lucide-react';
 import { useAppVersion } from '../components/footer/useAppVersion';
+import { EcosystemProductsBar } from '../components/footer/EcosystemProductsBar';
 
 interface PaymentFailPageProps {
   onNavigate?: (path: string) => void;
@@ -31,8 +32,8 @@ export default function PaymentFailPage({ onNavigate }: PaymentFailPageProps) {
 
   return (
     <div className="min-h-screen py-10 px-3 sm:px-6 lg:px-8 text-slate-900 bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-sm flex items-center justify-center">
-      <div className="max-w-xl w-full space-y-6 text-center">
-        <div className="bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md rounded-3xl p-6 sm:p-10 border-2 border-pink-300 shadow-xl space-y-6 text-left">
+      <div className="max-w-4xl w-full space-y-6 text-center min-w-0">
+        <div className="max-w-xl mx-auto w-full bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md rounded-3xl p-6 sm:p-10 border-2 border-pink-300 shadow-xl space-y-6 text-left">
           <div className="flex flex-col items-center text-center space-y-3">
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 flex items-center justify-center shadow-md">
               <AlertCircle className="w-8 h-8 text-white" />
@@ -103,6 +104,8 @@ export default function PaymentFailPage({ onNavigate }: PaymentFailPageProps) {
             </div>
           </div>
         </div>
+
+        <EcosystemProductsBar />
 
         <div className="text-[14px] text-slate-800 font-medium">
           © 2026 ИИSMM {appVersion}. · ООО «РентРоп» (ИНН 7726477438)

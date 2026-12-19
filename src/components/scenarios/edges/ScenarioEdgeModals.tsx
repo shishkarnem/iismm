@@ -22,6 +22,7 @@ import {
   ScenarioEdgeFocusPart,
   CanvasWireMode
 } from './edgeOperations';
+import { isV2AlbumScenario } from '../../../utils/telegram/v2AlbumButtonsGuard';
 
 interface ScenarioEdgeInfoModalProps {
   isOpen: boolean;
@@ -62,6 +63,7 @@ export const ScenarioEdgeInfoModal: React.FC<ScenarioEdgeInfoModalProps> = ({
 }) => {
   const nodes = currentScenario.nodes || [];
   const activeFormat = getScenarioActiveFormat(currentScenario);
+  const isV2Album = isV2AlbumScenario(currentScenario);
 
   const compatibleDefs = useMemo(
     () =>
@@ -70,9 +72,10 @@ export const ScenarioEdgeInfoModal: React.FC<ScenarioEdgeInfoModalProps> = ({
           !d.isLegacyHidden &&
           !d.isUnderDevelopment &&
           d.category !== 'trigger' &&
+          !(isV2Album && d.type === 'format_inline_buttons') &&
           (!d.supportedFormats || d.supportedFormats.includes(activeFormat))
       ),
-    [activeFormat]
+    [activeFormat, isV2Album]
   );
 
   const defaultInsertType = activeFormat === 'rich' ? 'format_beauty_post' : 'ai_generate_text';
@@ -101,7 +104,9 @@ export const ScenarioEdgeInfoModal: React.FC<ScenarioEdgeInfoModalProps> = ({
         n.id !== edge.sourceNodeId &&
         n.id !== edge.targetNodeId &&
         n.type !== 'trigger_schedule' &&
-        n.type !== 'trigger_manual'
+        n.type !== 'trigger_manual' &&
+        n.type !== 'trigger_telegram_webhook' &&
+        n.type !== 'trigger_rss_feed'
     );
     setParallelTargetNodeId(candidateExisting?.id || '');
     setFeedbackMsg(null);
@@ -125,7 +130,9 @@ export const ScenarioEdgeInfoModal: React.FC<ScenarioEdgeInfoModalProps> = ({
       (n) =>
         n.id !== edge.sourceNodeId &&
         n.type !== 'trigger_schedule' &&
-        n.type !== 'trigger_manual'
+        n.type !== 'trigger_manual' &&
+        n.type !== 'trigger_telegram_webhook' &&
+        n.type !== 'trigger_rss_feed'
     )
     .map((n, idx) => ({
       value: n.id,
@@ -139,7 +146,9 @@ export const ScenarioEdgeInfoModal: React.FC<ScenarioEdgeInfoModalProps> = ({
         n.id !== edge.sourceNodeId &&
         n.id !== edge.targetNodeId &&
         n.type !== 'trigger_schedule' &&
-        n.type !== 'trigger_manual'
+        n.type !== 'trigger_manual' &&
+        n.type !== 'trigger_telegram_webhook' &&
+        n.type !== 'trigger_rss_feed'
     )
     .map((n, idx) => ({
       value: n.id,

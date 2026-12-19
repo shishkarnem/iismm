@@ -9,6 +9,7 @@ interface CollapsibleSectionProps {
   open?: boolean;
   onToggle?: (nextOpen: boolean) => void;
   rightSlot?: React.ReactNode;
+  collapsedPreview?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
 }
@@ -21,6 +22,7 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   open: controlledOpen,
   onToggle,
   rightSlot,
+  collapsedPreview,
   children,
   className = ''
 }) => {
@@ -73,6 +75,12 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           </button>
           {rightSlot && <div className="shrink-0">{rightSlot}</div>}
         </div>
+
+        {!isOpen && collapsedPreview && (
+          <div className="px-3.5 pb-3 pt-1.5 border-t border-pink-200/70">
+            {collapsedPreview}
+          </div>
+        )}
 
         {isOpen && (
           <div className="px-3.5 pb-3.5 pt-2 border-t border-pink-300/60 space-y-3">

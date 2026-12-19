@@ -35,6 +35,7 @@ import { CachedMediaImage } from './CachedMediaImage';
 import { preloadMediaFiles, clearMediaCache } from '../utils/mediaCache';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
 import { AcademyHelpButton } from './academy/AcademyHelpModal';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface FileFolder {
   id: number;
@@ -1064,7 +1065,7 @@ export default function GalleryView({
                     />
                   ) : file.fileType === 'video' || file.fileType === 'video_note' ? (
                     <video 
-                      src={file.fullUrl || (file as any).originalUrl} 
+                      src={toBrowserMediaProxyUrl(file.fullUrl || (file as any).originalUrl)} 
                       controls 
                       className="max-h-[200px] w-full object-contain rounded-lg bg-slate-100"
                     />
@@ -1073,7 +1074,7 @@ export default function GalleryView({
                       <div className="w-12 h-12 bg-orange-100 border border-orange-200 text-orange-500 rounded-full flex items-center justify-center mx-auto">
                         <Music size={24} />
                       </div>
-                      <audio src={file.fullUrl || (file as any).originalUrl} controls className="w-full h-8" />
+                      <audio src={toBrowserMediaProxyUrl(file.fullUrl || (file as any).originalUrl)} controls className="w-full h-8" />
                     </div>
                   ) : (
                     <div className="text-center p-4 space-y-2">
@@ -1143,7 +1144,7 @@ export default function GalleryView({
                 {/* Footer Link / Download / Delete */}
                 <div className="flex items-center justify-between pt-1 text-[11px]">
                   <a
-                    href={file.fullUrl || (file as any).originalUrl}
+                    href={toBrowserMediaProxyUrl(file.fullUrl || (file as any).originalUrl, { silent: false })}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-slate-600 hover:text-sky-600 font-bold flex items-center space-x-1 transition-colors"
@@ -1193,12 +1194,12 @@ export default function GalleryView({
                 />
               ) : previewFile.fileType === 'video' ? (
                 <video 
-                  src={previewFile.fullUrl || (previewFile as any).originalUrl} 
+                  src={toBrowserMediaProxyUrl(previewFile.fullUrl || (previewFile as any).originalUrl)} 
                   controls 
                   className="max-h-[380px] w-full object-contain rounded-lg"
                 />
               ) : previewFile.fileType === 'audio' ? (
-                <audio src={previewFile.fullUrl || (previewFile as any).originalUrl} controls className="w-full" />
+                <audio src={toBrowserMediaProxyUrl(previewFile.fullUrl || (previewFile as any).originalUrl)} controls className="w-full" />
               ) : (
                 <div className="text-center space-y-2 p-6">
                   <FileCode size={48} className="text-pink-500 mx-auto" />
@@ -1239,7 +1240,7 @@ export default function GalleryView({
                 Закрыть
               </button>
               <a
-                href={previewFile.fullUrl || (previewFile as any).originalUrl}
+                href={toBrowserMediaProxyUrl(previewFile.fullUrl || (previewFile as any).originalUrl, { silent: false })}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-5 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white font-black rounded-xl text-xs flex items-center space-x-1.5 shadow-md"

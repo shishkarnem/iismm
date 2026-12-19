@@ -4,6 +4,7 @@ import {
   computeMultiScheduleNextRun,
   computeMultiScheduleSlotKey
 } from './schedule/multiScheduleEngine';
+import { isScenarioPausedNow } from '../../shared/scenarios/pauseScheduleHelpers';
 
 const MSK_OFFSET_MS = 3 * 3600 * 1000;
 
@@ -99,10 +100,10 @@ export function reconcileScenarioCronsInDb(db: Database): void {
 
       if (!calc.hasScheduleTrigger) {
         db.run('DELETE FROM cron WHERE id = ?', [cronId]);
-        if (scen.nextRunAt) {
+        if (scen.nextRunAt || scen.schedule !== calc.humanSchedule) {
           upsertScenarioInDb(db, {
             ...scen,
-            schedule: 'Ручной запуск',
+            schedule: calc.humanSchedule || 'Ручной запуск',
             nextRunAt: null
           });
         }
@@ -174,9 +175,18 @@ export function reconcileScenarioCronsInDb(db: Database): void {
       const isRelativeInterval = ['15m', '30m', '1h', '2h', '4h', '6h', '12h'].includes(
         String(trigCfg?.cronInterval || 'daily')
       );
-      const targetStatus = scen.enabled !== false ? 'active' : 'paused';
+      const targetStatus = !isScenarioPausedNow(scen) ? 'active' : 'paused';
+      const CATCHUP_GRACE_MS = 10 * 60 * 1000;
+      const canCatchUpDueSlot =
+        existingNextMs > 0 &&
+        existingNextMs <= nowMs &&
+        nowMs - existingNextMs <= CATCHUP_GRACE_MS &&
+        existingStatus === 'active' &&
+        !isScenarioPausedNow(scen) &&
+        effectiveLastRunSlot !== computeScenarioSlotKey(scen, new Date(existingNextMs));
       const effectiveNextRunIso =
-        isRelativeInterval && existingNextMs > nowMs && existingStatus !== 'processing'
+        canCatchUpDueSlot ||
+        (isRelativeInterval && existingNextMs > nowMs && existingStatus !== 'processing')
           ? new Date(existingNextMs).toISOString()
           : calc.nextRunIso;
 

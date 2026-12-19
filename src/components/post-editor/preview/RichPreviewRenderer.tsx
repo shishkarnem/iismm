@@ -10,7 +10,7 @@ import {
 } from './RichButtonsAndMediaPreview';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
 import { CachedMediaImage } from '../../CachedMediaImage';
-import { normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
+import { normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { renderV2Mode } from '../../markdown/markdownRenderers';
 
 const ExpandableQuoteBlock: React.FC<{
@@ -57,7 +57,7 @@ const SlideshowPreviewBlock: React.FC<{ items: { caption: string; url: string }[
       <div className="relative aspect-video bg-white/60 flex items-center justify-center overflow-hidden">
         {isVideoMediaUrl(currentUrl) ? (
           <video
-            src={currentUrl}
+            src={toBrowserMediaProxyUrl(currentUrl)}
             controls
             playsInline
             muted
@@ -247,7 +247,7 @@ export const RichPreviewRenderer: React.FC<{
                     >
                       {isVideoMediaUrl(itemUrl) ? (
                         <video
-                          src={itemUrl}
+                          src={toBrowserMediaProxyUrl(itemUrl)}
                           controls
                           playsInline
                           muted

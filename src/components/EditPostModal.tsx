@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Edit3, Check, AlertCircle, X, Image as ImageIcon, Sparkles } from 'lucide-react';
 import { motion } from 'motion/react';
 import { BlogPostData } from './PostCardRenderer';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface EditPostModalProps {
   isOpen: boolean;
@@ -257,7 +258,7 @@ export default function EditPostModal({
               />
               {imageUrl && (
                 <img
-                  src={imageUrl}
+                  src={toBrowserMediaProxyUrl(imageUrl)}
                   alt="Превью"
                   className="w-10 h-10 rounded-xl object-cover border border-pink-300 shrink-0"
                 />

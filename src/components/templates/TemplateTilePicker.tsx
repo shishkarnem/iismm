@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -6,7 +6,10 @@ import {
   Edit3,
   Eye,
   Images,
+  Loader2,
+  Play,
   Plus,
+  Radio,
   Search,
   Sparkles
 } from 'lucide-react';
@@ -15,13 +18,23 @@ import { TemplateExampleModal } from './TemplateExampleModal';
 import { TemplateCreateEditModal } from './TemplateCreateEditModal';
 import {
   GenerationTemplateItem,
+  TemplateBatchRunStatus,
   TemplateCategory,
+  TemplateLastExampleMeta,
+  TemplateScopeFilter,
   useTemplatesCatalog
 } from './useTemplatesCatalog';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
+
+const PRIMARY_ADMIN_IDS = new Set(['16926299042', '169262990']);
+const PRIMARY_ADMIN_EMAILS = new Set(['airoborent@gmail.com', 'shishkarnem@gmail.com']);
 
 interface TemplateTilePickerProps {
   category: TemplateCategory | TemplateCategory[];
   userId?: string;
+  userEmail?: string;
+  isAdmin?: boolean;
+  enableRestreamsavRun?: boolean;
   selectedId?: string;
   onSelect: (item: GenerationTemplateItem | null) => void;
   title?: string;
@@ -42,6 +55,9 @@ interface TemplateTilePickerProps {
 export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   category,
   userId,
+  userEmail,
+  isAdmin,
+  enableRestreamsavRun,
   selectedId,
   onSelect,
   title = 'Живые шаблоны',
@@ -61,21 +77,48 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   const categories = Array.isArray(category) ? category : [category];
   const fallbackNewCat = defaultNewCategory || categories[0] || 'post_style';
 
+  const effectiveIsAdmin = Boolean(
+    isAdmin ||
+      (userId && PRIMARY_ADMIN_IDS.has(String(userId).trim())) ||
+      (userEmail && PRIMARY_ADMIN_EMAILS.has(String(userEmail).trim().toLowerCase()))
+  );
+  const isScenarioPicker = categories.some(
+    (c) => c === 'scenario_v2' || c === 'scenario_rich'
+  );
+  const canRunRestreamsav = Boolean(
+    effectiveIsAdmin && (enableRestreamsavRun ?? isScenarioPicker)
+  );
+
   const {
     items,
     loading,
+    reload,
     createTemplate,
     updateTemplate,
-    deleteTemplate
-  } = useTemplatesCatalog(category, userId);
+    deleteTemplate,
+    runExamplesOnRestreamsav,
+    getRunExamplesStatus
+  } = useTemplatesCatalog(category, userId, { scope: 'all', userEmail });
 
   const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
   const [promptFullOpen, setPromptFullOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [scopeFilter, setScopeFilter] = useState<TemplateScopeFilter>('all');
   const [exampleModalItem, setExampleModalItem] = useState<GenerationTemplateItem | null>(null);
   const [editingItem, setEditingItem] = useState<GenerationTemplateItem | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+
+  const [batchStatus, setBatchStatus] = useState<TemplateBatchRunStatus | null>(null);
+  const [singleRunningId, setSingleRunningId] = useState<string | null>(null);
+  const [batchFeedback, setBatchFeedback] = useState<string>('');
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
 
   const mergedItems = useMemo(() => {
     const out: GenerationTemplateItem[] = [];
@@ -88,9 +131,34 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
     return out;
   }, [items, extraItems]);
 
+  const isOwnTemplate = (item: GenerationTemplateItem): boolean => {
+    if (item.isSystem) return false;
+    if (!userId) return true;
+    return String(item.userId || '') === String(userId);
+  };
+
+  const isPublicTemplate = (item: GenerationTemplateItem): boolean =>
+    Boolean(item.isSystem || item.isPublic);
+
+  const scopeCounts = useMemo(() => {
+    let publicCount = 0;
+    let mineCount = 0;
+    for (const item of mergedItems) {
+      if (isPublicTemplate(item)) publicCount++;
+      if (isOwnTemplate(item)) mineCount++;
+    }
+    return {
+      all: mergedItems.length,
+      public: publicCount,
+      mine: mineCount
+    };
+  }, [mergedItems, userId]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mergedItems.filter((item) => {
+      if (scopeFilter === 'public' && !isPublicTemplate(item)) return false;
+      if (scopeFilter === 'mine' && !isOwnTemplate(item)) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -99,12 +167,24 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
         item.prompt.toLowerCase().includes(q)
       );
     });
-  }, [mergedItems, searchQuery, categoryFilter]);
+  }, [mergedItems, searchQuery, categoryFilter, scopeFilter, userId]);
 
   const selectedItem = useMemo(
-    () => (selectedId && selectedId !== 'none' ? mergedItems.find((i) => i.id === selectedId) || null : null),
+    () =>
+      selectedId && selectedId !== 'none'
+        ? mergedItems.find((i) => i.id === selectedId) || null
+        : null,
     [mergedItems, selectedId]
   );
+
+  // Sync example modal view if items reload after running a test
+  useEffect(() => {
+    if (!exampleModalItem?.id) return;
+    const updated = mergedItems.find((i) => i.id === exampleModalItem.id);
+    if (updated && updated !== exampleModalItem) {
+      setExampleModalItem(updated);
+    }
+  }, [mergedItems, exampleModalItem]);
 
   useEffect(() => {
     setPromptFullOpen(false);
@@ -137,6 +217,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
     prompt: string;
     isPublic: boolean;
     exampleText?: string;
+    configJson?: Record<string, any>;
   }) => {
     if (payload.id) {
       const updated = await updateTemplate(payload.id, payload);
@@ -154,9 +235,78 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
     }
   };
 
+  const handleDuplicateAsCustom = (source: GenerationTemplateItem) => {
+    const forked: GenerationTemplateItem = {
+      ...source,
+      id: '',
+      isSystem: false,
+      isPublic: false,
+      userId: userId || 'global',
+      title: `${source.title} (свой вариант)`
+    };
+    setEditingItem(forked);
+    setCreateOpen(true);
+  };
+
+  const handleStartBatchTestRun = async () => {
+    setBatchFeedback('');
+    try {
+      const status = await runExamplesOnRestreamsav({ forceRerunAll: false });
+      setBatchStatus(status);
+      if (status.running) {
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        pollTimerRef.current = setInterval(async () => {
+          const next = await getRunExamplesStatus();
+          if (next) {
+            setBatchStatus(next);
+            if (!next.running) {
+              if (pollTimerRef.current) {
+                clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+              }
+              await reload();
+              setBatchFeedback(
+                `Тестовый прогон завершён: успешно ${next.succeeded}, ошибок ${next.failed}. Примеры обновлены из базы данных.`
+              );
+            }
+          }
+        }, 2500);
+      } else {
+        await reload();
+        setBatchFeedback(
+          status.total === 0
+            ? 'Все шаблоны уже имеют актуальный пример последнего поста.'
+            : `Прогон завершён: успешно ${status.succeeded}, ошибок ${status.failed}.`
+        );
+      }
+    } catch (err: any) {
+      setBatchFeedback(err?.message || 'Ошибка запуска тестов для @restreamsav');
+    }
+  };
+
+  const handleRunSingleTemplateTest = async (tpl: GenerationTemplateItem) => {
+    setSingleRunningId(tpl.id);
+    setBatchFeedback('');
+    try {
+      const status = await runExamplesOnRestreamsav({
+        templateId: tpl.id,
+        forceRerunAll: true
+      });
+      setBatchFeedback(
+        status.succeeded > 0
+          ? `Пост по шаблону «${tpl.title}» отправлен в @restreamsav и сохранён в пример.`
+          : status.results?.[0]?.message || 'Не удалось выполнить отправку тестового поста'
+      );
+    } catch (err: any) {
+      setBatchFeedback(err?.message || 'Ошибка тестового запуска');
+    } finally {
+      setSingleRunningId(null);
+    }
+  };
+
   return (
     <div className="rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90 p-3 sm:p-4 space-y-3 text-[14px] min-w-0">
-      {/* Шапка: широкий текстовый блок слева, 1 вертикальный столбец кнопок справа */}
+      {/* Шапка */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
         <div
           className={`min-w-0 flex-1 space-y-1 ${collapsible ? 'cursor-pointer' : ''}`}
@@ -180,7 +330,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
           )}
         </div>
 
-        <div className="flex flex-col items-stretch gap-1.5 w-full sm:w-[220px] shrink-0">
+        <div className="flex flex-col items-stretch gap-1.5 w-full sm:w-[240px] shrink-0">
           {selectedItem && (
             <button
               type="button"
@@ -204,6 +354,25 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
               <span className="truncate">Создать свой</span>
             </button>
           )}
+          {canRunRestreamsav && (
+            <button
+              type="button"
+              disabled={Boolean(batchStatus?.running)}
+              onClick={handleStartBatchTestRun}
+              className="w-full px-3 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-xs hover:brightness-105 flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
+            >
+              {batchStatus?.running ? (
+                <Loader2 size={15} className="animate-spin shrink-0" />
+              ) : (
+                <Play size={15} className="shrink-0" />
+              )}
+              <span className="truncate">
+                {batchStatus?.running
+                  ? `Тест (${batchStatus.processed}/${batchStatus.total})`
+                  : 'Тест примеров (@restreamsav)'}
+              </span>
+            </button>
+          )}
           {collapsible && (
             <button
               type="button"
@@ -211,11 +380,21 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
               className="w-full px-3 py-2 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
             >
               <span>{expanded ? 'Свернуть' : `Открыть (${mergedItems.length})`}</span>
-              {expanded ? <ChevronUp size={15} className="shrink-0" /> : <ChevronDown size={15} className="shrink-0" />}
+              {expanded ? (
+                <ChevronUp size={15} className="shrink-0" />
+              ) : (
+                <ChevronDown size={15} className="shrink-0" />
+              )}
             </button>
           )}
         </div>
       </div>
+
+      {batchFeedback && (
+        <div className="p-2.5 rounded-xl bg-white/85 border border-pink-300 text-slate-900 text-[14px] font-semibold break-words">
+          {batchFeedback}
+        </div>
+      )}
 
       {/* Промпт выбранного шаблона в реальном времени */}
       {!hideLivePromptPreview && selectedItem && liveAppliedPrompt && (
@@ -262,9 +441,36 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
 
       {expanded && (
         <div className="space-y-2.5 min-w-0">
-          {(mergedItems.length > 6 || (allowedCategories && allowedCategories.length > 1)) && (
+          {/* Фильтр: Все / Публичные / Свои (без горизонтальной прокрутки) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0">
+            {(
+              [
+                { id: 'all', label: `Все (${scopeCounts.all})` },
+                { id: 'public', label: `Публичные (${scopeCounts.public})` },
+                { id: 'mine', label: `Свои (${scopeCounts.mine})` }
+              ] as Array<{ id: TemplateScopeFilter; label: string }>
+            ).map((opt) => {
+              const active = scopeFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setScopeFilter(opt.id)}
+                  className={`px-3 py-2 rounded-xl text-[14px] font-bold transition-all cursor-pointer text-center break-words ${
+                    active
+                      ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-xs'
+                      : 'bg-white/90 hover:bg-white border border-pink-300 text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {(mergedItems.length > 4 || (allowedCategories && allowedCategories.length > 1)) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-              {mergedItems.length > 6 && (
+              {mergedItems.length > 4 && (
                 <div className="relative flex items-center min-w-0">
                   <Search size={15} className="text-pink-500 absolute left-3 pointer-events-none" />
                   <input
@@ -291,10 +497,10 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
 
           {loading && mergedItems.length === 0 ? (
             <div className="p-4 rounded-xl bg-white/75 border border-pink-200 text-slate-700 text-[14px] text-center">
-              Загружаем живые шаблоны...
+              Загружаем шаблоны из базы данных...
             </div>
           ) : (
-            <div className={`grid ${gridColsClass} gap-2.5 max-h-[380px] overflow-y-auto pr-0.5 min-w-0`}>
+            <div className={`grid ${gridColsClass} gap-2.5 max-h-[420px] overflow-y-auto pr-0.5 min-w-0`}>
               {noneOptionLabel && (
                 <div
                   onClick={() => onSelect(null)}
@@ -328,6 +534,10 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                 const hasExample =
                   Boolean(item.exampleText && item.exampleText.trim()) ||
                   mediaArr.length > 0;
+                const lastMeta = item.configJson?.lastExampleMeta as
+                  | TemplateLastExampleMeta
+                  | undefined;
+                const canEditCard = !item.isSystem || effectiveIsAdmin;
 
                 return (
                   <div
@@ -361,7 +571,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                         {mediaArr.length === 1 && (
                           <div className="rounded-xl overflow-hidden border border-pink-200 max-h-24 bg-white/80">
                             <img
-                              src={mediaArr[0]}
+                              src={toBrowserMediaProxyUrl(mediaArr[0])}
                               alt={item.title}
                               referrerPolicy="no-referrer"
                               className="w-full h-24 object-cover block"
@@ -377,7 +587,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                             {mediaArr.slice(0, 3).map((mUrl, idx) => (
                               <img
                                 key={`${item.id}_thumb_${idx}`}
-                                src={mUrl}
+                                src={toBrowserMediaProxyUrl(mUrl)}
                                 alt={`${item.title} ${idx + 1}`}
                                 referrerPolicy="no-referrer"
                                 className="w-full h-20 object-cover rounded-lg block"
@@ -393,25 +603,32 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                           {item.description}
                         </p>
 
-                        <div className="flex flex-wrap items-center gap-x-1.5 text-[14px] text-slate-700 font-medium leading-snug break-words">
-                          <span>
-                            {mediaArr.length > 1 ? (
-                              <span className="inline-flex items-center gap-1 font-semibold text-pink-700">
-                                <Images size={14} className="shrink-0" />
-                                <span>Серия из {mediaArr.length} кадров</span>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[14px] text-slate-700 font-medium leading-snug break-words">
+                          {lastMeta?.isLastSentPost ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-pink-700">
+                              <Radio size={14} className="shrink-0" />
+                              <span>
+                                Последний пост {lastMeta.channel ? `(${lastMeta.channel})` : ''}
                               </span>
-                            ) : hasExample ? (
-                              'Есть живой пример'
-                            ) : (
-                              'Пример после 1-го запуска'
-                            )}
-                          </span>
-                          {!item.isSystem && (
-                            <>
-                              <span className="text-pink-500 font-bold">·</span>
-                              <span>{item.isPublic ? 'Публичный' : 'Личный'}</span>
-                            </>
+                            </span>
+                          ) : mediaArr.length > 1 ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-pink-700">
+                              <Images size={14} className="shrink-0" />
+                              <span>Серия из {mediaArr.length} кадров</span>
+                            </span>
+                          ) : hasExample ? (
+                            <span>Есть живой пример</span>
+                          ) : (
+                            <span>Пример после 1-го запуска</span>
                           )}
+                          <span className="text-pink-500 font-bold">·</span>
+                          <span>
+                            {isOwnTemplate(item)
+                              ? item.isPublic
+                                ? 'Свой (публичный)'
+                                : 'Свой'
+                              : 'Публичный'}
+                          </span>
                         </div>
                       </div>
 
@@ -429,10 +646,10 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
                         </button>
 
                         <div className="flex items-center gap-1.5">
-                          {!item.isSystem && (
+                          {canEditCard && (
                             <button
                               type="button"
-                              title="Редактировать шаблон"
+                              title="Редактировать шаблон в базе данных"
                               onClick={() => {
                                 setEditingItem(item);
                                 setCreateOpen(true);
@@ -462,7 +679,7 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
 
               {filteredItems.length === 0 && (
                 <div className="col-span-full p-4 rounded-xl bg-white/80 border border-pink-200 text-slate-700 text-[14px] text-center">
-                  Ничего не найдено — измените запрос или создайте свой живой шаблон.
+                  Ничего не найдено — выберите другой фильтр («Все» / «Публичные» / «Свои») или создайте свой шаблон.
                 </div>
               )}
             </div>
@@ -474,10 +691,14 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
         template={exampleModalItem}
         onClose={() => setExampleModalItem(null)}
         onApply={(tpl) => onSelect(tpl)}
+        allowEditSystem={effectiveIsAdmin}
         onEdit={(tpl) => {
           setEditingItem(tpl);
           setCreateOpen(true);
         }}
+        onDuplicateAsCustom={handleDuplicateAsCustom}
+        onRunExampleTest={canRunRestreamsav ? handleRunSingleTemplateTest : undefined}
+        isRunningExampleTest={Boolean(exampleModalItem && singleRunningId === exampleModalItem.id)}
       />
 
       <TemplateCreateEditModal
@@ -485,12 +706,14 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
         initialItem={editingItem}
         defaultCategory={fallbackNewCat}
         allowedCategories={allowedCategories}
+        allowEditSystem={effectiveIsAdmin}
         onClose={() => {
           setCreateOpen(false);
           setEditingItem(null);
         }}
         onSave={handleSaveTemplate}
         onDelete={handleDeleteTemplate}
+        onDuplicateAsCustom={handleDuplicateAsCustom}
       />
     </div>
   );

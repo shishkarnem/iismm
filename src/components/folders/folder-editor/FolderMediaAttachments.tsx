@@ -17,6 +17,7 @@ import {
   File as FileIcon
 } from 'lucide-react';
 import { FileUpload } from '../../FileUpload';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 interface FolderMediaAttachmentsProps {
   messageFormat: 'v2' | 'rich';
@@ -298,7 +299,7 @@ export const FolderMediaAttachments: React.FC<FolderMediaAttachmentsProps> = ({
         {imageUrl && (
           <div className="mt-2 p-2 rounded-2xl bg-white/80 border border-pink-200 relative inline-block">
             <img
-              src={imageUrl}
+              src={toBrowserMediaProxyUrl(imageUrl) || imageUrl}
               alt="Обложка поста"
               className="max-h-72 w-auto max-w-full rounded-xl object-contain mx-auto shadow-2xs"
             />
@@ -439,7 +440,7 @@ export const FolderMediaAttachments: React.FC<FolderMediaAttachmentsProps> = ({
               {imageUrl && (
                 <div className="mt-2 p-2 rounded-2xl bg-white/80 border border-pink-200 relative inline-block">
                   <img
-                    src={imageUrl}
+                    src={toBrowserMediaProxyUrl(imageUrl) || imageUrl}
                     alt="Обложка поста"
                     className="max-h-72 w-auto max-w-full rounded-xl object-contain mx-auto shadow-2xs"
                   />

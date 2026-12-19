@@ -1,4 +1,5 @@
 import { GradientDropdownOption } from '../../ui-kit/GradientDropdown';
+import { pickRandomMorningTimeMsk } from '../../../utils/schedule/morningTimeRandomizer';
 
 export type ScenarioScheduleRuleType =
   | 'once'
@@ -170,7 +171,7 @@ export function normalizeFrontendSchedules(config?: Record<string, any>): {
   }
 
   const legacyInterval = String(cfg.cronInterval || 'daily');
-  const legacyTime = String(cfg.cronTime || '10:00');
+  const legacyTime = String(cfg.cronTime || pickRandomMorningTimeMsk());
   const legacyDays =
     Array.isArray(cfg.cronDays) && cfg.cronDays.length > 0
       ? cfg.cronDays.map(Number)

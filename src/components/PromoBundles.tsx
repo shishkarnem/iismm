@@ -7,7 +7,7 @@ import {
   Link as LinkIcon, Radio, Share2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { GALLERY_STOCK_IMAGES } from '../constants/proTalkStorage';
+import { GALLERY_STOCK_IMAGES, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface PromoBundlesProps {
   bundles: PromoBundle[];
@@ -593,7 +593,7 @@ export default function PromoBundles({
                         </span>
                       </div>
                       <p className="text-xs text-slate-450 font-medium">
-                        Подписчиков: <strong className="text-slate-600">{(ch.subscribers || 1200).toLocaleString()}</strong> | Исходная тема: {ch.category}
+                        Подписчиков: <strong className="text-slate-600">{((ch as any).subscribersCount ?? ch.subscribers ?? 0).toLocaleString('ru-RU')}</strong> | Исходная тема: {ch.category}
                       </p>
                     </div>
 
@@ -825,7 +825,7 @@ export default function PromoBundles({
                         </span>
                         
                         {proj.imageUrl && (
-                          <img src={proj.imageUrl} alt="Promo" className="w-full h-24 object-cover rounded-lg border border-slate-100 opacity-90 referrer-policy='no-referrer'" />
+                          <img src={toBrowserMediaProxyUrl(proj.imageUrl) || proj.imageUrl} alt="Promo" className="w-full h-24 object-cover rounded-lg border border-slate-100 opacity-90" />
                         )}
 
                         <div className="font-normal text-slate-700 leading-relaxed space-y-1">

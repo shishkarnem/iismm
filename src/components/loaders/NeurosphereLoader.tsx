@@ -1,6 +1,6 @@
 import React, { useId } from 'react';
 import { motion } from 'motion/react';
-import { BRAND_ASSETS } from '../../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export interface NeurosphereLoaderProps {
   /** 'viewport' centers at 25vmin in the middle of the screen; 'inline' centers inside parent container */
@@ -252,7 +252,7 @@ export const NeurosphereLoader: React.FC<NeurosphereLoaderProps> = ({
           }}
         />
         <img
-          src={BRAND_ASSETS.heartCompact}
+          src={toBrowserMediaProxyUrl(BRAND_ASSETS.heartCompact) || BRAND_ASSETS.heartCompact}
           alt="ИИSMM"
           width={160}
           height={160}
@@ -263,7 +263,7 @@ export const NeurosphereLoader: React.FC<NeurosphereLoaderProps> = ({
             const step = img.dataset.fallbackStep || '0';
             if (step === '0') {
               img.dataset.fallbackStep = '1';
-              img.src = BRAND_ASSETS.heartLoader;
+              img.src = toBrowserMediaProxyUrl(BRAND_ASSETS.heartLoader) || BRAND_ASSETS.heartLoader;
             } else if (step === '1') {
               img.dataset.fallbackStep = '2';
               img.src = '/pwa/heart-loader.png';

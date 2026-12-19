@@ -10,6 +10,7 @@ import {
 } from './scenarioScheduleCalc';
 import { markDueOnceRulesCompletedOnScenario } from './schedule/multiScheduleEngine';
 import { isOneOffScheduleFrequency, isPublishedPostStatus } from '../domains/posts/postStatusHelpers';
+import { isScenarioPausedNow } from '../../shared/scenarios/pauseScheduleHelpers';
 
 export {
   computeScenarioNextRunFromTrigger,
@@ -41,7 +42,7 @@ export async function syncScenarioCronEntry(scenario: any): Promise<void> {
       db.run('DELETE FROM cron WHERE id = ?', [cronId]);
       upsertScenarioInDb(db, {
         ...merged,
-        schedule: 'Ручной запуск',
+        schedule: calc.humanSchedule || 'Ручной запуск',
         nextRunAt: null
       });
       savePgDB();
@@ -76,7 +77,7 @@ export async function syncScenarioCronEntry(scenario: any): Promise<void> {
       return;
     }
 
-    const isActive = merged.enabled !== false && calc.hasScheduleTrigger;
+    const isActive = !isScenarioPausedNow(merged) && calc.hasScheduleTrigger;
 
     const nextHumanSched = calc.humanSchedule;
     const nextRunIsoVal = calc.nextRunIso || null;
@@ -158,7 +159,7 @@ export async function processDueScenarioCronTask(cronRow: any, db: any): Promise
       getScenarioByIdFromDb(db, itemId) ||
       DB.getScenarios().find((s) => s.id === itemId);
 
-    if (!scen || scen.enabled === false) {
+    if (!scen || isScenarioPausedNow(scen)) {
       db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
       savePgDB();
       return;
@@ -192,10 +193,10 @@ export async function processDueScenarioCronTask(cronRow: any, db: any): Promise
       return;
     }
 
-    // 1. Never run catch-up scenarios whose scheduled time was BEFORE server boot or > 15m stale
+    // Allow a safe 10m catch-up window across restarts (slot dedup still prevents duplicate runs)
     if (
       !scheduledMs ||
-      scheduledMs < SERVER_BOOT_TIMESTAMP_MS ||
+      scheduledMs < SERVER_BOOT_TIMESTAMP_MS - 10 * 60 * 1000 ||
       nowMs - scheduledMs > MAX_CRON_LATENESS_MS
     ) {
       db.run(
@@ -299,10 +300,36 @@ export async function processDueScenarioCronTask(cronRow: any, db: any): Promise
     savePgDB();
     await flushPendingPgWrites(5000);
 
-    await runFullScenarioGraphExecution(itemId, scen.userId, undefined, undefined, {
-      scheduledSlotKey: slotKey,
-      nextRunIsoAfter: postRunNextIso
-    });
+    // Launch detached in parallel so cron dispatcher never blocks waiting on slow AI responses
+    let launchedAsync = false;
+    try {
+      void runFullScenarioGraphExecution(itemId, scen.userId, undefined, undefined, {
+        scheduledSlotKey: slotKey,
+        nextRunIsoAfter: postRunNextIso
+      })
+        .catch(async (execErr: any) => {
+          console.error(`[Scenario Cron Sync] Background run error for scenario ${itemId}:`, execErr?.message);
+          try {
+            const fallbackNext = computeScenarioNextRunFromTrigger(
+              getScenarioByIdFromDb(db, itemId) || { nodes: [] },
+              new Date(Date.now() + 65 * 1000)
+            ).nextRunIso || new Date(Date.now() + 60 * 60 * 1000).toISOString();
+            db.run(
+              "UPDATE cron SET last_run = datetime('now'), next_run = ?, status = 'active' WHERE id = ?",
+              [fallbackNext, cronId]
+            );
+            savePgDB();
+          } catch {}
+        })
+        .finally(() => {
+          inFlightScenarioIds.delete(itemId);
+        });
+      launchedAsync = true;
+    } finally {
+      if (!launchedAsync) {
+        inFlightScenarioIds.delete(itemId);
+      }
+    }
   } catch (err: any) {
     console.error(`[Scenario Cron Sync] Error running scheduled scenario ${itemId}:`, err?.message);
     try {
@@ -316,7 +343,6 @@ export async function processDueScenarioCronTask(cronRow: any, db: any): Promise
       );
       savePgDB();
     } catch {}
-  } finally {
     inFlightScenarioIds.delete(itemId);
   }
 }
@@ -338,11 +364,14 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
   audioFormat?: 'audio' | 'voice';
   attachmentUrl: string;
   attachmentUrls: string[];
+  mediaItems?: any[];
   inlineButtons: any[];
   signature: string;
   uppercaseHeader: boolean;
   includeTitleInPost: boolean;
   publishToSocialFeed: boolean;
+  publishToRss?: boolean;
+  publishToAdminDm?: boolean;
 } {
   const defaultChan = getDefaultChannelIdentifier();
   const dayRequests = DB.getDayRequests();
@@ -422,18 +451,25 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       ? String(parentPost.postText)
       : String(pub.text || '');
 
+  const hasExplicitV2Dests =
+    Number((parentPost as any)?.triggerSchedule?.destinationsVersion || 0) >= 2 ||
+    (parentPost as any)?.publishToRss !== undefined ||
+    (parentPost as any)?.publishToAdminDm !== undefined ||
+    (parentPost as any)?.triggerSchedule?.publishToAdminDm !== undefined;
+
   const rawChannelsFromPost =
-    Array.isArray(parentPost?.channels) && parentPost.channels.length > 0
-      ? parentPost.channels
-      : null;
-  const targetChannels = rawChannelsFromPost
-    ? rawChannelsFromPost.map((s: string) => String(s).trim()).filter(Boolean)
-    : pub.channel
-    ? String(pub.channel)
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [defaultChan];
+    Array.isArray(parentPost?.channels) ? parentPost.channels.map((s: string) => String(s).trim()).filter(Boolean) : null;
+  const targetChannels =
+    rawChannelsFromPost && rawChannelsFromPost.length > 0
+      ? rawChannelsFromPost
+      : hasExplicitV2Dests
+      ? []
+      : pub.channel
+      ? String(pub.channel)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [defaultChan];
 
   const fmtRaw = parentPost?.messageFormat || pub.messageFormat || 'v2';
   const messageFormat: 'v2' | 'rich' = fmtRaw === 'rich' ? 'rich' : 'v2';
@@ -491,6 +527,25 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
       ? parentPost.publishToSocialFeed !== false
       : (pub as any).publishToSocialFeed !== false;
 
+  const publishToRss =
+    (parentPost as any)?.publishToRss !== undefined
+      ? (parentPost as any).publishToRss !== false
+      : (parentPost as any)?.triggerSchedule?.publishToRss !== undefined
+      ? (parentPost as any).triggerSchedule.publishToRss !== false
+      : (pub as any).publishToRss !== false;
+
+  const publishToAdminDm = Boolean(
+    (parentPost as any)?.publishToAdminDm ??
+      (parentPost as any)?.triggerSchedule?.publishToAdminDm ??
+      (pub as any).publishToAdminDm
+  );
+
+  const mediaItems = Array.isArray((parentPost as any)?.styleMeta?.mediaItems)
+    ? (parentPost as any).styleMeta.mediaItems
+    : Array.isArray((pub as any)?.styleMeta?.mediaItems)
+    ? (pub as any).styleMeta.mediaItems
+    : undefined;
+
   return {
     cancelled: false,
     parentPost,
@@ -502,10 +557,13 @@ export function resolveFreshScheduledPublicationPayload(pub: any): {
     audioFormat,
     attachmentUrl,
     attachmentUrls,
+    mediaItems,
     inlineButtons,
     signature,
     uppercaseHeader,
     includeTitleInPost,
-    publishToSocialFeed
+    publishToSocialFeed,
+    publishToRss,
+    publishToAdminDm
   };
 }

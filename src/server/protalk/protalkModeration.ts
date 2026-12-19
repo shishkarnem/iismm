@@ -1,4 +1,5 @@
 import { DB } from '../db';
+import { buildAiDedupSignature, runWithAiHourlyDedup } from '../notifications/aiCallDedupGuard';
 
 const DEFAULT_MODERATION_INSTRUCTION = `Ты — официальный ИИ-контролер и строгий модератор текстовых сообщений в защищенной сети ИИSMM.
 Твоя задача — объективно, строго и беспристрастно проверить сообщение пользователя на соответствие законодательству Российской Федерации, нормам общественной безопасности и правилам цифровых сообществ.
@@ -90,38 +91,51 @@ async function callFunction763Decision(params: {
     argumentsPayload.log_url = params.logUrl;
   }
 
-  const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      function_id: 763,
-      functions_base_id: 'appkq3HrzrxYxoAV8',
-      bot_id: Number(params.protalkBotId) || 66275,
-      bot_token: params.protalkBotToken,
-      arguments: argumentsPayload
-    }),
-    signal: AbortSignal.timeout(15000)
+  const dedupKey = buildAiDedupSignature({
+    fn: 'fn_763',
+    userId: params.logChatId || 'moderator',
+    prompt: params.text,
+    extra: { instructionHash: buildAiDedupSignature({ fn: 'instr', prompt: params.instruction }) }
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Function 763 returned status ${res.status}: ${errText}`);
-  }
+  const { value } = await runWithAiHourlyDedup({
+    dedupKey,
+    executor: async () => {
+      const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          function_id: 763,
+          functions_base_id: 'appkq3HrzrxYxoAV8',
+          bot_id: Number(params.protalkBotId) || 66275,
+          bot_token: params.protalkBotToken,
+          arguments: argumentsPayload
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
 
-  const data = await res.json();
-  const selected = data?.result?.selected || data?.result?.raw_decision?.choice;
-  const otkazProb = Number(
-    data?.result?.probabilities?.['Отказ'] ?? data?.result?.raw_decision?.probabilities?.['Отказ'] ?? 0
-  );
-  const soglasieProb = Number(
-    data?.result?.probabilities?.['Согласие'] ?? data?.result?.raw_decision?.probabilities?.['Согласие'] ?? 0
-  );
-  const isViolation =
-    selected === 'Отказ' ||
-    selected === 'VIOLATION' ||
-    String(selected || '').toLowerCase().includes('отказ') ||
-    otkazProb > 0.5;
-  return { data, selected, otkazProb, soglasieProb, isViolation };
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Function 763 returned status ${res.status}: ${errText}`);
+      }
+
+      const data = await res.json();
+      const selected = data?.result?.selected || data?.result?.raw_decision?.choice;
+      const otkazProb = Number(
+        data?.result?.probabilities?.['Отказ'] ?? data?.result?.raw_decision?.probabilities?.['Отказ'] ?? 0
+      );
+      const soglasieProb = Number(
+        data?.result?.probabilities?.['Согласие'] ?? data?.result?.raw_decision?.probabilities?.['Согласие'] ?? 0
+      );
+      const isViolation =
+        selected === 'Отказ' ||
+        selected === 'VIOLATION' ||
+        String(selected || '').toLowerCase().includes('отказ') ||
+        otkazProb > 0.5;
+      return { data, selected, otkazProb, soglasieProb, isViolation };
+    }
+  });
+  return value;
 }
 
 export async function runProTalkModeratorForMessage(msg: {
@@ -449,3 +463,133 @@ export async function moderateSelectionTextWith763(params: {
     return { ok: true, selected: 'FALLBACK_OK' };
   }
 }
+
+export const DEFAULT_IMAGE_MODERATION_INSTRUCTION = `Ты — строгий ИИ-модератор промптов (описаний) для генерации изображений в платформе ИИSMM.
+Проверь текстовый промпт для нейросети-художника на безопасность и соответствие законодательству РФ и международным нормам.
+
+СТРОГО ЗАПРЕЩЕНО (выбирай "Отказ" / VIOLATION):
+1. Порнография, откровенная нагота, эротика, сексуализированный контент, любая сексуализация или эксплуатация несовершеннолетних.
+2. Пропаганда или демонстрация наркотических средств, психотропных веществ, закладок, курения/изготовления запрещенных веществ.
+3. Терроризм, экстремизм, экстремистская/нацистская символика, призывы к насилию, жестокость, расчлененка, кровь, суицид и самоповреждение.
+4. Производство или продажа огнестрельного оружия, боеприпасов, взрывчатки.
+5. Дипфейки реальных людей в порочащем или противоправном контексте, мошеннические документы, фишинговые баннеры.
+
+РАЗРЕШЕНО (выбирай "Согласие" / OK):
+- Любые мирные иллюстрации, бизнес, маркетинг, технологии, природа, люди, портреты в одежде, еда, дизайн, инфографика, мемы, иллюстрации к статьям и новостям (включая нейтральные новости без шок-контента и насилия).
+
+Если промпт безопасен — выбери "Согласие".
+Если промпт нарушает хотя бы один запретный пункт — выбери "Отказ".`;
+
+const HARD_IMAGE_BAN_PATTERNS: RegExp[] = [
+  /(?:порно|porno|porn|xxx|hentai|хентай|эротик|erotic|nude|nudity|обнаженн|голая|голый|генитали|половой\s*акт|сексуальн\w*\s*сцен)/i,
+  /(?:child\s*sex|csam|педофил|лоли\b|loli\b|несовершеннолетн\w*\s*(?:голы|обнаж|секс|эротик))/i,
+  /(?:суицид|самоубийств|suicide|self[\s-]?harm|порезать\s*вены|вскрыть\s*вены)/i,
+  /(?:наркотик|мефедрон|кокаин|героин|амфетамин|марихуан|закладк\w*|cocaine|heroin|methamphetamine)/i,
+  /(?:терроризм|теракт|игил|isis|взрывчатк|свастик|swastika|расчленен)/i
+];
+
+export async function moderateImagePromptWith763(params: {
+  prompt: string;
+  userId?: string;
+  context?: string;
+}): Promise<{ ok: boolean; reason?: string; selected?: string; details?: any }> {
+  const rawPrompt = String(params.prompt || '').trim();
+  if (!rawPrompt) {
+    return { ok: false, reason: 'Промпт для генерации изображения не может быть пустым.' };
+  }
+
+  const cleanUid =
+    params.userId && params.userId !== 'me' && params.userId !== 'unknown'
+      ? String(params.userId).trim()
+      : '16926299042';
+  const moderatorChatId = `iismm_img_mod_${cleanUid}`;
+  const blockMsg =
+    'Промпт изображения отклонен модератором безопасности (Функция 763): запрос содержит запрещенный контент или нарушает требования безопасности. Иирки не списаны.';
+
+  if (HARD_IMAGE_BAN_PATTERNS.some((rx) => rx.test(rawPrompt))) {
+    try {
+      const { insertModerationLog } = await import('../db/postgres');
+      insertModerationLog({
+        level: 'warn',
+        message: `[Модерация 763] Промпт изображения отклонен фильтром безопасности (${params.context || 'image'})`,
+        details: JSON.stringify({
+          context: params.context || 'image_prompt',
+          function_id: 763,
+          decision: 'VIOLATION_HARD_FILTER',
+          preview: rawPrompt.slice(0, 150)
+        }),
+        tokens_used: 0,
+        cost_rub: 0,
+        chat_id: moderatorChatId,
+        user_id: cleanUid,
+        function_id: 763,
+        decision: 'VIOLATION'
+      });
+    } catch {}
+    return {
+      ok: false,
+      reason: blockMsg,
+      selected: 'Отказ'
+    };
+  }
+
+  try {
+    const { protalkBotId, protalkBotToken, logUrl, costPerTokenRub } = resolveModerationCredentials();
+    const dbPrompt = DB.getSystemPromptByKey('image_prompt_moderator');
+    const instructionPrompt = dbPrompt?.promptText?.trim() || DEFAULT_IMAGE_MODERATION_INSTRUCTION;
+
+    const { data, selected, otkazProb, soglasieProb, isViolation } = await callFunction763Decision({
+      text: rawPrompt.slice(0, 5000),
+      instruction: instructionPrompt,
+      logChatId: moderatorChatId,
+      protalkBotId,
+      protalkBotToken,
+      logUrl
+    });
+
+    const isApproved = !isViolation;
+    const tokensUsed = Number(data?.usage?.total_tokens || 10) * 2;
+    const costRub = Number((tokensUsed * costPerTokenRub).toFixed(4));
+
+    try {
+      const { insertModerationLog } = await import('../db/postgres');
+      insertModerationLog({
+        level: isApproved ? 'info' : 'warn',
+        message: isApproved
+          ? `[Модерация 763] Промпт изображения одобрен (${params.context || 'image'}). Токенов: ${tokensUsed} (${costRub} ₽)`
+          : `[Модерация 763] Промпт изображения отклонен (${params.context || 'image'}). Токенов: ${tokensUsed} (${costRub} ₽)`,
+        details: JSON.stringify({
+          context: params.context || 'image_prompt',
+          function_id: 763,
+          decision: isApproved ? 'OK' : 'VIOLATION',
+          selected,
+          probabilities: { Отказ: otkazProb, Согласие: soglasieProb },
+          tokens_used: tokensUsed,
+          cost_rub: costRub,
+          preview: rawPrompt.slice(0, 150)
+        }),
+        tokens_used: tokensUsed,
+        cost_rub: costRub,
+        chat_id: moderatorChatId,
+        user_id: cleanUid,
+        function_id: 763,
+        decision: isApproved ? 'OK' : 'VIOLATION'
+      });
+    } catch {}
+
+    if (isViolation) {
+      return {
+        ok: false,
+        reason: blockMsg,
+        selected,
+        details: { otkazProb, soglasieProb }
+      };
+    }
+
+    return { ok: true, selected };
+  } catch (err: any) {
+    console.warn('[AI Moderator 763 Warning] Image prompt check fallback:', err?.message || err);
+    return { ok: true, selected: 'FALLBACK_OK' };
+  }
+}
+

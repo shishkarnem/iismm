@@ -5,6 +5,7 @@ import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from '../ui-kit/ResponsiveActionBtn';
 import { GallerySelectModal } from '../GallerySelectModal';
 import { formatAbsoluteUrl } from '../../utils/urlUtils';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface ReferenceImageSelectorProps {
   referenceUrl: string;
@@ -196,7 +197,7 @@ export const ReferenceImageSelector: React.FC<ReferenceImageSelectorProps> = ({
               className="relative group p-1.5 rounded-xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300 flex items-center gap-2 min-w-0"
             >
               <img
-                src={url}
+                src={toBrowserMediaProxyUrl(url)}
                 alt={`Референс ${idx + 1}`}
                 className="w-10 h-10 object-cover rounded-lg border border-pink-200 shrink-0"
                 onError={(e) => {

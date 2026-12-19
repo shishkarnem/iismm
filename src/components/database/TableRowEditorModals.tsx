@@ -10,6 +10,7 @@ import {
   X
 } from 'lucide-react';
 import { getTableRowPk } from './jsonRestoreRunner';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface TableRowEditorModalsProps {
   selectedTable: string;
@@ -153,7 +154,7 @@ export const TableRowEditorModals: React.FC<TableRowEditorModalsProps> = ({
                 <div className="flex items-center gap-3 min-w-0">
                   {photoUrlValue ? (
                     <img
-                      src={photoUrlValue}
+                      src={toBrowserMediaProxyUrl(photoUrlValue) || photoUrlValue}
                       alt="Аватар"
                       className="w-11 h-11 rounded-full object-cover border-2 border-pink-400 shadow-xs shrink-0"
                     />

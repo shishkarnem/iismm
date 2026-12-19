@@ -1,6 +1,8 @@
-import { getPgDB, savePgDB } from './db/postgres';
+import { getPgDB, normalizeUserId, savePgDB } from './db/postgres';
 import { DB, DayRequest, detectMessageFormat, getDefaultChannelIdentifier } from './db';
 import { sendPromptToTelegram, sendPrivateTelegramNotification } from './telegram';
+import { resolveUserTelegramId } from './billing/balanceTelegramNotify';
+import { buildActionDedupHash, buildTelegramCabinetButtons } from './notifications/hourlyDedupGuard';
 import { renewAllActiveSchedules } from './scheduleGenerator';
 import { executeDatabaseBackup } from './backup';
 import { getNextMsk0600Iso } from './db/cronTable';
@@ -33,6 +35,7 @@ import {
   triggerWorkersWake
 } from './scheduler/queueWorkers';
 import { releaseStaleOrphanedHolds } from './billing/atomicIirkyLedger';
+import { isGoogleAiStudioEnvironment } from './pg/client/protalkConfig';
 
 let lastScheduleHorizonRenewalMs = 0;
 let isWorkerRunning = false;
@@ -290,8 +293,23 @@ async function executeQueuedPostJob(
 
     const schedMs = Number(payload.schedMs || Date.parse(job.scheduled_for) || Date.now());
     const isCompleted = Boolean(payload.isCompleted ?? isOneOffScheduleFrequency(schedule.frequency));
-    const channels = post.channels && post.channels.length > 0 ? post.channels : [post.channel || '@SAV_AI'];
-    const canonicalChannelList = channels.map((c) => canonicalizeTelegramTarget(c)).sort().join(',');
+    const hasExplicitV2 =
+      Number(schedule?.destinationsVersion || 0) >= 2 ||
+      (post as any).publishToRss !== undefined ||
+      (post as any).publishToAdminDm !== undefined ||
+      schedule?.publishToAdminDm !== undefined;
+    const rawChannels =
+      post.channels && post.channels.length > 0
+        ? post.channels
+        : hasExplicitV2
+        ? []
+        : post.channel
+        ? [post.channel]
+        : ['@SAV_AI'];
+    const wantAdminDm = Boolean((post as any).publishToAdminDm ?? schedule?.publishToAdminDm);
+    const adminDmChatId = wantAdminDm && post.userId ? resolveUserTelegramId(db, String(post.userId)) : undefined;
+    const channels = Array.from(new Set([...rawChannels, ...(adminDmChatId ? [String(adminDmChatId)] : [])]));
+    const canonicalChannelList = (channels.length > 0 ? channels : ['internal']).map((c) => canonicalizeTelegramTarget(c)).sort().join(',');
     const slotStamp = Math.floor(schedMs / 60000);
     const entitySlotKey = isCompleted ? `post_once:${postId}` : `post_slot:${postId}:${slotStamp}`;
 
@@ -313,31 +331,38 @@ async function executeQueuedPostJob(
     const title = post.title || 'Автопубликация';
     const format = detectMessageFormat(text, post.messageFormat);
 
-    console.log(`[PostWorker] Executing post "${title}" (ID: ${postId}) -> [${channels.join(', ')}]`);
+    console.log(`[PostWorker] Executing post "${title}" (ID: ${postId}) -> [${channels.join(', ') || 'RSS/Лента'}]`);
 
     let pubResult: any = { ok: false, error: 'Не удалось выполнить отправку' };
     try {
-      pubResult = await sendPromptToTelegram(
-        title,
-        text,
-        post,
-        {
-          messageFormat: format,
-          uppercaseHeader: post.uppercaseHeader !== false,
-          signature: post.signature || '',
-          linkPreviewEnabled: post.linkPreviewEnabled !== false,
-          includeTitleInPost: post.includeTitleInPost === true,
-          protectContent: Boolean((post as any).protectContent),
-          attachmentType: (post.attachmentType as any) || 'none',
-          audioFormat: (post as any).audioFormat || (post.attachmentType === 'voice' ? 'voice' : 'audio'),
-          audioTitle: (post as any).audioTitle,
-          audioPerformer: (post as any).audioPerformer,
-          attachmentUrl: post.attachmentUrl,
-          attachmentUrls: post.attachmentUrls,
-          inlineButtons: post.inlineButtons,
-          channels
-        }
-      );
+      pubResult =
+        channels.length > 0
+          ? await sendPromptToTelegram(
+              title,
+              text,
+              post,
+              {
+                messageFormat: format,
+                uppercaseHeader: post.uppercaseHeader !== false,
+                signature: post.signature || '',
+                linkPreviewEnabled: post.linkPreviewEnabled !== false,
+                linkPreviewAboveText: post.linkPreviewAboveText === true,
+                includeTitleInPost: post.includeTitleInPost === true,
+                protectContent: Boolean((post as any).protectContent),
+                attachmentType: (post.attachmentType as any) || 'none',
+                audioFormat: (post as any).audioFormat || (post.attachmentType === 'voice' ? 'voice' : 'audio'),
+                audioTitle: (post as any).audioTitle,
+                audioPerformer: (post as any).audioPerformer,
+                attachmentUrl: post.attachmentUrl,
+                attachmentUrls: post.attachmentUrls,
+                mediaItems: Array.isArray((post as any)?.styleMeta?.mediaItems)
+                  ? (post as any).styleMeta.mediaItems
+                  : undefined,
+                inlineButtons: post.inlineButtons,
+                channels
+              }
+            )
+          : { ok: true };
     } finally {
       const outcome = pubResult?.ok
         ? 'sent'
@@ -349,11 +374,14 @@ async function executeQueuedPostJob(
       await finalizePublishDedup([entitySlot.dedupKey], outcome, pubResult?.messageId);
     }
 
+    const isDup = Boolean(pubResult?.duplicatePrevented || pubResult?.messageId === 'duplicate_prevented');
+    const deliveredOk = Boolean(pubResult?.ok && !pubResult?.simulated && !isDup);
+
     const nowIso = new Date().toISOString();
 
     await DB.updateDayRequestAsync(postId, {
-      status: pubResult.ok ? (isCompleted ? 'опубликован' : 'запланирован') : (isCompleted ? 'ошибка' : 'запланирован'),
-      publishedAt: pubResult.ok ? nowIso : undefined,
+      status: deliveredOk ? (isCompleted ? 'опубликован' : 'запланирован') : (isCompleted ? 'ошибка' : 'запланирован'),
+      publishedAt: deliveredOk ? nowIso : undefined,
       triggerSchedule: isCompleted ? { ...schedule, enabled: false } : schedule
     });
 
@@ -363,11 +391,13 @@ async function executeQueuedPostJob(
           .filter((p) => (String(p.id) === postId || String(p.promptId) === postId) && p.statusType === 'scheduled')
           .forEach((p) => {
             DB.updatePublication(p.id, {
-              status: pubResult.ok,
-              statusType: pubResult.ok ? 'published' : 'failed',
+              status: deliveredOk,
+              statusType: deliveredOk ? 'published' : isDup ? 'cancelled' : 'failed',
               publishedAt: nowIso,
               messageId: pubResult.messageId,
-              response: pubResult.ok ? 'Успешно опубликовано по расписанию' : (pubResult.error || 'Ошибка отправки')
+              response: deliveredOk
+                ? 'Успешно опубликовано по расписанию'
+                : (pubResult.error || (pubResult.simulated ? 'Отправка не выполнена (нет токена)' : 'Ошибка отправки'))
             });
           });
       } catch {}
@@ -382,10 +412,12 @@ async function executeQueuedPostJob(
       text,
       channel: channels.join(', '),
       messageId: pubResult.messageId ? String(pubResult.messageId) : undefined,
-      status: pubResult.ok,
-      statusType: (pubResult.ok ? 'published' : 'failed') as 'published' | 'failed',
+      status: deliveredOk,
+      statusType: (deliveredOk ? 'published' : 'failed') as 'published' | 'failed',
       publishedAt: nowIso,
-      response: pubResult.ok ? 'Успешно опубликовано по расписанию' : (pubResult.error || 'Ошибка отправки'),
+      response: deliveredOk
+        ? 'Успешно опубликовано по расписанию'
+        : (pubResult.error || (pubResult.simulated ? 'Отправка не выполнена (нет токена)' : 'Ошибка отправки')),
       messageFormat: format,
       attachmentType: (post.attachmentType as any) || 'none',
       audioFormat: (post as any).audioFormat || (post.attachmentType === 'voice' ? 'voice' : 'audio'),
@@ -393,6 +425,7 @@ async function executeQueuedPostJob(
       audioPerformer: (post as any).audioPerformer,
       protectContent: Boolean((post as any).protectContent),
       linkPreviewEnabled: post.linkPreviewEnabled !== false,
+      linkPreviewAboveText: post.linkPreviewAboveText === true,
       includeTitleInPost: post.includeTitleInPost === true,
       attachmentUrl: post.attachmentUrl,
       attachmentUrls: post.attachmentUrls,
@@ -403,7 +436,7 @@ async function executeQueuedPostJob(
       publishToSocialFeed: post.publishToSocialFeed
     });
 
-    if (pubResult.ok && post.publishToSocialFeed !== false) {
+    if (deliveredOk && post.publishToSocialFeed !== false) {
       syncPublishedPostToPlatformBlog({
         sourcePostId: postId,
         userId: post.userId,
@@ -415,16 +448,19 @@ async function executeQueuedPostJob(
         inlineButtons: post.inlineButtons,
         messageFormat: format,
         category: post.category || 'news',
-        channel: channels[0] || 'Telegram',
+        channel: channels[0] || ((post as any).publishToRss !== false ? 'all' : 'ИИSMM'),
         prompt: post.requestTemplate || title,
-        includeTitleInPost: post.includeTitleInPost === true
+        includeTitleInPost: post.includeTitleInPost === true,
+        styleMeta: { ...((post as any).styleMeta || {}), publishToRss: (post as any).publishToRss !== false }
       });
     }
 
     if (post.userId) {
+      const uidNorm = normalizeUserId(String(post.userId));
+      const statusTag = pubResult.ok ? 'ok' : `err_${buildActionDedupHash([pubResult.error || ''])}`;
       try {
         createNotificationInDb(db, {
-          userId: String(post.userId),
+          userId: uidNorm,
           type: 'publish',
           title: pubResult.ok
             ? `Пост «${title}» опубликован`
@@ -432,21 +468,35 @@ async function executeQueuedPostJob(
           message: pubResult.ok
             ? `Публикация отправлена по расписанию в каналы: ${channels.join(', ')}.`
             : `Не удалось отправить пост по расписанию (${channels.join(', ')}): ${pubResult.error || 'Ошибка отправки'}.`,
-          link: pubResult.ok ? '/history' : `/posts/${postId}`
+          link: `/posts/${postId}`,
+          dedupKey: `post_autopub_bell:${postId}:${statusTag}`
         });
       } catch {}
-    }
 
-    if ((schedule as any).notifyUser && post.userId) {
-      const user = DB.getUsers().find((u) => u.id === post.userId);
-      const tgId = user?.telegramId;
-      if (tgId) {
-        sendPrivateTelegramNotification(
-          tgId,
-          `<b>Автопубликация выполнена</b>\n\nПост: «${title}»\nКаналы: ${channels.join(', ')}\nФормат: ${format === 'rich' ? 'Rich HTML' : 'Markdown v2'}\nСтатус: ${pubResult.ok ? 'Успешно' : 'Ошибка'}`,
-          undefined,
-          { userId: String(post.userId), category: 'publish', title: 'Автопубликация' }
-        ).catch(() => null);
+      if ((schedule as any).notifyUser !== false || !pubResult.ok) {
+        const tgId = resolveUserTelegramId(db, uidNorm);
+        if (tgId) {
+          const replyMarkup = buildTelegramCabinetButtons({
+            postId,
+            includeHistoryFallback: true
+          });
+          const statusLine = pubResult.ok
+            ? 'Успешно'
+            : `Ошибка (${pubResult.error || 'Не удалось отправить'})`;
+          sendPrivateTelegramNotification(
+            tgId,
+            `<b>${pubResult.ok ? 'Автопубликация выполнена' : 'Ошибка автопубликации'}</b>\n\nПост: «${title}»\nКаналы: ${channels.join(', ')}\nФормат: ${format === 'rich' ? 'Rich HTML' : 'Markdown v2'}\nСтатус: ${statusLine}`,
+            replyMarkup,
+            {
+              userId: uidNorm,
+              category: 'publish',
+              type: 'publish',
+              title: pubResult.ok ? 'Автопубликация выполнена' : 'Ошибка автопубликации',
+              link: `/posts/${postId}`,
+              dedupKey: `post_autopub_tg:${postId}:${statusTag}`
+            }
+          ).catch(() => null);
+        }
       }
     }
 
@@ -527,8 +577,16 @@ async function executeQueuedPubJob(
       return { ok: true };
     }
 
+    const pubOwnerUid = String(fresh.parentPost?.userId || pub.userId || '').trim();
+    const adminDmChat = (fresh as any).publishToAdminDm && pubOwnerUid
+      ? resolveUserTelegramId(await getPgDB().catch(() => null), pubOwnerUid)
+      : undefined;
+    const effectivePubTargets = Array.from(
+      new Set([...(fresh.targetChannels || []), ...(adminDmChat ? [String(adminDmChat)] : [])])
+    );
+
     const format = detectMessageFormat(fresh.text, fresh.messageFormat);
-    console.log(`[PostWorker] Publishing queued item "${fresh.title}" (ID: ${pub.id}) -> [${fresh.targetChannels.join(', ')}]`);
+    console.log(`[PostWorker] Publishing queued item "${fresh.title}" (ID: ${pub.id}) -> [${effectivePubTargets.join(', ') || 'RSS/Лента'}]`);
 
     const effectiveReq: DayRequest = fresh.parentPost || {
       id: pub.promptId || pub.id,
@@ -536,35 +594,40 @@ async function executeQueuedPubJob(
       category: (pub as any).category || 'автопостинг',
       dayOfWeek: 'Сегодня',
       requestTemplate: fresh.text,
-      channel: fresh.targetChannels[0] || getDefaultChannelIdentifier(),
-      channels: fresh.targetChannels,
+      channel: effectivePubTargets[0] || '',
+      channels: effectivePubTargets,
       messageFormat: format,
       signature: fresh.signature
     };
 
     let res: any = { ok: false, error: 'Не удалось отправить' };
     try {
-      res = await sendPromptToTelegram(
-        fresh.title,
-        fresh.text,
-        effectiveReq,
-        {
-          messageFormat: format,
-          uppercaseHeader: fresh.uppercaseHeader,
-          signature: fresh.signature,
-          linkPreviewEnabled: fresh.parentPost?.linkPreviewEnabled ?? (pub as any).linkPreviewEnabled ?? true,
-          includeTitleInPost: fresh.includeTitleInPost === true,
-          protectContent: Boolean((fresh.parentPost as any)?.protectContent ?? (pub as any).protectContent),
-          attachmentType: fresh.attachmentType as any,
-          audioFormat: fresh.audioFormat,
-          audioTitle: (fresh.parentPost as any)?.audioTitle ?? (pub as any).audioTitle,
-          audioPerformer: (fresh.parentPost as any)?.audioPerformer ?? (pub as any).audioPerformer,
-          attachmentUrl: fresh.attachmentUrl,
-          attachmentUrls: fresh.attachmentUrls,
-          inlineButtons: fresh.inlineButtons,
-          channels: fresh.targetChannels
-        }
-      );
+      res =
+        effectivePubTargets.length > 0
+          ? await sendPromptToTelegram(
+              fresh.title,
+              fresh.text,
+              effectiveReq,
+              {
+                messageFormat: format,
+                uppercaseHeader: fresh.uppercaseHeader,
+                signature: fresh.signature,
+                linkPreviewEnabled: fresh.parentPost?.linkPreviewEnabled ?? (pub as any).linkPreviewEnabled ?? true,
+                linkPreviewAboveText: fresh.parentPost?.linkPreviewAboveText ?? (pub as any).linkPreviewAboveText ?? false,
+                includeTitleInPost: fresh.includeTitleInPost === true,
+                protectContent: Boolean((fresh.parentPost as any)?.protectContent ?? (pub as any).protectContent),
+                attachmentType: fresh.attachmentType as any,
+                audioFormat: fresh.audioFormat,
+                audioTitle: (fresh.parentPost as any)?.audioTitle ?? (pub as any).audioTitle,
+                audioPerformer: (fresh.parentPost as any)?.audioPerformer ?? (pub as any).audioPerformer,
+                attachmentUrl: fresh.attachmentUrl,
+                attachmentUrls: fresh.attachmentUrls,
+                mediaItems: fresh.mediaItems,
+                inlineButtons: fresh.inlineButtons,
+                channels: effectivePubTargets
+              }
+            )
+          : { ok: true };
     } finally {
       await finalizePublishDedup(
         [pubSlot.dedupKey],
@@ -573,16 +636,21 @@ async function executeQueuedPubJob(
       );
     }
 
+    const isPubDup = Boolean(res?.duplicatePrevented || res?.messageId === 'duplicate_prevented');
+    const pubDeliveredOk = Boolean(res?.ok && !res?.simulated && !isPubDup);
+
     const nowIso = new Date().toISOString();
     DB.updatePublication(pub.id, {
       promptTitle: fresh.title,
       text: fresh.text,
       channel: fresh.targetChannels.join(', '),
-      status: res.ok,
-      statusType: res.ok ? 'published' : 'failed',
+      status: pubDeliveredOk,
+      statusType: pubDeliveredOk ? 'published' : isPubDup ? 'cancelled' : 'failed',
       publishedAt: nowIso,
       messageId: res.messageId,
-      response: res.ok ? 'Успешно отправлено по расписанию' : (res.error || 'Ошибка отправки'),
+      response: pubDeliveredOk
+        ? 'Успешно отправлено по расписанию'
+        : (res.error || (res.simulated ? 'Отправка не выполнена (нет токена)' : 'Ошибка отправки')),
       messageFormat: format,
       attachmentType: fresh.attachmentType as any,
       audioFormat: fresh.audioFormat,
@@ -592,7 +660,7 @@ async function executeQueuedPubJob(
       signature: fresh.signature
     });
 
-    if (res.ok && fresh.parentPost) {
+    if (pubDeliveredOk && fresh.parentPost) {
       const parentFreq = fresh.parentPost.triggerSchedule?.frequency;
       const parentOneOff = !parentFreq || isOneOffScheduleFrequency(parentFreq);
       await DB.updateDayRequestAsync(fresh.parentPost.id, {
@@ -613,10 +681,68 @@ async function executeQueuedPubJob(
         inlineButtons: fresh.inlineButtons,
         messageFormat: format,
         category: fresh.parentPost?.category || (pub as any).category || 'Сценарии',
-        channel: fresh.targetChannels[0] || 'Telegram',
+        channel: fresh.targetChannels[0] || ((fresh as any).publishToRss !== false ? 'all' : 'ИИSMM'),
         prompt: fresh.parentPost?.requestTemplate || fresh.title,
-        includeTitleInPost: fresh.includeTitleInPost === true
+        includeTitleInPost: fresh.includeTitleInPost === true,
+        styleMeta: { ...((fresh.parentPost as any)?.styleMeta || {}), publishToRss: (fresh as any).publishToRss !== false }
       });
+    }
+
+    const ownerRawUid = String(fresh.parentPost?.userId || pub.userId || '').trim();
+    if (ownerRawUid) {
+      const ownerUid = normalizeUserId(ownerRawUid);
+      const db = await getPgDB();
+      const postLinkId = String(fresh.parentPost?.id || pub.promptId || pub.id || '').trim();
+      const postHref = postLinkId.startsWith('req_') ? `/posts/${postLinkId}` : '/history';
+      const statusTag = res.ok ? 'ok' : `err_${buildActionDedupHash([res.error || ''])}`;
+      const isScenarioPost = Boolean(
+        (fresh.parentPost as any)?.styleMeta?.scenarioId ||
+          String(fresh.parentPost?.requestTemplate || '').startsWith('Сгенерировано сценарием:')
+      );
+
+      try {
+        createNotificationInDb(db, {
+          userId: ownerUid,
+          type: 'publish',
+          title: res.ok
+            ? `Пост «${fresh.title}» опубликован`
+            : `Ошибка отправки поста «${fresh.title}»`,
+          message: res.ok
+            ? `Отложенная автопубликация отправлена в каналы: ${fresh.targetChannels.join(', ')}.`
+            : `Не удалось отправить отложенный пост (${fresh.targetChannels.join(', ')}): ${res.error || 'Ошибка отправки'}.`,
+          link: postHref,
+          dedupKey: `post_autopub_bell:${postLinkId}:${statusTag}`
+        });
+      } catch {}
+
+      const parentNotify = (fresh.parentPost?.triggerSchedule as any)?.notifyUser;
+      if (parentNotify !== false || !res.ok) {
+        const tgId = resolveUserTelegramId(db, ownerUid);
+        if (tgId) {
+          const replyMarkup = buildTelegramCabinetButtons({
+            postId: postLinkId,
+            includeHistoryFallback: true,
+            includeScenarios: isScenarioPost
+          });
+          sendPrivateTelegramNotification(
+            tgId,
+            `<b>${res.ok ? 'Автопубликация выполнена' : 'Ошибка автопубликации'}</b>\n\n` +
+              `Пост: «${fresh.title}»\n` +
+              `Каналы: ${fresh.targetChannels.join(', ')}\n` +
+              `Формат: ${format === 'rich' ? 'Rich HTML' : 'Markdown v2'}\n` +
+              `Статус: ${res.ok ? 'Успешно' : `Ошибка (${res.error || 'Не удалось отправить'})`}`,
+            replyMarkup,
+            {
+              userId: ownerUid,
+              category: 'publish',
+              type: 'publish',
+              title: res.ok ? 'Автопубликация выполнена' : 'Ошибка автопубликации',
+              link: postHref,
+              dedupKey: `post_autopub_tg:${postLinkId}:${statusTag}`
+            }
+          ).catch(() => null);
+        }
+      }
     }
 
     savePgDB();
@@ -632,6 +758,9 @@ async function executeQueuedPubJob(
 }
 
 async function ensureQueueSystemReady(): Promise<void> {
+  if (isGoogleAiStudioEnvironment() && process.env.ALLOW_CRON_WORKER_IN_PREVIEW !== '1') {
+    return;
+  }
   if (queueInitialized) return;
   queueInitialized = true;
   await ensureQueueAndBillingSchema();
@@ -649,7 +778,14 @@ async function ensureQueueSystemReady(): Promise<void> {
  * - Enqueues due cron tasks & delayed posts without blocking on execution.
  * - Immediately wakes independent post & fair Round-Robin scenario worker pools.
  */
-export async function tickCentralizedCronWorker() {
+export async function tickCentralizedCronWorker(options?: { force?: boolean }) {
+  if (
+    !options?.force &&
+    isGoogleAiStudioEnvironment() &&
+    process.env.ALLOW_CRON_WORKER_IN_PREVIEW !== '1'
+  ) {
+    return;
+  }
   if (isWorkerRunning) return;
   isWorkerRunning = true;
 
@@ -674,6 +810,16 @@ export async function tickCentralizedCronWorker() {
 
     // Process Promo Folders & Selections
     await processDuePromoFoldersAndSelections(db);
+
+    // Poll external RSS feed trigger scenarios in 'on_update' mode (~every 5 minutes)
+    import('./rss/rssTriggerService')
+      .then((m) => m.processDueRssPollers())
+      .catch(() => 0);
+
+    // Reconcile bidirectional mirror outbox (db1 <-> db2) and hot-refresh local cache
+    import('./pg/mirror/mirrorRelayWorker')
+      .then((m) => m.runMirrorSyncCycle({ refreshLocalCache: true }))
+      .catch(() => null);
   } catch (err) {
     console.error('[Centralized Cron Worker] Heartbeat tick error:', err);
   } finally {
@@ -687,6 +833,13 @@ export async function tickCentralizedCronWorker() {
 export function startCentralizedCronWorker(intervalMs: number = 15000) {
   if (workerInterval) {
     clearInterval(workerInterval);
+  }
+
+  if (isGoogleAiStudioEnvironment() && process.env.ALLOW_CRON_WORKER_IN_PREVIEW !== '1') {
+    console.log(
+      '[Centralized Cron Worker] Preview sandbox detected; skipping background cron & queue workers so production (iismm.ru) never runs duplicate jobs.'
+    );
+    return;
   }
 
   registerPostDeliveryExecutor({

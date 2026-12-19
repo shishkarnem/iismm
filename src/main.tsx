@@ -10,7 +10,16 @@ if (typeof window !== 'undefined') {
     window.__iismmDeferredPrompt = e as any;
   });
   if (import.meta.env.DEV && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/dev-sw.js?dev-sw', { scope: '/', type: 'classic' }).catch(() => null);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          if (reg.active?.scriptURL?.includes('dev-sw.js')) {
+            void reg.unregister();
+          }
+        });
+      })
+      .catch(() => null);
   } else {
     registerSW({ immediate: true });
   }

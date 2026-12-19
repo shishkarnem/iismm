@@ -529,15 +529,51 @@ export function computeMultiScheduleNextRun(
   activeRuleId?: string;
 } {
   const nodes: any[] = Array.isArray(scenario?.nodes) ? scenario.nodes : [];
-  const triggerNode = nodes.find((n) => n.type === 'trigger_schedule' && n.enabled !== false);
+  let triggerNode = nodes.find((n) => n.type === 'trigger_schedule' && n.enabled !== false);
+  const webhookNode = nodes.find((n) => n.type === 'trigger_telegram_webhook' && n.enabled !== false);
+  const rssNode = nodes.find((n) => n.type === 'trigger_rss_feed' && n.enabled !== false);
+
+  // If trigger_rss_feed is configured in strict schedule mode without an explicit trigger_schedule node,
+  // synthesize an effective schedule trigger config from the RSS node's schedule settings.
+  if (!triggerNode && rssNode && rssNode.config?.rssTriggerMode === 'schedule') {
+    const rCfg = rssNode.config || {};
+    const times =
+      Array.isArray(rCfg.rssCronTimes) && rCfg.rssCronTimes.length > 0
+        ? rCfg.rssCronTimes
+        : [String(rCfg.rssCronTime || '09:00')];
+    const days =
+      Array.isArray(rCfg.rssCronDays) && rCfg.rssCronDays.length > 0
+        ? rCfg.rssCronDays
+        : [1, 2, 3, 4, 5, 6, 7];
+    triggerNode = {
+      ...rssNode,
+      type: 'trigger_schedule',
+      config: {
+        cronInterval: 'weekly',
+        cronDays: days,
+        cronTimes: times,
+        cronTime: times[0],
+        timezone: rCfg.timezone || 'Europe/Moscow'
+      }
+    };
+  }
 
   if (!triggerNode) {
+    const whSources = Array.isArray(webhookNode?.config?.sourceParserChannels)
+      ? webhookNode!.config!.sourceParserChannels.filter(Boolean)
+      : webhookNode?.config?.sourceParserChannel
+      ? [String(webhookNode.config.sourceParserChannel)]
+      : [];
     return {
       hasScheduleTrigger: false,
       isOnce: false,
       isCompletedOnce: false,
       nextRunIso: null,
-      humanSchedule: 'Ручной запуск',
+      humanSchedule: webhookNode
+        ? `По вебхуку бота-парсера${whSources.length > 0 ? ` (${whSources.join(', ')})` : ''}`
+        : rssNode
+        ? 'По обновлению внешней Rss-ленты (автопроверка каждые 5 мин)'
+        : 'Ручной запуск',
       cronExpr: ''
     };
   }

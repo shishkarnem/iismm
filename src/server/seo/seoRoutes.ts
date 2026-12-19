@@ -7,6 +7,7 @@ import {
   fetchBlogPostBySlugOrIdFromPg,
 } from "../db/postgres";
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from "../../constants/proTalkStorage";
+import { convertMarkdownToRssHtml } from "../crosspost/rss/rssContentHtml";
 
 function escapeXml(value: unknown): string {
   return String(value ?? "")
@@ -192,7 +193,7 @@ Host: ${host}
       const nowUtc = new Date().toUTCString();
 
       let rss = `<?xml version="1.0" encoding="UTF-8"?>\n`;
-      rss += `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n`;
+      rss += `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n`;
       rss += `<channel>\n`;
       rss += `  <title>Блог и Новости ИИSMM — Автопостинг и Нейросети</title>\n`;
       rss += `  <link>${escapeXml(`${baseUrl}/blog`)}</link>\n`;
@@ -216,11 +217,19 @@ Host: ${host}
           const itemUrl = `${baseUrl}/posts/${postSlugOrId}`;
           const parsedDate = new Date(p.created_at || Date.now());
           const pubDate = Number.isNaN(parsedDate.getTime()) ? nowUtc : parsedDate.toUTCString();
+          const rawMd = String(p?.styleMeta?.markdownContent || p.content || p.desc || p.title || "");
+          const encodedHtml = convertMarkdownToRssHtml(rawMd, itemUrl).replace(/\]\]>/g, ']]]]><![CDATA[>');
           rss += `  <item>\n`;
           rss += `    <title>${escapeXml(p.title || "Публикация ИИSMM")}</title>\n`;
           rss += `    <link>${escapeXml(itemUrl)}</link>\n`;
           rss += `    <guid isPermaLink="true">${escapeXml(itemUrl)}</guid>\n`;
           rss += `    <description>${escapeXml(p.desc || p.title || "Публикация на платформе ИИSMM")}</description>\n`;
+          if (encodedHtml) {
+            rss += `    <content:encoded><![CDATA[${encodedHtml}]]></content:encoded>\n`;
+          }
+          if (p.image) {
+            rss += `    <enclosure url="${escapeXml(String(p.image))}" type="image/jpeg" />\n`;
+          }
           rss += `    <pubDate>${pubDate}</pubDate>\n`;
           rss += `  </item>\n`;
         });
@@ -322,7 +331,8 @@ export function registerSeoSsrHtmlRoutes(
       const rawHost = (req.headers["x-forwarded-host"] as string) || req.headers.host || "iismm.ru";
       const host = rawHost.split(",")[0].trim();
       const rawProto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
-      const protocol = rawProto.split(",")[0].trim();
+      const isPublicProdHost = /iismm\.(ru|online)/i.test(host);
+      const protocol = isPublicProdHost ? "https" : rawProto.split(",")[0].trim();
       const baseUrl = `${protocol}://${host}`;
       const currentUrl = `${baseUrl}${req.originalUrl || req.path}`;
       const canonicalUrl = `${baseUrl}${req.path === "/main" ? "/" : req.path}`;
@@ -352,8 +362,8 @@ export function registerSeoSsrHtmlRoutes(
           "Присоединяйтесь к ИИSMM по приглашению: умный автопостинг, генерация постов и обложек нейросетью, кросспостинг в 10+ соцсетей и +300 ИИрок на баланс.";
       }
 
-      const defaultSocialLightUrl = BRAND_ASSETS.socialLight;
-      const defaultSocialDarkUrl = BRAND_ASSETS.socialDark;
+      const defaultSocialLightUrl = `${baseUrl}/social/og-light.jpg`;
+      const defaultSocialDarkUrl = `${baseUrl}/social/og-dark.jpg`;
       const postImage = normalizeProTalkMediaUrl(post?.image || post?.attachmentUrl);
       const image = postImage || defaultSocialLightUrl;
       const authorName = post?.author?.name || "Команда ИИSMM";

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface SocialIconProps {
   platform: string;
@@ -29,7 +29,7 @@ export default function SocialIcon({ platform, className = '', size = 16 }: Soci
     case 'vk':
       return (
         <img 
-          src={BRAND_ASSETS.vkLogo} 
+          src={toBrowserMediaProxyUrl(BRAND_ASSETS.vkLogo)} 
           alt="VK" 
           referrerPolicy="no-referrer"
           width={size} 
@@ -41,7 +41,7 @@ export default function SocialIcon({ platform, className = '', size = 16 }: Soci
     case 'ok':
       return (
         <img 
-          src={BRAND_ASSETS.okLogo} 
+          src={toBrowserMediaProxyUrl(BRAND_ASSETS.okLogo)} 
           alt="Одноклассники" 
           referrerPolicy="no-referrer"
           width={size} 
@@ -109,7 +109,7 @@ export default function SocialIcon({ platform, className = '', size = 16 }: Soci
     case 'setka':
       return (
         <img 
-          src={BRAND_ASSETS.setkaLogo} 
+          src={toBrowserMediaProxyUrl(BRAND_ASSETS.setkaLogo)} 
           alt="Сетка" 
           referrerPolicy="no-referrer"
           width={size} 
@@ -165,7 +165,7 @@ export default function SocialIcon({ platform, className = '', size = 16 }: Soci
     case 'max':
       return (
         <img 
-          src={BRAND_ASSETS.maxLogo} 
+          src={toBrowserMediaProxyUrl(BRAND_ASSETS.maxLogo)} 
           alt="Max" 
           referrerPolicy="no-referrer"
           width={size} 

@@ -14,9 +14,12 @@ import {
 } from '../scenarios/scenarioScheduleCalc';
 import { markDueOnceRulesCompletedOnScenario } from '../scenarios/schedule/multiScheduleEngine';
 import { isPostRecentlyPublished } from '../telegram/publishDedupGuard';
+import { isScenarioPausedNow } from '../../shared/scenarios/pauseScheduleHelpers';
+import { processAutoResumePausedScenarios } from '../scenarios/schedule/scenarioPauseService';
 import { enqueueScheduledJob } from './jobQueueRepo';
 
 const DISPATCHER_BOOT_MS = Date.now();
+const PREBOOT_CATCHUP_GRACE_MS = 10 * 60 * 1000;
 const MAX_ENQUEUE_LATENESS_MS = 15 * 60 * 1000;
 
 let isBackgroundBackupRunning = false;
@@ -52,7 +55,7 @@ async function enqueueScenarioCronRow(
     getScenarioByIdFromDb(db, itemId) ||
     DB.getScenarios().find((s) => s.id === itemId);
 
-  if (!scen || scen.enabled === false) {
+  if (!scen || isScenarioPausedNow(scen)) {
     db.run("UPDATE cron SET status = 'paused' WHERE id = ?", [cronId]);
     savePgDB();
     return false;
@@ -86,10 +89,10 @@ async function enqueueScenarioCronRow(
     return false;
   }
 
-  // Staleness & pre-boot check applies ONLY at enqueue time, never while waiting in queue!
+  // Staleness & pre-boot check applies ONLY at enqueue time, allowing a safe 10m restart catch-up window!
   if (
     !scheduledMs ||
-    scheduledMs < DISPATCHER_BOOT_MS ||
+    scheduledMs < DISPATCHER_BOOT_MS - PREBOOT_CATCHUP_GRACE_MS ||
     nowMs - scheduledMs > MAX_ENQUEUE_LATENESS_MS
   ) {
     db.run(
@@ -259,7 +262,7 @@ async function enqueuePostCronRow(cronRow: any, db: any): Promise<boolean> {
   const rawSched = cronRow.next_run ? String(cronRow.next_run) : '';
   const schedMs = rawSched ? Date.parse(rawSched.includes('T') ? rawSched : `${rawSched.replace(' ', 'T')}Z`) : 0;
   const lateByMs = Date.now() - schedMs;
-  const isRecurringPreBoot = !isCompleted && schedMs < DISPATCHER_BOOT_MS - 2 * 60 * 1000;
+  const isRecurringPreBoot = !isCompleted && schedMs < DISPATCHER_BOOT_MS - PREBOOT_CATCHUP_GRACE_MS;
   const isStalePreBoot = !schedMs || Number.isNaN(schedMs) || isRecurringPreBoot || lateByMs > MAX_ENQUEUE_LATENESS_MS;
 
   if (isStalePreBoot) {
@@ -444,6 +447,7 @@ export async function dispatchDueCronAndPostsToQueue(handlers: {
   };
 
   const db = await getPgDB();
+  await processAutoResumePausedScenarios(db).catch(() => 0);
   const nowIso = new Date().toISOString();
 
   let rows: any[] = [];
@@ -454,7 +458,7 @@ export async function dispatchDueCronAndPostsToQueue(handlers: {
          AND next_run IS NOT NULL
          AND next_run <= $1
        ORDER BY next_run ASC
-       LIMIT 250`,
+       LIMIT 1000`,
       [nowIso],
       { safeMode: false, retries: 1 }
     );
@@ -466,7 +470,7 @@ export async function dispatchDueCronAndPostsToQueue(handlers: {
         AND next_run IS NOT NULL
         AND (next_run <= datetime('now') OR next_run <= '${nowIso}')
       ORDER BY next_run ASC
-      LIMIT 250
+      LIMIT 1000
     `);
     if (res.length > 0 && res[0].values.length > 0) {
       const columns = res[0].columns;
@@ -482,15 +486,14 @@ export async function dispatchDueCronAndPostsToQueue(handlers: {
 
   let runAutopostCheck = false;
 
+  const postTasks: any[] = [];
+  const scenarioTasks: any[] = [];
+
   for (const task of rows) {
     if (task.item_type === 'post') {
-      if (await enqueuePostCronRow(task, db)) {
-        summary.enqueuedPosts++;
-      }
+      postTasks.push(task);
     } else if (task.item_type === 'scenery') {
-      if (await enqueueScenarioCronRow(task, db)) {
-        summary.enqueuedScenarios++;
-      }
+      scenarioTasks.push(task);
     } else if (task.item_type === 'autopost' || task.id === 'cron_autopost_dispatcher') {
       const nextIso = new Date(Date.now() + 30000).toISOString();
       try {
@@ -519,6 +522,17 @@ export async function dispatchDueCronAndPostsToQueue(handlers: {
           });
       }
     }
+  }
+
+  const [postResults, scenarioResults] = await Promise.all([
+    Promise.allSettled(postTasks.map((task) => enqueuePostCronRow(task, db))),
+    Promise.allSettled(scenarioTasks.map((task) => enqueueScenarioCronRow(task, db)))
+  ]);
+  for (const r of postResults) {
+    if (r.status === 'fulfilled' && r.value) summary.enqueuedPosts++;
+  }
+  for (const r of scenarioResults) {
+    if (r.status === 'fulfilled' && r.value) summary.enqueuedScenarios++;
   }
 
   if (runAutopostCheck) {

@@ -21,6 +21,8 @@ export interface SyncToPlatformBlogParams {
   prompt?: string;
   includeTitleInPost?: boolean;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
+  isPinned?: boolean;
   styleMeta?: PostStyleMetaPayload | any;
   styleId?: string;
   styleTitle?: string;
@@ -105,6 +107,8 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
           messageFormat: params.messageFormat === 'rich' ? 'rich' : 'v2',
           includeTitleInPost: params.includeTitleInPost,
           linkPreviewEnabled: params.linkPreviewEnabled,
+          linkPreviewAboveText: params.linkPreviewAboveText,
+          ...(params.isPinned !== undefined ? { isPinned: params.isPinned } : {}),
           image: primaryImage || '',
           album: albumData,
           ...(resolvedStyleMeta ? { styleMeta: resolvedStyleMeta } : {})
@@ -132,6 +136,8 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
       messageFormat: params.messageFormat === 'rich' ? 'rich' : 'v2',
       includeTitleInPost: params.includeTitleInPost,
       linkPreviewEnabled: params.linkPreviewEnabled,
+      linkPreviewAboveText: params.linkPreviewAboveText,
+      ...(params.isPinned !== undefined ? { isPinned: params.isPinned } : {}),
       tag: params.channel ? `Канал ${params.channel}` : 'Telegram',
       dateStr: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
       author: {

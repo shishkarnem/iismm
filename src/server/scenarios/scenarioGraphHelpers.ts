@@ -1,6 +1,5 @@
 import { DB, getDefaultChannelIdentifier } from '../db';
 import { prepareRichMarkdown } from '../telegramRich';
-import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { enforceParagraphsAndRichBlocks } from '../formatting/textParagraphFormatter';
 import { sendPromptToTelegram } from '../telegram';
 import {
@@ -9,9 +8,12 @@ import {
 } from './runners/scenarioVisualRunner';
 import { ScenarioConditionRule, ScenarioRichPart } from '../../types';
 import { syncPublishedPostToPlatformBlog } from '../social/blogFeedSyncHelper';
-import { applyScenarioTemplateVariables, buildScenarioMacroContext } from './scenarioAiHelpers';
-import { throwIfAborted } from '../protalk/protalkBotTransport';
-import { hasTitleOrHeadingInBody } from '../../utils/formatting/postTitleAndTagHelpers';
+import {
+  applyScenarioTemplateVariables,
+  buildScenarioMacroContext
+} from './scenarioAiHelpers';
+import { ProTalkBotError, throwIfAborted } from '../protalk/protalkBotTransport';
+import { detectAiBotGreetingOrFiller } from '../protalk/aiGreetingGuard';
 import { truncateToLastSentenceFit } from '../../shared/humanPrompts/sentenceClamp';
 import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
 import { recordTemplateExampleFromGeneration } from '../templates/templateExampleTracker';
@@ -22,8 +24,18 @@ import {
   formatZonedDateTimeLocalInput,
   computeDynamicPublishSchedule
 } from './schedule/scenarioPublishSchedule';
+import { allocateNextFreeChannelSlot } from '../crosspost/channelQueueService';
+import { getPgDB } from '../db/postgres';
+import { resolveUserTelegramId } from '../billing/balanceTelegramNotify';
+import { resolvePublishDestinationsState } from '../../utils/schedule/publishDestinations';
+import { repairHyperlinksAndLinks } from '../../utils/formatting/hyperlinkIntegrity';
+import {
+  assembleRichPartsIntoMessage,
+  resolvePublishMediaAndRichText
+} from './publish/richPublishMediaHelper';
 
 export {
+  assembleRichPartsIntoMessage,
   resolveImageNodeFnMode,
   executeRichPartVisualNode,
   isVisualGeneratorNodeType,
@@ -32,120 +44,6 @@ export {
   formatZonedDateTimeLocalInput,
   computeDynamicPublishSchedule
 };
-
-/**
- * Собирает части Rich-сообщения (1..10) со встроенными картинками, слайдерами и коллажами в единый Rich Markdown
- */
-export function assembleRichPartsIntoMessage(params: {
-  title?: string;
-  parts: ScenarioRichPart[];
-  fallbackText?: string;
-  includeTitle?: boolean;
-  includePartHeadings?: boolean;
-  headingLevel?: 'h1' | 'h2' | 'h3';
-  separator?: 'blank_line' | 'blank' | 'divider' | 'line' | 'space' | 'none';
-  signature?: string;
-  attachSignature?: boolean;
-  coverUrl?: string;
-}): string {
-  const { parts } = params;
-  const isCompactSep = params.separator === 'none' || params.separator === 'space';
-
-  if (!Array.isArray(parts) || parts.length === 0) {
-    let base = params.fallbackText || '';
-    if (params.includeTitle && params.title && !hasTitleOrHeadingInBody(base, params.title)) {
-      base = `# ${params.title.trim()}\n\n${base}`.trim();
-    }
-    if (params.attachSignature && params.signature?.trim()) {
-      base = `${base}\n\n${params.signature.trim()}`.trim();
-    }
-    return prepareRichMarkdown(base, {
-      attachmentUrl: params.coverUrl,
-      preserveCompactSpacing: isCompactSep
-    }).slice(0, 32000);
-  }
-
-  const hPrefix =
-    params.headingLevel === 'h1' ? '#' : params.headingLevel === 'h3' ? '###' : '##';
-  const blocks: string[] = [];
-
-  const firstPartProbe = [parts[0]?.heading ? `# ${parts[0].heading}` : '', parts[0]?.text || '']
-    .filter(Boolean)
-    .join('\n');
-  if (params.includeTitle !== false && params.title?.trim() && !hasTitleOrHeadingInBody(firstPartProbe, params.title)) {
-    blocks.push(`# ${params.title.trim().replace(/^#+\s*/, '')}`);
-  }
-
-  const buildVisualTag = (part: ScenarioRichPart): string => {
-    const urls = (part.imageUrls || [])
-      .map((u) => normalizeProTalkMediaUrl(String(u || '').trim()))
-      .filter(Boolean);
-    if (urls.length === 0 || part.visualType === 'none') return '';
-    if (part.visualType === 'slideshow' && urls.length >= 2) {
-      return `<tg-slideshow>\n${urls.map((u) => `![](${u})`).join('\n')}\n</tg-slideshow>`;
-    }
-    if (part.visualType === 'collage' && urls.length >= 2) {
-      return `<tg-collage>\n${urls.map((u) => `![](${u})`).join('\n')}\n</tg-collage>`;
-    }
-    return `![](${urls[0]})`;
-  };
-
-  const allowHeadings = params.includePartHeadings !== false;
-
-  parts.forEach((part) => {
-    const cleanHeadingText = part.heading?.trim()
-      ? part.heading.trim().replace(/^#+\s*/, '')
-      : '';
-    const headingLine = allowHeadings && cleanHeadingText ? `${hPrefix} ${cleanHeadingText}` : '';
-    const visualBlock = buildVisualTag(part);
-    let bodyText = String(part.text || '').trim();
-
-    if (!allowHeadings) {
-      bodyText = bodyText.replace(/^#{1,4}\s+[^\n]+\n*/gm, '').trim();
-    } else if (cleanHeadingText) {
-      const escaped = cleanHeadingText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      bodyText = bodyText
-        .replace(new RegExp(`^(?:#{1,4}\\s+|\\*\\*)?${escaped}(?:\\*\\*)?\\s*\\n*`, 'i'), '')
-        .trim();
-    }
-
-    const pos = part.visualPosition || 'after_heading';
-    const sub: string[] = [];
-    if (pos === 'before_heading' || pos === 'before_text') {
-      if (visualBlock) sub.push(visualBlock);
-      if (headingLine) sub.push(headingLine);
-      if (bodyText) sub.push(bodyText);
-    } else if (pos === 'after_text') {
-      if (headingLine) sub.push(headingLine);
-      if (bodyText) sub.push(bodyText);
-      if (visualBlock) sub.push(visualBlock);
-    } else {
-      if (headingLine) sub.push(headingLine);
-      if (visualBlock) sub.push(visualBlock);
-      if (bodyText) sub.push(bodyText);
-    }
-
-    const joined = sub.filter(Boolean).join('\n\n');
-    if (joined) blocks.push(joined);
-  });
-
-  const sep =
-    params.separator === 'divider' || params.separator === 'line'
-      ? '\n\n---\n\n'
-      : isCompactSep
-      ? '\n'
-      : '\n\n';
-  let combined = blocks.join(sep);
-
-  if (params.attachSignature && params.signature?.trim()) {
-    combined = `${combined}\n\n${params.signature.trim()}`.trim();
-  }
-
-  return prepareRichMarkdown(combined, {
-    attachmentUrl: params.coverUrl && !combined.includes(params.coverUrl) ? params.coverUrl : undefined,
-    preserveCompactSpacing: isCompactSep
-  }).slice(0, 32000);
-}
 
 /**
  * Проверка условий блока logic_filter (если / иначе)
@@ -168,13 +66,15 @@ export function evaluateLogicFilterNode(
   const isOrMode = config?.conditionLogic === 'or' || config?.conditionLogic === 'any';
   const text = String(runningContext.text || '');
   const lowerText = text.toLowerCase();
-  const hasEmbeddedRichMedia = /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/i.test(
+  const hasEmbeddedRichMedia = /<(?:tg-slideshow|tg-collage|tg-document|video|audio)\b|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)|```tg-(?:video|gallery)/i.test(
     text
   );
   const hasMedia = Boolean(
     hasEmbeddedRichMedia ||
       runningContext.imageUrl ||
       (Array.isArray(runningContext.imageUrls) && runningContext.imageUrls.length > 0) ||
+      (Array.isArray(runningContext.attachmentUrls) && runningContext.attachmentUrls.length > 0) ||
+      (Array.isArray(runningContext.mediaItems) && runningContext.mediaItems.length > 0) ||
       (Array.isArray(runningContext.parts) &&
         runningContext.parts.some((p: ScenarioRichPart) => (p.imageUrls || []).length > 0))
   );
@@ -255,6 +155,16 @@ export function evaluateLogicFilterNode(
         details.push(`Частей Rich (${partsCount}) >= ${minParts}: ${ok ? 'да' : 'нет'}`);
         break;
       }
+      case 'message_format_is': {
+        const expectedFmt = String(val || 'rich').toLowerCase() === 'rich' ? 'rich' : 'v2';
+        const actualRaw = String(
+          runningContext.detectedFormat || runningContext.messageFormat || ''
+        ).toLowerCase();
+        const actualFmt = actualRaw === 'rich' ? 'rich' : 'v2';
+        ok = actualFmt === expectedFmt;
+        details.push(`Формат сообщения (${actualFmt}) == ${expectedFmt}: ${ok ? 'да' : 'нет'}`);
+        break;
+      }
       default:
         ok = true;
     }
@@ -289,12 +199,14 @@ export function hasV2MediaInScenarioChain(
     runningContext?.imageUrl ||
       (Array.isArray(runningContext?.imageUrls) && runningContext!.imageUrls.length > 0) ||
       (Array.isArray(runningContext?.attachmentUrls) && runningContext!.attachmentUrls.length > 0) ||
+      (Array.isArray(runningContext?.mediaItems) && runningContext!.mediaItems.length > 0) ||
       (runningContext?.attachmentType && !['none', 'video_note'].includes(runningContext.attachmentType))
   );
   const sigNode = activeNodes.find((n) => n.type === 'format_signature');
   const pubNode = activeNodes.find((n) => n.type === 'publish_post' || n.type === 'publish_telegram');
   const sigText = String(sigNode?.config?.signature || pubNode?.config?.signature || runningContext?.signature || '').trim();
-  return { hasMedia: hasNodeMedia || hasCtxMedia, signatureReserve: sigText ? Math.min(250, sigText.length + 4) : 0 };
+  const sigVisibleLen = sigText.replace(/<[^>]+>/g, '').trim().length;
+  return { hasMedia: hasNodeMedia || hasCtxMedia, signatureReserve: sigVisibleLen ? Math.min(250, sigVisibleLen + 4) : 0 };
 }
 
 export function clampV2MediaCaptionText(rawText: string, maxCharsLimit = 1024): string {
@@ -311,7 +223,7 @@ export async function executePublishPostNode(params: {
   isTestRun: boolean;
   allowLivePublishInTest?: boolean;
   runStartedAt: Date;
-  scenarioMeta?: { id?: string; name?: string; category?: string; topicCategory?: string; targetChannels?: string[]; messageFormat?: 'v2' | 'rich' };
+  scenarioMeta?: { id?: string; templateId?: string; name?: string; category?: string; topicCategory?: string; targetChannels?: string[]; messageFormat?: 'v2' | 'rich' };
   signal?: AbortSignal;
 }): Promise<{ output: Record<string, any>; message: string; actualCost: number }> {
   const { nodeType, config, runningContext, cleanUserId, isTestRun, allowLivePublishInTest, runStartedAt, scenarioMeta, signal } = params;
@@ -332,33 +244,58 @@ export async function executePublishPostNode(params: {
     }
   }
 
+  const userChannels = DB.getChannels(cleanUserId);
   const defaultChan = getDefaultChannelIdentifier();
-  const explicitEmptyDraft =
-    effectiveConfig.publishTimingMode === 'draft_only' &&
-    Array.isArray(effectiveConfig.channels) &&
-    effectiveConfig.channels.length === 0 &&
-    !effectiveConfig.channelId;
+  const legacyFallback =
+    Array.isArray(scenarioMeta?.targetChannels) && scenarioMeta!.targetChannels!.length > 0
+      ? scenarioMeta!.targetChannels!
+      : defaultChan
+      ? [defaultChan]
+      : [];
 
-  const targetChannels: string[] = explicitEmptyDraft
-    ? []
-    : Array.isArray(effectiveConfig.channels) && effectiveConfig.channels.length > 0
-    ? effectiveConfig.channels
-    : effectiveConfig.channelId
-    ? [effectiveConfig.channelId]
-    : Array.isArray(scenarioMeta?.targetChannels) && scenarioMeta!.targetChannels!.length > 0
-    ? scenarioMeta!.targetChannels!
-    : [defaultChan];
+  if (runningContext.defaultPublishToRss === true && effectiveConfig.publishToRss === undefined) {
+    effectiveConfig.publishToRss = true;
+  }
+  const dest = resolvePublishDestinationsState(effectiveConfig, userChannels, legacyFallback);
+  const targetChannels = dest.telegramChannels;
+  const adminDmChatId = dest.publishToAdminDm
+    ? resolveUserTelegramId(await getPgDB().catch(() => null), cleanUserId, runningContext.telegramId)
+    : undefined;
+  const tgDeliveryTargets = Array.from(
+    new Set([
+      ...targetChannels,
+      ...(dest.publishToAdminDm && adminDmChatId ? [String(adminDmChatId)] : [])
+    ])
+  );
+  const destLabels = [
+    ...targetChannels,
+    ...(dest.publishToSocialFeed ? ['Открытая лента'] : []),
+    ...(dest.publishToRss ? ['RSS'] : []),
+    ...(dest.publishToAdminDm ? ['Личка админу'] : []),
+    ...(dest.isDraftOnly ? ['Черновик'] : [])
+  ];
+  const channelLabelForLog = destLabels.join(', ') || defaultChan || 'Черновик';
 
-  const activeFormat: 'v2' | 'rich' =
-    (effectiveConfig.messageFormat ||
-      runningContext.messageFormat ||
-      scenarioMeta?.messageFormat ||
-      'v2') === 'rich'
+  const requestedFmtRaw =
+    effectiveConfig.messageFormat && effectiveConfig.messageFormat !== 'auto'
+      ? effectiveConfig.messageFormat
+      : runningContext.richAssembled === true
       ? 'rich'
-      : 'v2';
+      : runningContext.targetFormatOverride && runningContext.targetFormatOverride !== 'auto'
+      ? runningContext.targetFormatOverride
+      : runningContext.messageFormat && runningContext.messageFormat !== 'auto'
+      ? runningContext.messageFormat
+      : scenarioMeta?.messageFormat && String(scenarioMeta.messageFormat) !== 'auto'
+      ? scenarioMeta.messageFormat
+      : runningContext.detectedFormat || 'v2';
+  const activeFormat: 'v2' | 'rich' = requestedFmtRaw === 'rich' ? 'rich' : 'v2';
 
   let finalPostText = enforceParagraphsAndRichBlocks(
-    String(runningContext.text || '').trim(),
+    repairHyperlinksAndLinks(
+      String(runningContext.text || '').trim(),
+      [String(runningContext.text || ''), String(runningContext.sourceUrl || '')].filter(Boolean).join('\n'),
+      activeFormat
+    ),
     activeFormat
   );
   const shouldIncludeAssemblyTitle =
@@ -369,95 +306,32 @@ export async function executePublishPostNode(params: {
       : effectiveConfig.includeTitleInPost === true;
   const includeTitleInPost = false;
 
-  if (
-    activeFormat === 'rich' &&
-    Array.isArray(runningContext.parts) &&
-    runningContext.parts.length > 0 &&
-    !runningContext.richAssembled
-  ) {
-    const hasPartImages = runningContext.parts.some(
-      (p: any) => Array.isArray(p?.imageUrls) && p.imageUrls.length > 0
-    );
-    finalPostText = assembleRichPartsIntoMessage({
-      title: runningContext.title || runningContext.topic,
-      parts: runningContext.parts,
-      fallbackText: finalPostText,
-      includeTitle: shouldIncludeAssemblyTitle,
-      includePartHeadings: runningContext.keepPartHeadings !== false,
-      signature: effectiveConfig.signature || runningContext.signature || '',
-      attachSignature: false,
-      coverUrl: !hasPartImages && runningContext.imageUrl ? String(runningContext.imageUrl).trim() : undefined
-    });
-    runningContext.text = finalPostText;
-  } else if (
-    activeFormat === 'rich' &&
-    !runningContext.richAssembled &&
-    Array.isArray(runningContext.imageUrls) &&
-    runningContext.imageUrls.length > 1
-  ) {
-    const richTag = runningContext.mediaType === 'collage' ? 'tg-collage' : 'tg-slideshow';
-    const hasAnyMultiRichTag = /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>/i.test(
-      finalPostText
-    );
-    if (!hasAnyMultiRichTag) {
-      const normalizedImgs = runningContext.imageUrls
-        .map((u: string) => normalizeProTalkMediaUrl(String(u || '').trim()))
-        .filter((u: string) => Boolean(u) && !finalPostText.includes(u));
-      if (normalizedImgs.length >= 2) {
-        const tagBlock = `<${richTag}>\n${normalizedImgs
-          .map((u: string) => `![](${u})`)
-          .join('\n')}\n</${richTag}>`;
-        finalPostText = `${tagBlock}\n\n${finalPostText}`.trim();
-        runningContext.text = finalPostText;
-      }
-    }
-  }
+  const initialResolved = resolvePublishMediaAndRichText({
+    activeFormat,
+    effectiveConfig,
+    runningContext,
+    initialPostText: finalPostText,
+    shouldIncludeAssemblyTitle
+  });
+  finalPostText = initialResolved.finalPostText;
+  const { ctxMediaItems, finalUrls, finalAttachmentType } = initialResolved;
+  let { effectiveCoverUrlForRichOrV2 } = initialResolved;
 
   const finalTitle =
     runningContext.title || runningContext.topic || scenarioMeta?.name || 'Пост из сценария';
   if (!finalPostText) {
     finalPostText = String(runningContext.topic || runningContext.title || '').trim();
   }
-  const v2FilesUrls: string[] = Array.isArray(runningContext.v2Files)
-    ? runningContext.v2Files.map((f: any) => String(f?.url || '').trim()).filter(Boolean)
-    : [];
-  const rawUrls: string[] =
-    Array.isArray(runningContext.imageUrls) && runningContext.imageUrls.filter(Boolean).length > 0
-      ? runningContext.imageUrls.filter(Boolean)
-      : Array.isArray(runningContext.attachmentUrls) &&
-        runningContext.attachmentUrls.filter(Boolean).length > 0
-      ? runningContext.attachmentUrls.filter(Boolean)
-      : v2FilesUrls.length > 0
-      ? v2FilesUrls
-      : runningContext.imageUrl
-      ? [runningContext.imageUrl]
-      : [];
-  const finalUrls = Array.from(
-    new Set(
-      rawUrls
-        .map((u) =>
-          activeFormat === 'rich' ? normalizeProTalkMediaUrl(String(u || '').trim()) : String(u || '').trim()
-        )
-        .filter(Boolean)
-    )
-  );
-
-  const hasEmbeddedRichMediaInBody =
-    activeFormat === 'rich' &&
-    /<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>|!\[[^\]]*\]\(https?:\/\/[^\s)]+\)/i.test(
+  const sourceLenForPublishGuard = String(runningContext.parsedText || '').trim().length;
+  const publishGreetingErr = detectAiBotGreetingOrFiller(finalPostText, {
+    sourceLength: sourceLenForPublishGuard
+  });
+  if (publishGreetingErr) {
+    throw new ProTalkBotError(
+      `${publishGreetingErr} — публикация отменена, Иирки не списаны.`,
       finalPostText
     );
-  const firstNormalizedRichUrl = finalUrls[0] || '';
-
-  const finalAttachmentType =
-    activeFormat === 'rich'
-      ? finalUrls.length === 1 &&
-        !hasEmbeddedRichMediaInBody &&
-        !finalPostText.includes(firstNormalizedRichUrl)
-        ? 'photo'
-        : 'none'
-      : runningContext.attachmentType ||
-        (finalUrls.length > 1 ? 'album' : finalUrls[0] ? 'photo' : 'none');
+  }
 
   const pubMacroVars = buildScenarioMacroContext(runningContext, {}, {
     channels: targetChannels.join(', '),
@@ -467,31 +341,39 @@ export async function executePublishPostNode(params: {
     String(effectiveConfig.signature || runningContext.signature || '').trim(),
     pubMacroVars
   ).trim();
-  const inlineBtnsList = Array.isArray(runningContext.inlineButtons)
+  const forbidInlineButtonsForV2Album =
+    activeFormat === 'v2' && finalAttachmentType === 'album';
+  if (forbidInlineButtonsForV2Album) {
+    runningContext.inlineButtons = [];
+  }
+  const inlineBtnsList = forbidInlineButtonsForV2Album
+    ? []
+    : Array.isArray(runningContext.inlineButtons)
     ? runningContext.inlineButtons
     : [];
   const totalInlineBtnsCount = inlineBtnsList.reduce(
     (acc: number, row: any) => acc + (Array.isArray(row) ? row.length : 0),
     0
   );
-  const isMediaCaption =
+  const hasCaptionMedia =
     activeFormat === 'v2' &&
-    finalAttachmentType !== 'none' &&
-    finalAttachmentType !== 'video_note' &&
-    finalUrls.length > 0;
-  const hardV2Limit = isMediaCaption ? 1024 : 4096;
-  const sigExtra = sigStr && !finalPostText.includes(sigStr) ? sigStr.length + 2 : 0;
-  const maxBodyChars = Math.max(120, hardV2Limit - sigExtra);
+    finalUrls.length > 0 &&
+    ['album', 'photo', 'video', 'document', 'audio', 'voice'].includes(finalAttachmentType);
+  const explicitPubMax = Number(effectiveConfig.maxChars || 0);
+  const hardV2Limit =
+    hasCaptionMedia && !(explicitPubMax > 1024) ? 1000 : 4096;
+  const sigVisibleExtra =
+    sigStr && !finalPostText.includes(sigStr)
+      ? sigStr.replace(/<[^>]+>/g, '').trim().length + 2
+      : 0;
+  const maxBodyChars = Math.max(120, hardV2Limit - sigVisibleExtra);
 
   if (activeFormat === 'v2' && finalPostText) {
     finalPostText = clampV2MediaCaptionText(finalPostText, maxBodyChars);
     runningContext.text = finalPostText;
   }
 
-  const buttonsAttachedToPost = !(
-    activeFormat === 'v2' &&
-    (finalAttachmentType === 'album' || finalAttachmentType === 'video_note')
-  );
+  const buttonsAttachedToPost = totalInlineBtnsCount > 0;
   const systemicAssembly = {
     format: activeFormat,
     hasMedia: finalUrls.length > 0 && finalAttachmentType !== 'none',
@@ -504,39 +386,67 @@ export async function executePublishPostNode(params: {
     buttonsAttached: buttonsAttachedToPost && totalInlineBtnsCount > 0
   };
 
-  const effectiveCoverUrlForRichOrV2 =
-    activeFormat === 'rich' ? (finalAttachmentType === 'photo' ? firstNormalizedRichUrl : '') : finalUrls[0] || '';
-  const effectiveTimezone = String(effectiveConfig.timezone || 'Europe/Moscow').trim() || 'Europe/Moscow';
+  effectiveCoverUrlForRichOrV2 = effectiveCoverUrlForRichOrV2 || (finalUrls[0] || '');
+  let effectiveTimezone = String(effectiveConfig.timezone || 'Europe/Moscow').trim() || 'Europe/Moscow';
   const scheduleCalc = computeDynamicPublishSchedule(effectiveConfig, runStartedAt, effectiveTimezone);
-  const shouldPublishImmediately = scheduleCalc.mode === 'immediate' || (isTestRun && Boolean(allowLivePublishInTest));
+
+  if (scheduleCalc.mode === 'channel_queue') {
+    const primaryTarget = targetChannels[0] || defaultChan;
+    if (primaryTarget) {
+      try {
+        const allocated = await allocateNextFreeChannelSlot({
+          rawChannel: primaryTarget,
+          userId: cleanUserId,
+          fromDate: runStartedAt
+        });
+        scheduleCalc.scheduledForIso = allocated.scheduledIso;
+        effectiveTimezone = allocated.timezone || effectiveTimezone;
+        scheduleCalc.humanSummary = `В очередь канала (${allocated.humanLabel})`;
+      } catch (qErr: any) {
+        console.warn('[PublishPost] channel_queue fallback:', qErr?.message || qErr);
+      }
+    }
+  }
+
+  const shouldPublishImmediately =
+    !dest.isDraftOnly && (scheduleCalc.mode === 'immediate' || (isTestRun && Boolean(allowLivePublishInTest)));
 
   if (isTestRun && !allowLivePublishInTest && nodeType !== 'save_draft') {
     return {
       output: {
-        readyToPublish: true, publishTimingMode: scheduleCalc.mode, scheduledFor: scheduleCalc.scheduledForIso,
+        readyToPublish: true, publishTimingMode: dest.isDraftOnly ? 'draft_only' : scheduleCalc.mode, scheduledFor: scheduleCalc.scheduledForIso,
         timingSummary: scheduleCalc.humanSummary, scheduleSummary: scheduleCalc.humanSummary, adjustedReason: scheduleCalc.adjustedReason,
-        channels: targetChannels, channel: targetChannels.join(', '), title: finalTitle, text: finalPostText,
-        includeTitleInPost,
+        channels: targetChannels, channel: channelLabelForLog, title: finalTitle, text: finalPostText,
+        includeTitleInPost, publishToSocialFeed: dest.publishToSocialFeed, publishToRss: dest.publishToRss, publishToAdminDm: dest.publishToAdminDm,
         messageFormat: activeFormat, attachmentType: finalAttachmentType, audioTitle: runningContext.audioTitle || '',
         audioPerformer: runningContext.audioPerformer || '', protectContent: Boolean(runningContext.protectContent),
-        imageUrl: finalUrls[0] || '', imageUrls: finalUrls, inlineButtons: inlineBtnsList,
+        imageUrl: finalUrls[0] || '', imageUrls: finalUrls, mediaItems: ctxMediaItems, inlineButtons: inlineBtnsList,
         systemicAssembly
       },
-      message: `Системная сборка (${finalPostText.length} симв., медиа: ${finalUrls.length}, кнопок: ${totalInlineBtnsCount}) и проверка: ${scheduleCalc.humanSummary} -> ${targetChannels.join(', ')}`,
+      message: `Системная сборка (${finalPostText.length} симв., медиа: ${finalUrls.length}, кнопок: ${totalInlineBtnsCount}) и проверка: ${scheduleCalc.humanSummary} -> ${channelLabelForLog}`,
       actualCost: 0
     };
   }
 
-  const isDelayedScheduled = !shouldPublishImmediately && scheduleCalc.mode !== 'draft_only' && Boolean(scheduleCalc.scheduledForIso);
+  const isDelayedScheduled = !dest.isDraftOnly && !shouldPublishImmediately && scheduleCalc.mode !== 'draft_only' && Boolean(scheduleCalc.scheduledForIso);
   const postTriggerSchedule = isDelayedScheduled
     ? {
-        enabled: true, frequency: 'once',
+        enabled: true, frequency: 'once', destinationsVersion: 2,
         exactDateTime: scheduleCalc.scheduledForIso ? formatZonedDateTimeLocalInput(new Date(scheduleCalc.scheduledForIso), effectiveTimezone) : undefined,
-        timezone: effectiveTimezone, notifyUser: true, publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false
+        timezone: effectiveTimezone, notifyUser: true,
+        publishToSocialFeed: dest.publishToSocialFeed, publishToRss: dest.publishToRss, publishToAdminDm: dest.publishToAdminDm
       }
-    : { enabled: false, publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false };
+    : {
+        enabled: false, destinationsVersion: 2,
+        publishToSocialFeed: dest.publishToSocialFeed, publishToRss: dest.publishToRss, publishToAdminDm: dest.publishToAdminDm
+      };
 
   const initialDraftStatus = isDelayedScheduled ? 'запланирован' : 'создается';
+  const mergedStyleMeta = {
+    ...(runningContext.styleMeta || (scenarioMeta?.id ? { scenarioId: scenarioMeta.id, messageFormat: activeFormat } : {})),
+    ...(ctxMediaItems.length > 0 ? { mediaItems: ctxMediaItems } : {}),
+    publishToRss: dest.isDraftOnly ? false : dest.publishToRss
+  };
 
   const draftPayload = {
     title: finalTitle,
@@ -548,10 +458,11 @@ export async function executePublishPostNode(params: {
     requestTemplate: `Сгенерировано сценарием: ${finalTitle}`,
     postText: finalPostText || finalTitle,
     imagePrompt: runningContext.imagePrompt || '',
-    channel: explicitEmptyDraft ? '' : targetChannels[0] || defaultChan,
+    channel: targetChannels[0] || '',
     channels: targetChannels,
     signature: sigStr,
     linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+    linkPreviewAboveText: runningContext.linkPreviewAboveText === true,
     includeTitleInPost,
     messageFormat: activeFormat,
     attachmentType: (finalAttachmentType === 'voice' ? 'audio' : finalAttachmentType) as any,
@@ -566,8 +477,10 @@ export async function executePublishPostNode(params: {
     inlineButtons: runningContext.inlineButtons || [],
     triggerSchedule: postTriggerSchedule,
     scheduledTime: scheduleCalc.scheduledForIso,
-    publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false,
-    styleMeta: runningContext.styleMeta || (scenarioMeta?.id ? { scenarioId: scenarioMeta.id, messageFormat: activeFormat } : undefined),
+    publishToSocialFeed: dest.isDraftOnly ? false : dest.publishToSocialFeed,
+    publishToRss: dest.isDraftOnly ? false : dest.publishToRss,
+    publishToAdminDm: dest.publishToAdminDm,
+    styleMeta: mergedStyleMeta,
     status: initialDraftStatus,
     userId: cleanUserId
   };
@@ -583,7 +496,7 @@ export async function executePublishPostNode(params: {
   runningContext.draftId = draftObj.id;
   runningContext.targetChannels = targetChannels;
 
-  if (scheduleCalc.mode === 'draft_only') {
+  if (dest.isDraftOnly || scheduleCalc.mode === 'draft_only') {
     return {
       output: {
         draftId: draftObj.id,
@@ -591,10 +504,10 @@ export async function executePublishPostNode(params: {
         scheduled: false,
         savedDraft: true,
         publishTimingMode: 'draft_only',
-        timingSummary: scheduleCalc.humanSummary,
-        scheduleSummary: scheduleCalc.humanSummary,
+        timingSummary: 'Только сохранение в черновики редактора',
+        scheduleSummary: 'Только сохранение в черновики редактора',
         channels: targetChannels,
-        channel: targetChannels.join(', '),
+        channel: channelLabelForLog,
         title: finalTitle,
         text: finalPostText,
         includeTitleInPost
@@ -606,30 +519,42 @@ export async function executePublishPostNode(params: {
 
   if (shouldPublishImmediately) {
     throwIfAborted(signal);
-    const sendRes = await sendPromptToTelegram(finalTitle, finalPostText || finalTitle, draftObj as any, {
-      signature: sigStr,
-      messageFormat: activeFormat,
-      linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
-      includeTitleInPost,
-      attachmentType: finalAttachmentType as any,
-      audioFormat: runningContext.audioFormat,
-      audioTitle: runningContext.audioTitle,
-      audioPerformer: runningContext.audioPerformer,
-      protectContent: Boolean(runningContext.protectContent),
-      attachmentUrl: effectiveCoverUrlForRichOrV2,
-      attachmentUrls: finalUrls,
-      inlineButtons: runningContext.inlineButtons,
-      channels: targetChannels,
-      telegramId: runningContext.telegramId,
-      dedupKey: `scen_live:${draftObj.id}`
-    });
+    const sendRes: { ok: boolean; messageId?: string; error?: string; mode?: string; fallbackNotice?: string } =
+      tgDeliveryTargets.length > 0
+        ? await sendPromptToTelegram(finalTitle, finalPostText || finalTitle, draftObj as any, {
+            signature: sigStr,
+            messageFormat: activeFormat,
+            linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+            linkPreviewAboveText: runningContext.linkPreviewAboveText === true,
+            includeTitleInPost,
+            attachmentType: finalAttachmentType as any,
+            audioFormat: runningContext.audioFormat,
+            audioTitle: runningContext.audioTitle,
+            audioPerformer: runningContext.audioPerformer,
+            protectContent: Boolean(runningContext.protectContent),
+            attachmentUrl: effectiveCoverUrlForRichOrV2,
+            attachmentUrls: finalUrls,
+            mediaItems: ctxMediaItems.length > 0 ? ctxMediaItems : undefined,
+            inlineButtons: runningContext.inlineButtons,
+            channels: tgDeliveryTargets,
+            telegramId: runningContext.telegramId,
+            dedupKey: `scen_live:${draftObj.id}`
+          })
+        : { ok: true };
 
+    const isDuplicateBlocked = Boolean(
+      (sendRes as any).duplicatePrevented || sendRes.messageId === 'duplicate_prevented'
+    );
+    const deliveredOk = Boolean(sendRes.ok && !(sendRes as any).simulated && !isDuplicateBlocked);
     const sentAtIso = new Date().toISOString();
     const fallbackExact = formatZonedDateTimeLocalInput(new Date(sentAtIso), effectiveTimezone);
     const preservedSched: Record<string, any> = existingDraft?.triggerSchedule || {};
     await DB.updateDayRequestAsync(draftObj.id, {
-      status: sendRes.ok ? 'опубликован' : 'ошибка',
-      publishedAt: sendRes.ok ? sentAtIso : undefined,
+      status: deliveredOk ? 'опубликован' : isDuplicateBlocked ? 'дубликат' : 'ошибка',
+      publishedAt: deliveredOk ? sentAtIso : undefined,
+      publishToRss: isDuplicateBlocked ? false : dest.publishToRss,
+      publishToSocialFeed: isDuplicateBlocked ? false : dest.publishToSocialFeed,
+      publishToAdminDm: isDuplicateBlocked ? false : dest.publishToAdminDm,
       triggerSchedule: {
         ...preservedSched,
         ...postTriggerSchedule,
@@ -637,42 +562,50 @@ export async function executePublishPostNode(params: {
         frequency: preservedSched.frequency || (postTriggerSchedule as any).frequency || 'once',
         exactDateTime: preservedSched.exactDateTime || (postTriggerSchedule as any).exactDateTime || fallbackExact,
         timezone: preservedSched.timezone || (postTriggerSchedule as any).timezone || effectiveTimezone,
-        publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false
+        publishToSocialFeed: isDuplicateBlocked ? false : dest.publishToSocialFeed,
+        publishToRss: isDuplicateBlocked ? false : dest.publishToRss,
+        publishToAdminDm: isDuplicateBlocked ? false : dest.publishToAdminDm
       }
     });
 
-    DB.addPublication({
-      id: draftObj.id,
-      userId: cleanUserId,
-      promptId: draftObj.id,
-      promptTitle: finalTitle,
-      category: scenarioMeta?.category || 'Сценарии',
-      text: finalPostText,
-      channel: targetChannels.join(', '),
-      status: sendRes.ok,
-      statusType: sendRes.ok ? 'published' : 'failed',
-      publishedAt: sentAtIso,
-      messageId: sendRes.messageId,
-      response: sendRes.ok ? 'Опубликовано сценарием' : sendRes.error || 'Ошибка отправки',
-      attachmentType: (finalAttachmentType === 'voice' ? 'audio' : finalAttachmentType) as any,
-      audioFormat: runningContext.audioFormat,
-      attachmentUrl: effectiveCoverUrlForRichOrV2,
-      attachmentUrls: finalUrls,
-      inlineButtons: runningContext.inlineButtons,
-      messageFormat: activeFormat,
-      signature: effectiveConfig.signature || runningContext.signature || '',
-      linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
-      includeTitleInPost,
-      triggerSchedule: {
-        enabled: false,
-        publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false
-      },
-      publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false,
-      skipPostsTable: true
-    });
+    if (!isDuplicateBlocked) {
+      DB.addPublication({
+        id: draftObj.id,
+        userId: cleanUserId,
+        promptId: draftObj.id,
+        promptTitle: finalTitle,
+        category: scenarioMeta?.category || 'Сценарии',
+        text: finalPostText,
+        channel: channelLabelForLog,
+        status: deliveredOk,
+        statusType: deliveredOk ? 'published' : 'failed',
+        publishedAt: sentAtIso,
+        messageId: sendRes.messageId,
+        response: deliveredOk ? 'Опубликовано сценарием' : sendRes.error || 'Ошибка отправки',
+        attachmentType: (finalAttachmentType === 'voice' ? 'audio' : finalAttachmentType) as any,
+        audioFormat: runningContext.audioFormat,
+        attachmentUrl: effectiveCoverUrlForRichOrV2,
+        attachmentUrls: finalUrls,
+        inlineButtons: runningContext.inlineButtons,
+        messageFormat: activeFormat,
+        signature: effectiveConfig.signature || runningContext.signature || '',
+        linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
+        linkPreviewAboveText: runningContext.linkPreviewAboveText === true,
+        includeTitleInPost,
+        triggerSchedule: {
+          enabled: false,
+          publishToSocialFeed: dest.publishToSocialFeed,
+          publishToRss: dest.publishToRss,
+          publishToAdminDm: dest.publishToAdminDm
+        },
+        publishToSocialFeed: dest.publishToSocialFeed,
+        publishToRss: dest.publishToRss,
+        skipPostsTable: true
+      });
+    }
 
     let syncedBlogPost: any = null;
-    if (sendRes.ok && effectiveConfig.publishToSocialFeed !== false) {
+    if (deliveredOk && dest.publishToSocialFeed) {
       syncedBlogPost = syncPublishedPostToPlatformBlog({
         sourcePostId: draftObj.id,
         userId: cleanUserId,
@@ -684,101 +617,92 @@ export async function executePublishPostNode(params: {
         inlineButtons: runningContext.inlineButtons,
         messageFormat: activeFormat,
         category: scenarioMeta?.category || runningContext.category || 'Сценарии',
-        channel: targetChannels[0] || defaultChan,
+        channel: targetChannels[0] || (dest.publishToRss ? 'all' : 'ИИSMM'),
         prompt: runningContext.topic || finalTitle,
         includeTitleInPost,
-        styleMeta: runningContext.styleMeta || (scenarioMeta?.id ? { scenarioId: scenarioMeta.id, messageFormat: activeFormat } : undefined)
+        styleMeta: { ...mergedStyleMeta, publishToRss: dest.publishToRss }
       });
     }
 
-    if (sendRes.ok) {
+    if (deliveredOk) {
       const styleMetaObj = runningContext.styleMeta || {};
-      void recordTemplateExampleFromGeneration({
+      await recordTemplateExampleFromGeneration({
         templateIds: [
           styleMetaObj.styleId,
           styleMetaObj.structureId,
           styleMetaObj.imageStyleId,
+          styleMetaObj.scenarioTemplateId,
+          effectiveConfig.scenarioId,
+          effectiveConfig.templateId,
+          scenarioMeta?.templateId,
           scenarioMeta?.id
         ],
         text: finalPostText,
-        mediaUrls: finalUrls.length > 0 ? finalUrls : undefined
+        mediaUrls: finalUrls,
+        forceOverwrite: true,
+        exampleMeta: {
+          title: finalTitle,
+          messageFormat: activeFormat,
+          signature: sigStr || undefined,
+          inlineButtons:
+            Array.isArray(runningContext.inlineButtons) && runningContext.inlineButtons.length > 0
+              ? runningContext.inlineButtons
+              : undefined,
+          attachmentType: finalAttachmentType,
+          channel: targetChannels[0] || channelLabelForLog || undefined,
+          publishedAt: sentAtIso,
+          includeTitleInPost,
+          scenarioId: scenarioMeta?.id ? String(scenarioMeta.id) : undefined,
+          scenarioName: scenarioMeta?.name ? String(scenarioMeta.name) : undefined,
+          isLastSentPost: true
+        }
       });
     }
 
     return {
       output: {
-        draftId: draftObj.id,
-        published: sendRes.ok,
-        scheduled: false,
-        messageId: sendRes.messageId,
+        draftId: draftObj.id, published: deliveredOk, duplicatePrevented: isDuplicateBlocked, scheduled: false,
+        messageId: sendRes.messageId, deliveryMode: sendRes.mode || activeFormat, fallbackNotice: sendRes.fallbackNotice,
         blogPostSlug: syncedBlogPost?.slug || syncedBlogPost?.id,
         publishError: sendRes.ok ? undefined : sendRes.error || 'Ошибка отправки в Telegram',
-        publishTimingMode: 'immediate',
-        timingSummary: scheduleCalc.humanSummary,
-        channels: targetChannels,
-        channel: targetChannels.join(', '),
-        title: finalTitle,
-        text: finalPostText,
-        attachmentType: finalAttachmentType,
-        imageUrl: finalUrls[0] || '',
-        imageUrls: finalUrls,
-        includeTitleInPost
+        publishTimingMode: 'immediate', timingSummary: scheduleCalc.humanSummary,
+        channels: targetChannels, channel: channelLabelForLog, title: finalTitle, text: finalPostText,
+        attachmentType: finalAttachmentType, imageUrl: finalUrls[0] || '', imageUrls: finalUrls, includeTitleInPost
       },
-      message: sendRes.ok
-        ? `Пост сохранен в черновики и сразу опубликован в ${targetChannels.join(', ')} (сообщение #${sendRes.messageId || '1'})`
-        : `Пост сохранен в черновики, ошибка отправки: ${sendRes.error}`,
+      message: isDuplicateBlocked
+        ? `Дубликат публикации в ${channelLabelForLog} заблокирован защитой от повторной отправки.`
+        : deliveredOk
+        ? `Пост опубликован (${sendRes.mode === 'send_message' ? 'v2' : activeFormat}): ${channelLabelForLog}${sendRes.messageId ? ` (сообщение #${sendRes.messageId})` : ''}`
+        : `Пост сохранен, ошибка отправки: ${sendRes.error}`,
       actualCost: 0
     };
   }
 
   const scheduledPub = DB.addPublication({
-    id: draftObj.id,
-    userId: cleanUserId,
-    promptId: draftObj.id,
-    promptTitle: finalTitle,
-    category: scenarioMeta?.category || 'Сценарии',
-    text: finalPostText,
-    channel: targetChannels.join(', '),
-    status: false,
-    statusType: 'scheduled',
-    scheduledFor: scheduleCalc.scheduledForIso,
+    id: draftObj.id, userId: cleanUserId, promptId: draftObj.id, promptTitle: finalTitle,
+    category: scenarioMeta?.category || 'Сценарии', text: finalPostText, channel: channelLabelForLog,
+    status: false, statusType: 'scheduled', scheduledFor: scheduleCalc.scheduledForIso,
     publishedAt: scheduleCalc.scheduledForIso || new Date().toISOString(),
     response: `Ожидает автопубликации (${scheduleCalc.humanSummary}). До этого времени пост можно редактировать в черновиках.`,
     attachmentType: (finalAttachmentType === 'voice' ? 'audio' : finalAttachmentType) as any,
-    audioFormat: runningContext.audioFormat,
-    attachmentUrl: effectiveCoverUrlForRichOrV2,
-    attachmentUrls: finalUrls,
-    inlineButtons: runningContext.inlineButtons,
-    messageFormat: activeFormat,
+    audioFormat: runningContext.audioFormat, attachmentUrl: effectiveCoverUrlForRichOrV2,
+    attachmentUrls: finalUrls, inlineButtons: runningContext.inlineButtons, messageFormat: activeFormat,
     signature: effectiveConfig.signature || runningContext.signature || '',
-    linkPreviewEnabled: runningContext.linkPreviewEnabled !== false,
-    includeTitleInPost,
-    triggerSchedule: postTriggerSchedule,
-    publishToSocialFeed: effectiveConfig.publishToSocialFeed !== false,
-    skipPostsTable: true
+    linkPreviewEnabled: runningContext.linkPreviewEnabled !== false, linkPreviewAboveText: runningContext.linkPreviewAboveText === true, includeTitleInPost,
+    triggerSchedule: postTriggerSchedule, publishToSocialFeed: dest.publishToSocialFeed,
+    publishToRss: dest.publishToRss, publishToAdminDm: dest.publishToAdminDm, skipPostsTable: true
   });
 
   return {
     output: {
-      draftId: draftObj.id,
-      publicationId: scheduledPub.id,
-      published: false,
-      scheduled: true,
-      publishTimingMode: scheduleCalc.mode,
-      scheduledFor: scheduleCalc.scheduledForIso,
-      timingSummary: scheduleCalc.humanSummary,
-      scheduleSummary: scheduleCalc.humanSummary,
-      adjustedReason: scheduleCalc.adjustedReason,
-      channels: targetChannels,
-      channel: targetChannels.join(', '),
-      title: finalTitle,
-      text: finalPostText,
-      attachmentType: finalAttachmentType,
-      imageUrl: finalUrls[0] || '',
-      imageUrls: finalUrls,
-      includeTitleInPost
+      draftId: draftObj.id, publicationId: scheduledPub.id, published: false, scheduled: true,
+      publishTimingMode: scheduleCalc.mode, scheduledFor: scheduleCalc.scheduledForIso,
+      timingSummary: scheduleCalc.humanSummary, scheduleSummary: scheduleCalc.humanSummary,
+      adjustedReason: scheduleCalc.adjustedReason, channels: targetChannels, channel: channelLabelForLog,
+      title: finalTitle, text: finalPostText, attachmentType: finalAttachmentType,
+      imageUrl: finalUrls[0] || '', imageUrls: finalUrls, includeTitleInPost
     },
-    message: `Пост сохранен в черновики и поставлен в очередь на публикацию: ${scheduleCalc.humanSummary}`,
+    message: `Пост сохранен и поставлен в очередь на публикацию (${channelLabelForLog}): ${scheduleCalc.humanSummary}`,
     actualCost: 0
   };
 }

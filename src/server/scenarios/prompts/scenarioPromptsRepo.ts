@@ -525,6 +525,77 @@ export async function seedMissingScenarioPromptsInDb(): Promise<{ inserted: numb
     { safeMode: true }
   ).catch(() => null);
 
+  // Idempotently append Bot API Rich inline buttons & clean hyperlinks hint on built-in Rich/Rewrite seed prompts
+  // ONLY if missing and ONLY once per DB version marker, preserving all custom user prompt edits.
+  try {
+    const markerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_block_prompts_rich_buttons_v1' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySynced = Boolean(markerRes?.rows?.[0]?.setting_value);
+    if (!alreadySynced) {
+      const targetSeedIds = [
+        'sbp_ai_generate_text_rich',
+        'sbp_beauty_post_rich',
+        'sbp_ai_rewrite_default'
+      ];
+      for (const seedId of targetSeedIds) {
+        const cur = existing.find((r) => r.id === seedId);
+        const seedItem = SCENARIO_PROMPTS_SEED.find((s) => s.id === seedId);
+        if (!cur || !seedItem) continue;
+        if (!cur.system_prompt.includes('tg-button-row') && !cur.user_prompt_template.includes('tg-button-row')) {
+          const hintAddon =
+            '\n- Все ссылки в Rich оформляй аккуратными гиперссылками [текст](https://...), а ключевые переходы/CTA можно вынести встроенными кнопками Bot API: <tg-button-row align="center"><tg-button type="url" style="primary" url="https://...">Открыть</tg-button></tg-button-row> (поддерживаются type="url"|"copy_text", style="primary"|"success"|"danger", без капслока).';
+          const nextSys = `${cur.system_prompt}${hintAddon}`.trim();
+          await updateScenarioPromptInDb(cur.id, { system_prompt: nextSys }).catch(() => null);
+        }
+      }
+      await pgQuery(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+         VALUES ('scenario_block_prompts_rich_buttons_v1', '1', $1)
+         ON CONFLICT (setting_key) DO NOTHING`,
+        [nowIso],
+        { safeMode: true }
+      ).catch(() => null);
+    }
+  } catch {}
+
+  try {
+    const quoteMarkerRes = await pgQuery<{ setting_value: string }>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = 'scenario_block_prompts_quote_italic_v1' LIMIT 1`,
+      [],
+      { safeMode: true }
+    );
+    const alreadySyncedQuoteRule = Boolean(quoteMarkerRes?.rows?.[0]?.setting_value);
+    if (!alreadySyncedQuoteRule) {
+      const targetQuoteIds = [
+        'sbp_ai_generate_text_v2',
+        'sbp_ai_generate_text_rich',
+        'sbp_beauty_post_v2',
+        'sbp_beauty_post_rich',
+        'sbp_ai_rewrite_default'
+      ];
+      for (const seedId of targetQuoteIds) {
+        const cur = existing.find((r) => r.id === seedId);
+        if (!cur) continue;
+        if (!cur.system_prompt.includes('реплики диалогов')) {
+          const ruleAddon =
+            '\n- Цитаты (> / <blockquote>) и курсив (*...* / <i>) применяй только там, где это действительно уместно (прямая цитата, тезис, короткая ремарка): никогда не оборачивай в цитаты или курсив обычные реплики диалогов («— ...»), строки анекдота и простое повествование.';
+          const nextSys = `${cur.system_prompt}${ruleAddon}`.trim();
+          await updateScenarioPromptInDb(cur.id, { system_prompt: nextSys }).catch(() => null);
+        }
+      }
+      await pgQuery(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+         VALUES ('scenario_block_prompts_quote_italic_v1', '1', $1)
+         ON CONFLICT (setting_key) DO NOTHING`,
+        [nowIso],
+        { safeMode: true }
+      ).catch(() => null);
+    }
+  } catch {}
+
   lastLocalMutationAt = Date.now();
   invalidateScenarioPromptsCache();
   return { inserted, total: existing.length + inserted };

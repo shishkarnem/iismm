@@ -24,7 +24,7 @@ import { ImageBuilderModal } from './image-builder';
 import { getNormalizedTariffName, canUseOtryv } from '../utils/tariff/tariffUtils';
 import { TariffGateBanner, TariffGateModal } from './tariffs/TariffGateBanner';
 import { redirectToRobokassaPayment, RECURRING_CONSENT_LABEL } from '../utils/payment/robokassaRedirect';
-import { BRAND_ASSETS, GALLERY_AVATAR_POOL, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_AVATAR_POOL, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { computeTopupIirkyAmount, formatIirkyWord } from '../shared/pricingConfig';
 import { PWAInstallCard } from './pwa/PWAInstallCard';
@@ -1837,6 +1837,20 @@ export default function ProfileAndOnboarding({
             ? 'tariffs-partner'
             : 'profile-channels-teams'
         }
+        academyArticleId={
+          activeTab === 'tariffs'
+            ? 'acad_tariffs_1'
+            : activeTab === 'referrals'
+            ? 'acad_tariffs_2'
+            : activeTab === 'channels' || activeTab === 'multiplayer'
+            ? 'acad_profile_2'
+            : activeTab === 'branding' ||
+              activeTab === 'api_keys' ||
+              activeTab === 'roundtable' ||
+              activeTab === 'enterprise'
+            ? 'acad_profile_3'
+            : 'acad_profile_1'
+        }
       />
 
       {/* Mobile Tab Navigation Selector (< sm) */}
@@ -2172,7 +2186,7 @@ export default function ProfileAndOnboarding({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative w-9 h-9 rounded-xl overflow-hidden shrink-0 border border-pink-200 bg-white shadow-2xs flex items-center justify-center">
                           <img
-                            src={ch.photoUrl || ch.avatarUrl || `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || '').replace('@', ''))}`}
+                            src={toBrowserMediaProxyUrl(ch.photoUrl || ch.avatarUrl) || `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || '').replace('@', ''))}`}
                             alt={ch.name || 'Канал'}
                             className="w-full h-full object-cover"
                             onError={(e) => {
@@ -3077,7 +3091,7 @@ export default function ProfileAndOnboarding({
                     <div className="flex items-center gap-2.5 pt-0.5">
                       <div className="w-8 h-8 rounded-full bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs overflow-hidden">
                         {inviteFoundUser.photoUrl ? (
-                          <img src={inviteFoundUser.photoUrl} alt="Avatar" className="w-full h-full object-cover" />
+                          <img src={toBrowserMediaProxyUrl(inviteFoundUser.photoUrl) || inviteFoundUser.photoUrl} alt="Avatar" className="w-full h-full object-cover" />
                         ) : (
                           (inviteFoundUser.displayName || inviteFoundUser.username || '?')[0].toUpperCase()
                         )}
@@ -3238,7 +3252,7 @@ export default function ProfileAndOnboarding({
                           <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 shadow-xs group-hover:scale-105 transition-transform flex items-center justify-center border border-pink-200/80 bg-white">
                             {m.avatarUrl ? (
                               <img 
-                                src={m.avatarUrl} 
+                                src={toBrowserMediaProxyUrl(m.avatarUrl) || m.avatarUrl} 
                                 alt={m.name} 
                                 className="w-full h-full object-cover" 
                                 onError={(e) => {
@@ -3904,7 +3918,7 @@ export default function ProfileAndOnboarding({
                   {roundHistory.map((step, idx) => (
                     <div key={idx} className={`p-3 rounded-2xl border text-xs leading-relaxed space-y-2 ${step.style}`}>
                       <div className="flex items-center gap-2">
-                        <img src={step.avatar} alt={step.agent} className="w-6 h-6 rounded-full object-cover" />
+                        <img src={toBrowserMediaProxyUrl(step.avatar) || step.avatar} alt={step.agent} className="w-6 h-6 rounded-full object-cover" />
                         <div>
                           <strong className="text-slate-800">{step.agent}</strong>
                           <span className="text-[10px] text-slate-400 font-mono ml-2">({step.title})</span>
@@ -4172,7 +4186,7 @@ export default function ProfileAndOnboarding({
                       <div className="w-16 h-16 rounded-2xl overflow-hidden border border-pink-300 shadow-xs relative bg-white flex items-center justify-center">
                         <img 
                           referrerPolicy="no-referrer"
-                          src={normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar} 
+                          src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar)} 
                           alt="Аватар Telegram"
                           className="w-full h-full object-cover"
                           onError={(e) => {
@@ -4195,7 +4209,7 @@ export default function ProfileAndOnboarding({
                     >
                       <div className="w-16 h-16 rounded-2xl overflow-hidden border border-pink-300 shadow-xs bg-white flex items-center justify-center relative">
                         {customAvatarUrl ? (
-                          <img src={customAvatarUrl} alt="Свой аватар" className="w-full h-full object-cover" />
+                          <img src={toBrowserMediaProxyUrl(customAvatarUrl) || customAvatarUrl} alt="Свой аватар" className="w-full h-full object-cover" />
                         ) : (
                           <User className="w-7 h-7 text-pink-400" />
                         )}
@@ -5369,7 +5383,7 @@ export default function ProfileAndOnboarding({
         title="Генерация картинки"
         allowMultiple={false}
         initialAspectRatio="1:1"
-        initialMode="func_621"
+        initialMode="func_829"
         initialPrompt={`Стильный современный портрет-аватар для профиля «${editName || user.name || user.firstName || 'Автор'}», мягкое студийное освещение, детализация`}
         userId={String(user.id || user.telegramId || '16926299042')}
         userBalance={Number(user.balance ?? user.pointsBalance ?? 0)}

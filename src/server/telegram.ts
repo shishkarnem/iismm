@@ -19,6 +19,10 @@ import {
 } from './telegram/apiEndpointFallback';
 import { repairMalformedInlineHtmlTags } from '../utils/formatting/postTitleAndTagHelpers';
 import {
+  cacheMediaBufferForImmediateDelivery,
+  getCachedMediaBufferForDelivery
+} from './parser/media/parserMediaPipeline';
+import {
   acquireContentChannelGuard,
   acquireEntityPublishSlot,
   canonicalizeTelegramTarget,
@@ -29,6 +33,10 @@ import {
   PushCategoryKey,
   shouldDeliverNotificationChannel
 } from './push/pushStore';
+import {
+  claimHourlyActionSlot,
+  finalizeHourlyActionSlot
+} from './notifications/hourlyDedupGuard';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -112,6 +120,7 @@ export interface TelegramSendResponse {
   channel?: string;
   error?: string;
   simulated?: boolean;
+  duplicatePrevented?: boolean;
   fallbackNotice?: string;
 }
 
@@ -224,13 +233,22 @@ export function convertToTelegramHTML(text: string, format: string = 'v2'): stri
     return `\n<blockquote expandable><b>${cleanSummary}</b>\n\n${cleanContent}</blockquote>\n`;
   });
 
-  // 2b.2 Convert <details>...</details> without summary
+  // 2b.2 Convert <details>...</details> and <aside>...</aside> without summary
   str = str.replace(/<details(?:\s+[^>]*)?>([\s\S]*?)<\/details>/gi, (_, content) => {
     let cleanContent = (content || '').trim();
     cleanContent = cleanContent.replace(/((?:(?:^|\n)\|[^\n]+\|[ \t]*){2,})/g, (tableMatch) => {
       return '\n' + formatMarkdownTableForTelegram(tableMatch, true) + '\n';
     });
     return `\n<blockquote expandable>${cleanContent}</blockquote>\n`;
+  });
+  str = str.replace(/<aside(?:\s+[^>]*)?>([\s\S]*?)<\/aside>/gi, (_, content) => {
+    let cleanContent = String(content || '')
+      .replace(/<\/?(?:p|div|section|header|footer)\b[^>]*>/gi, '\n')
+      .trim();
+    cleanContent = cleanContent.replace(/((?:(?:^|\n)\|[^\n]+\|[ \t]*){2,})/g, (tableMatch) => {
+      return '\n' + formatMarkdownTableForTelegram(tableMatch, true) + '\n';
+    });
+    return cleanContent ? `\n<blockquote>${cleanContent}</blockquote>\n` : '\n';
   });
 
   // 2c. Convert <tg-time...>Label</tg-time> to bold readable time for Telegram
@@ -322,12 +340,21 @@ export function convertToTelegramHTML(text: string, format: string = 'v2'): stri
   str = str.replace(/<\/(?:details|summary)>/gi, '\n');
   str = str.replace(/<sup[^>]*>([\s\S]*?)<\/sup>/gi, '($1)');
   str = str.replace(/<sub[^>]*>([\s\S]*?)<\/sub>/gi, '($1)');
+  str = str.replace(/<\/?(?:section|article|main|header|footer|aside|div|span|figure|figcaption)\b[^>]*>/gi, '\n');
 
-  // 3. Repair unpaired/typo HTML tags (e.g. <b>Title<b>) before protecting valid Telegram HTML tags
+  // 3. Repair dangling href="...">...</a> and unpaired/typo HTML tags (e.g. <b>Title<b>) before protecting valid Telegram HTML tags
+  str = str.replace(
+    /(^|[\s>(\n\u2022\-—\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}])href\s*=\s*(?:"((?:https?:\/\/|tg:\/\/)[^"]+)"|'((?:https?:\/\/|tg:\/\/)[^']+)')\s*>([\s\S]*?)<\/a>/giu,
+    (full, prefix, u1, u2, label, offset, wholeStr) => {
+      const beforeWithPrefix = String(wholeStr).slice(Math.max(0, offset - 80), offset + prefix.length);
+      if (/<a\b[^>]*$/i.test(beforeWithPrefix)) return full;
+      return `${prefix}<a href="${String(u1 || u2).trim()}">${label}</a>`;
+    }
+  );
   str = repairMalformedInlineHtmlTags(str);
 
-  // Protect pre-existing valid Telegram HTML tags (e.g., tg-emoji, blockquote, custom tags)
-  str = str.replace(/<(blockquote(?: expandable)?|\/blockquote|tg-emoji[^>]*|\/tg-emoji|tg-spoiler|\/tg-spoiler|b|\/b|strong|\/strong|i|\/i|em|\/em|u|\/u|ins|\/ins|s|\/s|strike|\/strike|del|\/del|a\s+href="[^"]*"|\/a|code|\/code|pre|\/pre)>/gi, (match) => {
+  // Protect pre-existing valid Telegram HTML tags (e.g., tg-emoji, blockquote, links with single/double quotes)
+  str = str.replace(/<(blockquote(?: expandable)?|\/blockquote|tg-emoji[^>]*|\/tg-emoji|tg-spoiler|\/tg-spoiler|b|\/b|strong|\/strong|i|\/i|em|\/em|u|\/u|ins|\/ins|s|\/s|strike|\/strike|del|\/del|a\s+[^>]*href=(?:"[^"]*"|'[^']*')[^>]*|\/a|code|\/code|pre|\/pre)>/gi, (match) => {
     const idx = htmlProtected.length;
     htmlProtected.push(match);
     return `\uE000HP${idx}\uE000`;
@@ -475,37 +502,102 @@ export function detectBufferMediaMeta(buffer: Buffer, originalName: string, fall
       detectedExt = '.webp';
       mediaType = 'photo';
     }
-    // MP4: ....ftyp
-    else if (buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp') {
-      mime = 'video/mp4';
-      detectedExt = '.mp4';
+    // AVI: RIFF....AVI 
+    else if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'AVI ') {
+      mime = 'video/x-msvideo';
+      detectedExt = '.avi';
       mediaType = 'video';
     }
-    // MP3: ID3 or FF FB / FF F3
-    else if ((buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) || (buffer[0] === 0xFF && (buffer[1] & 0xE0) === 0xE0)) {
+    // WAV: RIFF....WAVE
+    else if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WAVE') {
+      mime = 'audio/wav';
+      detectedExt = '.wav';
+      mediaType = 'audio';
+    }
+    // MP4 / MOV: ....ftyp or QuickTime atoms (moov, wide, free, mdat)
+    else if (
+      buffer.length >= 12 &&
+      (buffer.toString('ascii', 4, 8) === 'ftyp' ||
+        ['moov', 'wide', 'mdat'].includes(buffer.toString('ascii', 4, 8)))
+    ) {
+      const isQt = buffer.toString('ascii', 4, 10) === 'ftypqt';
+      mime = isQt ? 'video/quicktime' : 'video/mp4';
+      detectedExt = isQt ? '.mov' : '.mp4';
+      mediaType = 'video';
+    }
+    // WebM / Matroska MKV: 1A 45 DF A3
+    else if (buffer[0] === 0x1A && buffer[1] === 0x45 && buffer[2] === 0xDF && buffer[3] === 0xA3) {
+      const headStr = buffer.subarray(0, Math.min(64, buffer.length)).toString('ascii').toLowerCase();
+      const isMatroska = headStr.includes('matroska') && !headStr.includes('webm');
+      mime = isMatroska ? 'video/x-matroska' : 'video/webm';
+      detectedExt = isMatroska ? '.mkv' : '.webm';
+      mediaType = 'video';
+    }
+    // FLAC: fLaC
+    else if (buffer.toString('ascii', 0, 4) === 'fLaC') {
+      mime = 'audio/flac';
+      detectedExt = '.flac';
+      mediaType = 'audio';
+    }
+    // MP3: ID3 or FF FB / FF F3 / FF F2
+    else if (
+      (buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) ||
+      (buffer[0] === 0xFF && (buffer[1] & 0xE6) === 0xE2)
+    ) {
       mime = 'audio/mpeg';
       detectedExt = '.mp3';
       mediaType = 'audio';
     }
     // OGG Opus: OggS
-    else if (buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'OggS') {
+    else if (buffer.toString('ascii', 0, 4) === 'OggS') {
       mime = 'audio/ogg';
       detectedExt = '.ogg';
       mediaType = 'audio';
     }
+    // PDF: %PDF
+    else if (buffer.toString('ascii', 0, 4) === '%PDF') {
+      mime = 'application/pdf';
+      detectedExt = '.pdf';
+      mediaType = 'document';
+    }
+    // ZIP / DOCX / XLSX / PPTX: PK 03 04
+    else if (buffer[0] === 0x50 && buffer[1] === 0x4B && buffer[2] === 0x03 && buffer[3] === 0x04) {
+      mime = fallbackContentType && fallbackContentType !== 'application/octet-stream' ? fallbackContentType : 'application/zip';
+      detectedExt = ext || '.zip';
+      mediaType = 'document';
+    }
+    // GZIP: 1F 8B
+    else if (buffer[0] === 0x1F && buffer[1] === 0x8B) {
+      mime = 'application/gzip';
+      detectedExt = ext || '.gz';
+      mediaType = 'document';
+    }
   }
 
-  // If magic bytes didn't detect image/video/audio, check extension
+  // If magic bytes didn't detect image/video/audio, check extension and fallbackContentType
   if (mediaType === 'document') {
+    const cleanFallbackCt = String(fallbackContentType || '').split(';')[0].trim().toLowerCase();
     if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
       mediaType = 'photo';
       mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
-    } else if (['.mp4', '.mov', '.avi', '.webm', '.mkv'].includes(ext)) {
+    } else if (['.mp4', '.mov', '.avi', '.webm', '.mkv', '.m4v'].includes(ext)) {
       mediaType = 'video';
-      mime = ext === '.webm' ? 'video/webm' : 'video/mp4';
+      mime = ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4';
     } else if (['.mp3', '.ogg', '.wav', '.m4a', '.aac', '.flac'].includes(ext)) {
       mediaType = 'audio';
-      mime = ext === '.ogg' ? 'audio/ogg' : ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+      mime = ext === '.ogg' ? 'audio/ogg' : ext === '.wav' ? 'audio/wav' : ext === '.flac' ? 'audio/flac' : 'audio/mpeg';
+    } else if (!detectedExt && cleanFallbackCt.startsWith('image/')) {
+      mediaType = 'photo';
+      mime = cleanFallbackCt;
+      detectedExt = cleanFallbackCt.includes('png') ? '.png' : cleanFallbackCt.includes('webp') ? '.webp' : '.jpg';
+    } else if (!detectedExt && cleanFallbackCt.startsWith('video/')) {
+      mediaType = 'video';
+      mime = cleanFallbackCt;
+      detectedExt = cleanFallbackCt.includes('webm') ? '.webm' : cleanFallbackCt.includes('quicktime') ? '.mov' : '.mp4';
+    } else if (!detectedExt && cleanFallbackCt.startsWith('audio/')) {
+      mediaType = 'audio';
+      mime = cleanFallbackCt;
+      detectedExt = cleanFallbackCt.includes('ogg') ? '.ogg' : cleanFallbackCt.includes('wav') ? '.wav' : '.mp3';
     }
   }
 
@@ -706,6 +798,21 @@ export async function fetchMediaBuffer(urlStr: string): Promise<{
     let fallbackName = '';
     let fallbackContentType = '';
 
+    const cachedDirect = getCachedMediaBufferForDelivery(cleanUrl);
+    if (cachedDirect) {
+      const detected = detectBufferMediaMeta(
+        cachedDirect.buffer,
+        cachedDirect.filename || 'media.bin',
+        cachedDirect.mimeType || ''
+      );
+      return {
+        buffer: cachedDirect.buffer,
+        filename: detected.safeFilename,
+        contentType: detected.contentType,
+        mediaType: detected.mediaType
+      };
+    }
+
     // Handle Data URL (e.g. data:image/png;base64,...)
     if (cleanUrl.startsWith('data:')) {
       const match = cleanUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -771,6 +878,21 @@ export async function fetchMediaBuffer(urlStr: string): Promise<{
       } catch (e) {}
     }
 
+    const cachedResolved = getCachedMediaBufferForDelivery(cleanUrl);
+    if (cachedResolved) {
+      const detected = detectBufferMediaMeta(
+        cachedResolved.buffer,
+        fallbackName || cachedResolved.filename || 'media.bin',
+        fallbackContentType || cachedResolved.mimeType || ''
+      );
+      return {
+        buffer: cachedResolved.buffer,
+        filename: detected.safeFilename,
+        contentType: detected.contentType,
+        mediaType: detected.mediaType
+      };
+    }
+
     // Check if it's a relative path on local disk
     if (cleanUrl.startsWith('/') || cleanUrl.startsWith('./')) {
       const localFilePath = path.isAbsolute(cleanUrl) ? cleanUrl : path.join(process.cwd(), cleanUrl);
@@ -807,7 +929,7 @@ export async function fetchMediaBuffer(urlStr: string): Promise<{
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           'Accept': '*/*'
         },
-        signal: AbortSignal.timeout(60000)
+        signal: AbortSignal.timeout(120000)
       });
     } catch (fetchErr: any) {
       console.warn(`[fetchMediaBuffer] Initial fetch failed for ${fetchUrl}:`, fetchErr.message);
@@ -824,7 +946,7 @@ export async function fetchMediaBuffer(urlStr: string): Promise<{
             'User-Agent': 'TelegramBot (like TwitterBot)',
             'Accept': '*/*'
           },
-          signal: AbortSignal.timeout(60000)
+          signal: AbortSignal.timeout(120000)
         });
       } catch (retryErr: any) {
         console.warn(`[fetchMediaBuffer] Retry fetch failed for ${mirrorUrl}:`, retryErr.message);
@@ -864,6 +986,9 @@ export async function fetchMediaBuffer(urlStr: string): Promise<{
     }
 
     const detected = detectBufferMediaMeta(buffer, parsedName, rawContentType);
+    if (detected.mediaType === 'video' || buffer.length >= 256 * 1024) {
+      cacheMediaBufferForImmediateDelivery(cleanUrl, buffer, detected.contentType, detected.safeFilename);
+    }
     return {
       buffer,
       filename: detected.safeFilename,
@@ -1022,121 +1147,196 @@ export function buildReplyMarkup(
  */
 export function extractEmbeddedMediaFromContent(rawContent: string): {
   cleanContent: string;
-  attachmentType: 'none' | 'photo' | 'video' | 'audio' | 'album';
+  attachmentType: 'none' | 'photo' | 'video' | 'audio' | 'document' | 'album';
   attachmentUrl?: string;
   attachmentUrls?: string[];
+  mediaItems?: Array<{
+    type: 'photo' | 'video' | 'animation' | 'document' | 'audio' | 'voice';
+    url: string;
+    caption?: string;
+    fileName?: string;
+  }>;
 } {
   if (!rawContent || typeof rawContent !== 'string') {
     return { cleanContent: '', attachmentType: 'none' };
   }
 
   let text = rawContent;
-  const albumUrls: string[] = [];
-  let singleUrl: string | undefined = undefined;
-  let detectedType: 'none' | 'photo' | 'video' | 'audio' | 'album' = 'none';
+  const extractedItems: Array<{
+    type: 'photo' | 'video' | 'animation' | 'document' | 'audio' | 'voice';
+    url: string;
+    caption?: string;
+    fileName?: string;
+  }> = [];
+  const pushExtracted = (
+    type: 'photo' | 'video' | 'animation' | 'document' | 'audio' | 'voice',
+    rawUrl?: string,
+    caption?: string,
+    fileName?: string
+  ) => {
+    const u = String(rawUrl || '').trim();
+    if (!u || u.toLowerCase().startsWith('tg://emoji') || u.toLowerCase().startsWith('tg://time')) return;
+    if (extractedItems.some((item) => item.url === u)) return;
+    extractedItems.push({ type, url: u, caption: caption?.trim() || undefined, fileName: fileName?.trim() || undefined });
+  };
 
-  // 1. Check for <tg-collage>...</tg-collage>
-  const collageMatches = [...text.matchAll(/<tg-collage(?:\s+[^>]*)?>([\s\S]*?)<\/tg-collage>/gi)];
-  for (const match of collageMatches) {
-    const inner = match[1];
-    const imgs = [...inner.matchAll(/!\[(.*?)\]\((.*?)\)/g)];
-    for (const img of imgs) {
-      const u = img[2]?.trim();
-      if (u && !albumUrls.includes(u)) albumUrls.push(u);
-    }
-    const vids = [...inner.matchAll(/<video\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)];
-    for (const v of vids) {
-      const u = v[1]?.trim();
-      if (u && !albumUrls.includes(u)) albumUrls.push(u);
-    }
-  }
-  if (collageMatches.length > 0) {
-    text = text.replace(/<tg-collage(?:\s+[^>]*)?>([\s\S]*?)<\/tg-collage>/gi, '').trim();
-  }
+  // 0. Check for fenced ```tg-gallery``` / ```tg-video``` blocks
+  text = text.replace(/```tg-gallery\r?\n([\s\S]*?)\r?\n```/gi, (_, jsonBody) => {
+    try {
+      const arr = JSON.parse(String(jsonBody || '').trim());
+      if (Array.isArray(arr)) {
+        for (const el of arr) {
+          const u = String(el?.url || '').trim();
+          if (!u) continue;
+          const t =
+            el?.type === 'video' || el?.type === 'animation'
+              ? el.type
+              : el?.type === 'document' || el?.type === 'audio' || el?.type === 'voice'
+              ? el.type
+              : isVideoMediaUrl(u)
+              ? 'video'
+              : 'photo';
+          pushExtracted(t, u, el?.caption, el?.fileName);
+        }
+      }
+    } catch {}
+    return '';
+  });
 
-  // 2. Check for <tg-slideshow>...</tg-slideshow>
-  const slideshowMatches = [...text.matchAll(/<tg-slideshow(?:\s+[^>]*)?>([\s\S]*?)<\/tg-slideshow>/gi)];
-  for (const match of slideshowMatches) {
-    const inner = match[1];
-    const imgs = [...inner.matchAll(/!\[(.*?)\]\((.*?)\)/g)];
-    for (const img of imgs) {
-      const u = img[2]?.trim();
-      if (u && !albumUrls.includes(u)) albumUrls.push(u);
-    }
-    const vids = [...inner.matchAll(/<video\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)];
-    for (const v of vids) {
-      const u = v[1]?.trim();
-      if (u && !albumUrls.includes(u)) albumUrls.push(u);
-    }
-  }
-  if (slideshowMatches.length > 0) {
-    text = text.replace(/<tg-slideshow(?:\s+[^>]*)?>([\s\S]*?)<\/tg-slideshow>/gi, '').trim();
-  }
+  text = text.replace(/```tg-video\r?\n([\s\S]*?)\r?\n```/gi, (_, jsonBody) => {
+    try {
+      const obj = JSON.parse(String(jsonBody || '').trim());
+      if (obj?.url) {
+        pushExtracted(obj?.type === 'animation' ? 'animation' : 'video', obj.url, obj?.caption);
+      }
+    } catch {}
+    return '';
+  });
 
-  // 3. Check for standalone markdown images ![alt](url)
-  const imgMatches = [...text.matchAll(/!\[(.*?)\]\((.*?)\)/g)];
+  // 1. Check for <tg-collage>...</tg-collage> and <tg-slideshow>...</tg-slideshow>
+  const groupTagRe = /<(tg-(?:collage|slideshow))(?:\s+[^>]*)?>([\s\S]*?)<\/\1>/gi;
+  let gm: RegExpExecArray | null;
+  while ((gm = groupTagRe.exec(text)) !== null) {
+    const inner = gm[2] || '';
+    const lineParts = inner.split('\n');
+    for (const line of lineParts) {
+      const imgM = line.match(/!\[([^\]]*)\]\(([^\s)"]+)(?:\s+"([^"]*)")?\)/);
+      if (imgM?.[2]) {
+        const u = imgM[2].trim();
+        pushExtracted(isVideoMediaUrl(u) ? 'video' : 'photo', u, imgM[3] || imgM[1]);
+        continue;
+      }
+      const vidM = line.match(/<video\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/i);
+      if (vidM?.[1]) {
+        pushExtracted('video', vidM[1]);
+        continue;
+      }
+      const docM = line.match(/<tg-document\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/i);
+      if (docM?.[1]) {
+        pushExtracted('document', docM[1]);
+      }
+    }
+  }
+  text = text.replace(/<(tg-(?:collage|slideshow))(?:\s+[^>]*)?>([\s\S]*?)<\/\1>/gi, '').trim();
+
+  // 2. Check for <figure><tg-document ...></tg-document></figure> and standalone <tg-document ...>
+  text = text.replace(
+    /<figure>\s*<tg-document\b([^>]*?)\bsrc=["']([^"']+)["'][^>]*>(?:<\/tg-document>)?\s*(?:<figcaption>([\s\S]*?)<\/figcaption>)?\s*<\/figure>/gi,
+    (_, _attrs, src, cap) => {
+      pushExtracted('document', src, String(cap || '').replace(/<[^>]+>/g, ''));
+      return '';
+    }
+  );
+  text = text.replace(
+    /<tg-document\b([^>]*?)(?:\/>|><\/tg-document>|>([\s\S]*?)<\/tg-document>)/gi,
+    (_, attrs, inner) => {
+      const srcM = String(attrs || '').match(/\bsrc=["']([^"']+)["']/i);
+      const capM = String(attrs || '').match(/\bcaption=["']([^"']*)["']/i);
+      const fnM = String(attrs || '').match(/\b(?:fileName|filename|name)=["']([^"']*)["']/i);
+      if (srcM?.[1]) {
+        pushExtracted('document', srcM[1], capM?.[1] || String(inner || '').replace(/<[^>]+>/g, ''), fnM?.[1]);
+      }
+      return '';
+    }
+  );
+
+  // 3. Check for <video src="url">...</video>
+  text = text.replace(/<video\b([^>]*?)>(?:[\s\S]*?<\/video>)?/gi, (full, attrs) => {
+    const srcM = String(attrs || '').match(/\bsrc=["']([^"']+)["']/i);
+    if (!srcM?.[1]) return full;
+    pushExtracted('video', srcM[1]);
+    return '';
+  });
+
+  // 4. Check for <audio src="url">...</audio>
+  text = text.replace(/<audio\b([^>]*?)>(?:[\s\S]*?<\/audio>)?/gi, (full, attrs) => {
+    const srcM = String(attrs || '').match(/\bsrc=["']([^"']+)["']/i);
+    if (!srcM?.[1]) return full;
+    const isVoice = /\bdata-voice=["']?true/i.test(String(attrs || ''));
+    const titleM = String(attrs || '').match(/\btitle=["']([^"']*)["']/i);
+    pushExtracted(isVoice ? 'voice' : 'audio', srcM[1], titleM?.[1]);
+    return '';
+  });
+
+  // 5. Check for standalone markdown images ![alt](url)
+  const imgMatches = [...text.matchAll(/!\[(.*?)\]\(([^\s)"]+)(?:\s+"([^"]*)")?\)/g)];
   if (imgMatches.length > 0) {
     for (const m of imgMatches) {
       const u = m[2]?.trim();
       if (u) {
-        if (!albumUrls.includes(u)) {
-          albumUrls.push(u);
-        }
+        pushExtracted(isVideoMediaUrl(u) ? 'video' : 'photo', u, m[3] || m[1]);
       }
     }
-    // Remove the markdown image tags, keeping clean paragraph separation
-    text = text.replace(/([^\n])\s*!\[(.*?)\]\((.*?)\)\s*([^\n])/g, '$1\n\n$4')
-               .replace(/!\[(.*?)\]\((.*?)\)/g, '')
-               .replace(/\n{3,}/g, '\n\n')
-               .trim();
-  }
-
-  // 4. Check for <video src="url"></video>
-  const videoMatch = text.match(/<video\s+[^>]*src=["']([^"']+)["'][^>]*><\/video>/i) || text.match(/<video\s+src=["']([^"']+)["']\s*\/?>/i);
-  if (videoMatch && albumUrls.length === 0) {
-    detectedType = 'video';
-    singleUrl = videoMatch[1].trim();
-    text = text.replace(/<video[\s\S]*?(?:<\/video>|\/>)/gi, '').trim();
-  }
-
-  // 5. Check for <audio src="url"></audio>
-  const audioMatch = text.match(/<audio\s+[^>]*src=["']([^"']+)["'][^>]*><\/audio>/i) || text.match(/<audio\s+src=["']([^"']+)["']\s*\/?>/i);
-  if (audioMatch && albumUrls.length === 0 && detectedType === 'none') {
-    detectedType = 'audio';
-    singleUrl = audioMatch[1].trim();
-    text = text.replace(/<audio[\s\S]*?(?:<\/audio>|\/>)/gi, '').trim();
+    text = text
+      .replace(/([^\n])\s*!\[(.*?)\]\(([^\)]+)\)\s*([^\n])/g, '$1\n\n$4')
+      .replace(/!\[(.*?)\]\(([^\)]+)\)/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
   // 6. Check for hidden preview link <a href="url">&#8203;</a> or [\u200B](url)
-  const hiddenMatch = text.match(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>(?:&#8203;|\u200B)<\/a>/i) || text.match(/\[[\u200B\s]*\]\(([^)]+)\)/i);
-  if (hiddenMatch && albumUrls.length === 0 && detectedType === 'none') {
-    detectedType = 'photo';
-    singleUrl = hiddenMatch[1].trim();
-    text = text.replace(/([^\n])\s*\[[\u200B\s]*\]\([^)]+\)\s*([^\n])/g, '$1\n\n$2')
-               .replace(/<a\s+[^>]*href=["'][^"']+["'][^>]*>(?:&#8203;|\u200B)<\/a>/gi, '')
-               .replace(/\[[\u200B\s]*\]\([^)]+\)/gi, '')
-               .replace(/\n{3,}/g, '\n\n')
-               .trim();
+  const hiddenMatch =
+    text.match(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>(?:&#8203;|\u200B)<\/a>/i) ||
+    text.match(/\[[\u200B\s]*\]\(([^)]+)\)/i);
+  if (hiddenMatch && extractedItems.length === 0) {
+    const hu = hiddenMatch[1].trim();
+    pushExtracted(isVideoMediaUrl(hu) ? 'video' : 'photo', hu);
+    text = text
+      .replace(/([^\n])\s*\[[\u200B\s]*\]\([^)]+\)\s*([^\n])/g, '$1\n\n$2')
+      .replace(/<a\s+[^>]*href=["'][^"']+["'][^>]*>(?:&#8203;|\u200B)<\/a>/gi, '')
+      .replace(/\[[\u200B\s]*\]\([^)]+\)/gi, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
-  if (albumUrls.length > 1) {
+  const allUrls = extractedItems.map((it) => it.url);
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+
+  if (extractedItems.length > 1) {
     return {
       cleanContent: text,
       attachmentType: 'album',
-      attachmentUrl: albumUrls[0],
-      attachmentUrls: albumUrls
+      attachmentUrl: allUrls[0],
+      attachmentUrls: allUrls,
+      mediaItems: extractedItems
     };
-  } else if (albumUrls.length === 1) {
+  }
+  if (extractedItems.length === 1) {
+    const only = extractedItems[0];
+    const singleType: 'photo' | 'video' | 'audio' | 'document' =
+      only.type === 'animation' || only.type === 'video'
+        ? 'video'
+        : only.type === 'audio' || only.type === 'voice'
+        ? 'audio'
+        : only.type === 'document'
+        ? 'document'
+        : 'photo';
     return {
       cleanContent: text,
-      attachmentType: isVideoMediaUrl(albumUrls[0]) ? 'video' : 'photo',
-      attachmentUrl: albumUrls[0]
-    };
-  } else if (detectedType !== 'none' && singleUrl) {
-    return {
-      cleanContent: text,
-      attachmentType: detectedType,
-      attachmentUrl: singleUrl
+      attachmentType: singleType,
+      attachmentUrl: only.url,
+      attachmentUrls: [only.url],
+      mediaItems: extractedItems
     };
   }
 
@@ -1190,6 +1390,7 @@ export async function sendPromptToTelegram(
     uppercaseHeader?: boolean;
     signature?: string;
     linkPreviewEnabled?: boolean;
+    linkPreviewAboveText?: boolean;
     includeTitleInPost?: boolean;
     attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note' | 'voice';
     audioFormat?: 'audio' | 'voice';
@@ -1198,11 +1399,20 @@ export async function sendPromptToTelegram(
     protectContent?: boolean;
     attachmentUrl?: string;
     attachmentUrls?: string[];
+    mediaItems?: Array<{
+      type?: string;
+      url?: string;
+      posterUrl?: string;
+      caption?: string;
+      fileName?: string;
+      mimeType?: string;
+    }>;
     inlineButtons?: InlineButton[][] | InlineButton[];
     channels?: string[];
     telegramId?: number | string;
     dedupKey?: string;
     isTest?: boolean;
+    allowAfterAmbiguousTimeout?: boolean;
     __internalDedupClaimed?: boolean;
   }
 ): Promise<TelegramSendResponse> {
@@ -1213,6 +1423,10 @@ export async function sendPromptToTelegram(
       options?.linkPreviewEnabled !== undefined
         ? options.linkPreviewEnabled
         : dayRequest?.linkPreviewEnabled,
+    linkPreviewAboveText:
+      options?.linkPreviewAboveText !== undefined
+        ? options.linkPreviewAboveText
+        : dayRequest?.linkPreviewAboveText,
     includeTitleInPost:
       options?.includeTitleInPost !== undefined
         ? options.includeTitleInPost === true
@@ -1234,6 +1448,10 @@ export async function sendPromptToTelegram(
       options?.attachmentUrl !== undefined ? options.attachmentUrl : dayRequest?.attachmentUrl,
     attachmentUrls:
       options?.attachmentUrls !== undefined ? options.attachmentUrls : dayRequest?.attachmentUrls,
+    mediaItems:
+      options?.mediaItems !== undefined
+        ? options.mediaItems
+        : (dayRequest as any)?.mediaItems ?? (dayRequest as any)?.styleMeta?.mediaItems,
     inlineButtons:
       options?.inlineButtons !== undefined ? options.inlineButtons : dayRequest?.inlineButtons
   };
@@ -1266,10 +1484,18 @@ export async function sendPromptToTelegram(
       mergedOptions.attachmentUrls.map((u) => resolvePublicMediaUrl(u))
     );
   }
+  if (Array.isArray(mergedOptions.mediaItems) && mergedOptions.mediaItems.length > 0) {
+    mergedOptions.mediaItems = await Promise.all(
+      mergedOptions.mediaItems.map(async (item) => ({
+        ...item,
+        url: item?.url ? await resolvePublicMediaUrl(item.url) : item?.url
+      }))
+    );
+  }
 
   // Check format cleanly: honor explicit messageFormat ('v2' vs 'rich'); only auto-detect Rich when format is unspecified
   const explicitFormat = mergedOptions.messageFormat || dayRequest.messageFormat;
-  const hasRichTags = /<(?:tg-slideshow|tg-collage)>|!\[.*?\]\([^\)]+\)|\[[\u200B\s]*\]\(https?:\/\/[^\s\)]+\)/i.test(effectiveContent);
+  const hasRichTags = /<(?:tg-slideshow|tg-collage|tg-document|video|audio)|!\[.*?\]\([^\)]+\)|\[[\u200B\s]*\]\(https?:\/\/[^\s\)]+\)/i.test(effectiveContent);
   const isRich = explicitFormat === 'rich' || explicitFormat === 'html' || (!explicitFormat && hasRichTags);
 
   if (!isRich && !hasAttachmentExplicit) {
@@ -1278,6 +1504,14 @@ export async function sendPromptToTelegram(
       mergedOptions.attachmentType = extracted.attachmentType;
       mergedOptions.attachmentUrl = extracted.attachmentUrl ? await resolvePublicMediaUrl(extracted.attachmentUrl) : undefined;
       mergedOptions.attachmentUrls = extracted.attachmentUrls ? await Promise.all(extracted.attachmentUrls.map(u => resolvePublicMediaUrl(u))) : undefined;
+      if (extracted.mediaItems?.length && !mergedOptions.mediaItems?.length) {
+        mergedOptions.mediaItems = await Promise.all(
+          extracted.mediaItems.map(async (item) => ({
+            ...item,
+            url: item?.url ? await resolvePublicMediaUrl(item.url) : item?.url
+          }))
+        );
+      }
       effectiveContent = extracted.cleanContent;
     }
   }
@@ -1303,7 +1537,8 @@ export async function sendPromptToTelegram(
           slotKey,
           entityType: options?.isTest ? 'direct' : 'post',
           entityId: String(dayRequest?.id || 'post'),
-          channelKey: canonChan
+          channelKey: canonChan,
+          allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
         });
         if (!slotRes.claimed) {
           console.warn(`[AntiSpam Protection] Entity slot blocked for ${canonChan}: "${title}" (${slotRes.reason})`);
@@ -1323,7 +1558,8 @@ export async function sendPromptToTelegram(
         inlineButtons: mergedOptions.inlineButtons,
         entityType: options?.isTest ? 'direct' : 'post',
         entityId: String(dayRequest?.id || ''),
-        isTest: options?.isTest
+        isTest: options?.isTest,
+        allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
       });
       if (!contentRes.claimed) {
         if (channelEntityKey) {
@@ -1341,10 +1577,12 @@ export async function sendPromptToTelegram(
 
     if (allowedChannels.length === 0 && duplicateChannels.length > 0) {
       return {
-        ok: true,
+        ok: false,
+        duplicatePrevented: true,
         messageId: 'duplicate_prevented',
         channel: duplicateChannels.join(', '),
         simulated: false,
+        error: 'Дубликат публикации отменен для защиты канала от спама.',
         fallbackNotice: 'Дубликат публикации отменен для защиты канала от спама.'
       };
     }
@@ -1611,6 +1849,8 @@ export async function sendPrivateTelegramNotification(
     title?: string;
     link?: string;
     bypassPreferences?: boolean;
+    dedupKey?: string;
+    dedupWindowMs?: number;
   }
 ): Promise<boolean> {
   if (!meta?.bypassPreferences) {
@@ -1641,11 +1881,48 @@ export async function sendPrivateTelegramNotification(
     } catch {}
   }
 
-  const result = await sendTelegramMessage({
-    chatId: telegramId,
-    text: message,
-    parseMode: 'HTML',
-    replyMarkup
-  });
-  return result.ok;
+  const normalizedDedupKey = meta?.dedupKey ? `tg_pm:${telegramId}:${meta.dedupKey}` : '';
+  if (normalizedDedupKey) {
+    const slot = await claimHourlyActionSlot({
+      dedupKey: normalizedDedupKey,
+      category: meta?.category || 'telegram_pm',
+      windowMs: meta?.dedupWindowMs,
+      inProgressTtlMs: 60 * 1000
+    });
+    if (!slot.claimed) {
+      console.log(`[Telegram Dedup] Suppressed duplicate PM within 1h window: ${normalizedDedupKey}`);
+      return true;
+    }
+  }
+
+  try {
+    const result = await sendTelegramMessage({
+      chatId: telegramId,
+      text: message,
+      parseMode: 'HTML',
+      replyMarkup
+    });
+
+    if (normalizedDedupKey) {
+      await finalizeHourlyActionSlot({
+        dedupKey: normalizedDedupKey,
+        category: meta?.category || 'telegram_pm',
+        status: result.ok ? 'completed' : 'failed',
+        windowMs: meta?.dedupWindowMs,
+        errorMsg: result.error
+      }).catch(() => null);
+    }
+
+    return result.ok;
+  } catch (err: any) {
+    if (normalizedDedupKey) {
+      await finalizeHourlyActionSlot({
+        dedupKey: normalizedDedupKey,
+        category: meta?.category || 'telegram_pm',
+        status: 'failed',
+        errorMsg: err?.message || String(err)
+      }).catch(() => null);
+    }
+    return false;
+  }
 }

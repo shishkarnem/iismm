@@ -13,11 +13,15 @@ export interface Settings {
   costImageWithTextIirky?: number;
   costImage621Iirky?: number;
   costImage784Iirky?: number;
+  costImage826Iirky?: number;
   costImage787Iirky?: number;
   costImage791Iirky?: number;
+  costImage818Iirky?: number;
+  costImage829Iirky?: number;
   function621Id?: number;
   function784Id?: number;
   function784Resolution?: string;
+  function826Id?: number;
   function787Id?: number;
   function787AiModel?: string;
   function787Size?: string;
@@ -27,6 +31,8 @@ export interface Settings {
   function787Background?: string;
   function787Mode?: string;
   function791Id?: number;
+  function818Id?: number;
+  function829Id?: number;
   costPerTokenRub?: number;
   robokassa?: {
     merchantLogin: string;

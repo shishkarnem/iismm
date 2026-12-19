@@ -19,7 +19,7 @@ function computeClosingTagSuffix(fragment: string, format: 'v2' | 'rich'): strin
   const stack: string[] = [];
   const tokenRe =
     format === 'v2'
-      ? /<\/?(b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>/gi
+      ? /<\/?(b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|tg-emoji|a)(?:\s+[^>]*)?>/gi
       : /<\/?(blockquote|aside|details|summary|tg-button-row|tg-button)(?:\s+[^>]*)?>/gi;
   let tm: RegExpExecArray | null;
   while ((tm = tokenRe.exec(fragment)) !== null) {
@@ -80,6 +80,24 @@ function findSentenceEndPositions(raw: string, maxRawIdx: number): number[] {
     const lastGt = beforeSlice.lastIndexOf('>');
     if (lastLt > lastGt) continue;
 
+    // Skip numbered list prefixes at start of line (e.g. "1.", "8.", "<b>8.</b>", "• 8.")
+    if (ch === '.') {
+      const lineStart = raw.lastIndexOf('\n', i - 1) + 1;
+      const beforeOnLine = raw.slice(lineStart, i);
+      const strippedListPrefix = beforeOnLine
+        .replace(/^(?:\s*(?:<(?:b|strong|i|em|u|code|tg-spoiler)>|[-•*🔹📌⚡➡️👉✅☑️]))+/gi, '')
+        .trim();
+      if (/^\d{1,3}$/.test(strippedListPrefix)) {
+        continue;
+      }
+
+      // Skip common Russian abbreviations (т.д., т.п., т.е., др., пр., см., г., гг., руб., тыс., млн., млрд.)
+      const abbrSlice = raw.slice(Math.max(0, i - 12), i + 1);
+      if (/(?:^|[\s(«"])(?:т\.[дпе]|др|пр|см|стр|гг?|руб|тыс|млн|млрд|мин|сек|ч)\.$/i.test(abbrSlice)) {
+        continue;
+      }
+    }
+
     // Include trailing closing quotes, parens, or closing inline HTML tags right after punctuation
     let endIdx = i + 1;
     while (endIdx < limit && /[»"')\]\s*]/.test(raw[endIdx]) && raw[endIdx] !== '\n') {
@@ -90,9 +108,9 @@ function findSentenceEndPositions(raw: string, maxRawIdx: number): number[] {
     while (tightEnd < limit && /[»"')\]*]/.test(raw[tightEnd])) {
       tightEnd++;
     }
-    // Include immediate closing HTML tag (e.g. </b>, </i>, </blockquote>, </tg-spoiler>) if attached
+    // Include immediate closing HTML tag (e.g. </a>, </b>, </i>, </blockquote>, </tg-spoiler>) if attached
     const tailAfter = raw.slice(tightEnd, Math.min(raw.length, tightEnd + 32));
-    const closeTagMatch = tailAfter.match(/^((?:\s*<\/(?:b|strong|i|em|u|ins|s|strike|del|code|blockquote|tg-spoiler)>)+)/i);
+    const closeTagMatch = tailAfter.match(/^((?:\s*<\/(?:a|b|strong|i|em|u|ins|s|strike|del|code|blockquote|tg-spoiler|tg-emoji)>)+)/i);
     if (closeTagMatch) {
       tightEnd += closeTagMatch[1].length;
     }
@@ -112,6 +130,25 @@ function findSentenceEndPositions(raw: string, maxRawIdx: number): number[] {
   }
 
   return positions;
+}
+
+function stripDanglingListOrHeadingLine(fragment: string): string {
+  const lines = String(fragment || '').split('\n');
+  while (lines.length > 1) {
+    const last = lines[lines.length - 1].trim();
+    const plainLast = last.replace(/<[^>]+>/g, '').trim();
+    if (!plainLast) {
+      lines.pop();
+      continue;
+    }
+    // Drop dangling empty list marker like "8." or "8)" or "-" or "•"
+    if (/^(?:\d{1,3}[.)]|[-•*🔹📌⚡➡️👉✅☑️])$/.test(plainLast)) {
+      lines.pop();
+      continue;
+    }
+    break;
+  }
+  return lines.join('\n').trimEnd();
 }
 
 export function truncateToLastSentenceFit(
@@ -170,6 +207,7 @@ export function truncateToLastSentenceFit(
     const lastLt = candidate.lastIndexOf('<');
     const lastGt = candidate.lastIndexOf('>');
     if (lastLt > lastGt) candidate = candidate.slice(0, lastLt).trimEnd();
+    candidate = stripDanglingListOrHeadingLine(candidate);
     const closed = `${candidate}${computeClosingTagSuffix(candidate, format)}`.trim();
     if (closed && getVisibleCharCount(closed, format) <= safeLimit) {
       return closed;
@@ -184,7 +222,7 @@ export function truncateToLastSentenceFit(
 
   const lineBreakIdx = Math.max(rawSlice.lastIndexOf('\n\n'), rawSlice.lastIndexOf('\n'));
   if (lineBreakIdx > Math.floor(rawSlice.length * 0.45)) {
-    const candidate = rawSlice.slice(0, lineBreakIdx).trimEnd();
+    const candidate = stripDanglingListOrHeadingLine(rawSlice.slice(0, lineBreakIdx).trimEnd());
     const closed = `${candidate}${computeClosingTagSuffix(candidate, format)}`.trim();
     if (closed && getVisibleCharCount(closed, format) <= safeLimit) {
       return closed;
@@ -194,6 +232,8 @@ export function truncateToLastSentenceFit(
   // 3. Last-resort word boundary fallback (only if text has a single giant sentence > maxChars)
   const spaceIdx = rawSlice.lastIndexOf(' ');
   const cutPos = spaceIdx > Math.floor(rawSlice.length * 0.5) ? spaceIdx : rawSlice.length;
-  const fallback = rawSlice.slice(0, cutPos).replace(/[,:;\s-]+$/, '').trimEnd();
+  const fallback = stripDanglingListOrHeadingLine(
+    rawSlice.slice(0, cutPos).replace(/[,:;\s-]+$/, '').trimEnd()
+  );
   return `${fallback}${computeClosingTagSuffix(fallback, format)}`.trim();
 }

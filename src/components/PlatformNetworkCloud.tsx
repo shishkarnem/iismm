@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Send, Zap, CheckCircle2, Globe, Sparkles } from 'lucide-react';
 import ShinyLogo from './ShinyLogo';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface PlatformNode {
   id: string;
@@ -106,7 +106,7 @@ export function PlatformNetworkCloud() {
       case 'vk':
         return (
           <img 
-            src={BRAND_ASSETS.vkLogo} 
+            src={toBrowserMediaProxyUrl(BRAND_ASSETS.vkLogo)} 
             alt="VK" 
             referrerPolicy="no-referrer"
             className="w-[20px] h-[20px] object-contain inline-block"
@@ -116,7 +116,7 @@ export function PlatformNetworkCloud() {
       case 'ok':
         return (
           <img 
-            src={BRAND_ASSETS.okLogo} 
+            src={toBrowserMediaProxyUrl(BRAND_ASSETS.okLogo)} 
             alt="Одноклассники" 
             referrerPolicy="no-referrer"
             className="w-[20px] h-[20px] object-contain inline-block"
@@ -144,7 +144,7 @@ export function PlatformNetworkCloud() {
       case 'max':
         return (
           <img 
-            src={BRAND_ASSETS.maxLogo} 
+            src={toBrowserMediaProxyUrl(BRAND_ASSETS.maxLogo)} 
             alt="Max" 
             referrerPolicy="no-referrer"
             className="w-[18px] h-[18px] rounded-full object-contain"
@@ -189,7 +189,7 @@ export function PlatformNetworkCloud() {
       case 'setka':
         return (
           <img 
-            src={BRAND_ASSETS.setkaLogo} 
+            src={toBrowserMediaProxyUrl(BRAND_ASSETS.setkaLogo)} 
             alt="Сетка" 
             referrerPolicy="no-referrer"
             className="w-[18px] h-[18px] object-contain inline-block shrink-0 fill-none"

@@ -5,6 +5,7 @@ import { GradientModalShell, ResponsiveActionBtn } from '../../ui-kit/Responsive
 import { FileUpload } from '../../FileUpload';
 import type { GalleryMediaFilter } from '../../GallerySelectModal';
 import { formatAbsoluteUrl, isVideoMediaUrl } from '../../../utils/urlUtils';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { CascadingCarouselPanel } from './rich-constructors/CascadingCarouselPanel';
 
 export type RichMediaInsertTab =
@@ -373,7 +374,7 @@ export const EditorMediaModal: React.FC<EditorMediaModalProps> = ({
                 <ResponsiveActionBtn
                   icon={<Sparkles size={16} />}
                   label="Сгенерировать картинку"
-                  title="Открыть единый нейроконструктор картинок (модели 787, 621, 784, 791)"
+                  title="Открыть единый нейроконструктор картинок (829 🍌🍌🍌, 787 Free, 621 Grok, 826 Flux, 818 Muse, 791 GPT)"
                   variant="vivid"
                   onClick={() => onOpenImageBuilderForItem((url) => setSingleUrl(url))}
                 />
@@ -382,7 +383,7 @@ export const EditorMediaModal: React.FC<EditorMediaModalProps> = ({
 
             {mode === 'photo' && singleUrl && (
               <img
-                src={singleUrl}
+                src={toBrowserMediaProxyUrl(singleUrl)}
                 alt="Предпросмотр"
                 className="w-full max-h-48 object-cover rounded-xl border border-pink-300/70"
               />
@@ -390,14 +391,14 @@ export const EditorMediaModal: React.FC<EditorMediaModalProps> = ({
 
             {mode === 'video' && singleUrl && (
               <video
-                src={singleUrl}
+                src={toBrowserMediaProxyUrl(singleUrl)}
                 controls
                 className="w-full max-h-48 object-contain rounded-xl border border-pink-300/70 bg-sky-50"
               />
             )}
 
             {mode === 'audio' && singleUrl && (
-              <audio src={singleUrl} controls className="w-full" />
+              <audio src={toBrowserMediaProxyUrl(singleUrl)} controls className="w-full" />
             )}
 
             <div>
@@ -494,7 +495,7 @@ export const EditorMediaModal: React.FC<EditorMediaModalProps> = ({
                   {item.url.trim() && (
                     isVideoMediaUrl(item.url) ? (
                       <video
-                        src={item.url}
+                        src={toBrowserMediaProxyUrl(item.url)}
                         muted
                         playsInline
                         preload="metadata"
@@ -502,7 +503,7 @@ export const EditorMediaModal: React.FC<EditorMediaModalProps> = ({
                       />
                     ) : (
                       <img
-                        src={item.url}
+                        src={toBrowserMediaProxyUrl(item.url)}
                         alt={`Кадр ${idx + 1}`}
                         className="w-12 h-12 rounded-xl object-cover border border-pink-300/80 shrink-0"
                       />

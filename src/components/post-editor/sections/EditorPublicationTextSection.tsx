@@ -29,6 +29,8 @@ interface EditorPublicationTextSectionProps {
   limitHighlightPulse?: boolean;
   linkPreviewEnabled: boolean;
   onChangeLinkPreviewEnabled: (val: boolean) => void;
+  linkPreviewAboveText?: boolean;
+  onChangeLinkPreviewAboveText?: (val: boolean) => void;
   onApplyTemplate: (tpl: BuiltinTemplateItem) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   toolbarRef: React.RefObject<HTMLDivElement | null>;
@@ -65,6 +67,8 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
   limitHighlightPulse = false,
   linkPreviewEnabled,
   onChangeLinkPreviewEnabled,
+  linkPreviewAboveText = false,
+  onChangeLinkPreviewAboveText,
   onApplyTemplate,
   textareaRef,
   toolbarRef,
@@ -257,18 +261,47 @@ export const EditorPublicationTextSection: React.FC<EditorPublicationTextSection
           />
         </div>
 
-        <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
-          <label className="flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={linkPreviewEnabled}
-              onChange={(e) => onChangeLinkPreviewEnabled(e.target.checked)}
-              className="w-4 h-4 accent-pink-600 rounded cursor-pointer"
-            />
-            <span className="text-[14px] text-slate-800 font-medium">
-              Показывать превью первой ссылки под текстом поста
-            </span>
-          </label>
+        <div className="flex items-start justify-between gap-3 flex-wrap pt-0.5">
+          <div className="flex flex-col gap-2 min-w-0">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={linkPreviewEnabled}
+                onChange={(e) => onChangeLinkPreviewEnabled(e.target.checked)}
+                className="w-4 h-4 accent-pink-600 rounded cursor-pointer shrink-0"
+              />
+              <span className="text-[14px] text-slate-800 font-medium leading-snug">
+                Показывать предпоказ ссылки в постах
+              </span>
+            </label>
+            {linkPreviewEnabled && onChangeLinkPreviewAboveText && (
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <span className="text-[14px] text-slate-700">Расположение превью:</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeLinkPreviewAboveText(true)}
+                  className={`px-3 py-1 rounded-xl text-[14px] font-semibold transition-all cursor-pointer ${
+                    linkPreviewAboveText
+                      ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white shadow-xs'
+                      : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300/80 text-slate-800 hover:border-pink-400'
+                  }`}
+                >
+                  Сверху поста
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeLinkPreviewAboveText(false)}
+                  className={`px-3 py-1 rounded-xl text-[14px] font-semibold transition-all cursor-pointer ${
+                    !linkPreviewAboveText
+                      ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white shadow-xs'
+                      : 'bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 border border-pink-300/80 text-slate-800 hover:border-pink-400'
+                  }`}
+                >
+                  Снизу поста
+                </button>
+              </div>
+            )}
+          </div>
 
           {isOverLimit ? (
             <div

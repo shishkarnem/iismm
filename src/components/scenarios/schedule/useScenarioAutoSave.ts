@@ -1,29 +1,55 @@
 import { Dispatch, SetStateAction, useCallback, useEffect, useRef } from 'react';
 import { Scenario, WorkflowEdge, WorkflowNode } from '../../../types';
 import { buildBasicNodeSubtitle, getScenarioActiveFormat } from '../scenarioDefinitions';
+import { stripInlineButtonsFromV2AlbumGraph } from '../../../utils/telegram/v2AlbumButtonsGuard';
+import {
+  getScenarioStoredFormat,
+  ScenarioStoredFormat,
+  syncScenarioNodesFormatMode
+} from '../../../utils/formatting/scenarioFormatMode';
 
 interface UseScenarioAutoSaveParams {
   currentScenario: Scenario | null;
   setCurrentScenario: Dispatch<SetStateAction<Scenario | null>>;
   setScenarios: Dispatch<SetStateAction<Scenario[]>>;
   activeUserId: string;
+  onButtonsAutoRemoved?: () => void;
 }
 
 export function useScenarioAutoSave({
   currentScenario,
   setCurrentScenario,
   setScenarios,
-  activeUserId
+  activeUserId,
+  onButtonsAutoRemoved
 }: UseScenarioAutoSaveParams) {
   const latestScenarioRef = useRef<Scenario | null>(currentScenario);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPendingChangesRef = useRef<boolean>(false);
   const isSavingRef = useRef<boolean>(false);
   const pendingQueuedSnapshotRef = useRef<Scenario | null>(null);
+  const deletedScenarioIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     latestScenarioRef.current = currentScenario;
   }, [currentScenario]);
+
+  const cancelPendingAutoSave = useCallback((scenId?: string) => {
+    if (scenId) {
+      deletedScenarioIdsRef.current.add(scenId);
+    }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (!scenId || pendingQueuedSnapshotRef.current?.id === scenId) {
+      pendingQueuedSnapshotRef.current = null;
+    }
+    if (!scenId || latestScenarioRef.current?.id === scenId) {
+      hasPendingChangesRef.current = false;
+      latestScenarioRef.current = null;
+    }
+  }, []);
 
   const sendPutWithTimeout = useCallback(
     async (snapshot: Scenario, attempt = 0): Promise<any> => {
@@ -33,7 +59,7 @@ export function useScenarioAutoSave({
         return copy;
       });
       const edgesToSave = snapshot.edges || [];
-      const activeFormat = getScenarioActiveFormat(snapshot);
+      const storedFormat = getScenarioStoredFormat(snapshot);
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15000);
 
@@ -46,17 +72,22 @@ export function useScenarioAutoSave({
             name: String(snapshot.name || '').trim() || undefined,
             nodes: cleanNodes,
             edges: edgesToSave,
-            messageFormat: activeFormat,
+            messageFormat: storedFormat,
+            ...(snapshot.enabled !== undefined ? { enabled: snapshot.enabled } : {}),
             userId: snapshot.userId || activeUserId
           })
         });
         clearTimeout(timeoutId);
+        if (res.status === 404 || res.status === 410) {
+          deletedScenarioIdsRef.current.add(snapshot.id);
+          return null;
+        }
         if (!res.ok) return null;
         const saved = await res.json();
         return { saved, cleanNodes, edgesToSave };
       } catch (err) {
         clearTimeout(timeoutId);
-        if (attempt < 1) {
+        if (attempt < 1 && !deletedScenarioIdsRef.current.has(snapshot.id)) {
           await new Promise((r) => setTimeout(r, 1200));
           return sendPutWithTimeout(snapshot, attempt + 1);
         }
@@ -68,7 +99,7 @@ export function useScenarioAutoSave({
 
   const persistSnapshotToServer = useCallback(
     async (snapshot: Scenario | null) => {
-      if (!snapshot?.id) return;
+      if (!snapshot?.id || deletedScenarioIdsRef.current.has(snapshot.id)) return;
 
       if (isSavingRef.current) {
         pendingQueuedSnapshotRef.current = snapshot;
@@ -86,12 +117,12 @@ export function useScenarioAutoSave({
 
           try {
             const result = await sendPutWithTimeout(target);
-            if (result?.saved) {
+            if (result?.saved && !deletedScenarioIdsRef.current.has(target.id)) {
               const { saved, cleanNodes, edgesToSave } = result;
               const savedId = target.id;
               setScenarios((prev) => {
                 const exists = prev.some((s) => s.id === savedId);
-                if (!exists) return [saved, ...prev];
+                if (!exists) return prev;
                 return prev.map((s) =>
                   s.id === savedId
                     ? {
@@ -174,28 +205,86 @@ export function useScenarioAutoSave({
     async (nodesToSave: WorkflowNode[], edgesToSave: WorkflowEdge[]) => {
       const base = latestScenarioRef.current;
       if (!base?.id) return;
-      const nextSnap: Scenario = { ...base, nodes: nodesToSave, edges: edgesToSave };
+      const fmt = getScenarioActiveFormat(base);
+      const stripped = stripInlineButtonsFromV2AlbumGraph(nodesToSave, edgesToSave, fmt);
+      const nextSnap: Scenario = {
+        ...base,
+        nodes: stripped.nodes,
+        edges: stripped.edges
+      };
       latestScenarioRef.current = nextSnap;
+      if (stripped.removedCount > 0) {
+        setCurrentScenario(nextSnap);
+        onButtonsAutoRemoved?.();
+      }
       await persistSnapshotToServer(nextSnap);
     },
-    [persistSnapshotToServer]
+    [onButtonsAutoRemoved, persistSnapshotToServer, setCurrentScenario]
   );
 
   const handleUpdateNode = useCallback(
     (nodeId: string, updater: (node: WorkflowNode) => WorkflowNode, immediateSave = true) => {
       const base = latestScenarioRef.current;
       if (!base) return;
-      const updatedNodes = (base.nodes || []).map((n) => {
+      let nextSyncedMode: ScenarioStoredFormat | null = null;
+      let updatedNodes = (base.nodes || []).map((n) => {
         if (n.id !== nodeId) return n;
         const updated = updater(n);
+        if (
+          updated.type === 'trigger_telegram_webhook' &&
+          updated.config?.outputFormatMode &&
+          updated.config?.outputFormatMode !== n.config?.outputFormatMode
+        ) {
+          const m = String(updated.config.outputFormatMode).toLowerCase();
+          if (m === 'auto' || m === 'v2' || m === 'rich') nextSyncedMode = m;
+        } else if (
+          updated.type === 'trigger_rss_feed' &&
+          (updated.config?.rssOutputFormat ?? updated.config?.outputFormatMode) !==
+            (n.config?.rssOutputFormat ?? n.config?.outputFormatMode)
+        ) {
+          const m = String(
+            updated.config?.rssOutputFormat ?? updated.config?.outputFormatMode ?? ''
+          ).toLowerCase();
+          if (m === 'auto' || m === 'v2' || m === 'rich') nextSyncedMode = m;
+        } else if (
+          updated.type === 'ai_rewrite' &&
+          updated.config?.messageFormat &&
+          updated.config?.messageFormat !== n.config?.messageFormat
+        ) {
+          const m = String(updated.config.messageFormat).toLowerCase();
+          if (m === 'auto' || m === 'v2' || m === 'rich') nextSyncedMode = m;
+        }
         return { ...updated, subtitle: buildBasicNodeSubtitle(updated, base) };
       });
-      const nextSnap: Scenario = { ...base, nodes: updatedNodes };
+      let nextMessageFormat = base.messageFormat;
+      if (nextSyncedMode) {
+        const syncedBase: Scenario = { ...base, messageFormat: nextSyncedMode };
+        updatedNodes = syncScenarioNodesFormatMode(updatedNodes, nextSyncedMode).map((node) => ({
+          ...node,
+          subtitle: buildBasicNodeSubtitle(node, syncedBase)
+        }));
+        nextMessageFormat = nextSyncedMode;
+      }
+      const nextBase: Scenario = { ...base, messageFormat: nextMessageFormat, nodes: updatedNodes };
+      const fmt = getScenarioActiveFormat(nextBase);
+      const stripped = stripInlineButtonsFromV2AlbumGraph(
+        updatedNodes,
+        base.edges || [],
+        fmt
+      );
+      const nextSnap: Scenario = {
+        ...nextBase,
+        nodes: stripped.nodes,
+        edges: stripped.edges
+      };
       latestScenarioRef.current = nextSnap;
       setCurrentScenario(nextSnap);
-      scheduleAutoSave(nextSnap, immediateSave);
+      if (stripped.removedCount > 0) {
+        onButtonsAutoRemoved?.();
+      }
+      scheduleAutoSave(nextSnap, immediateSave || Boolean(nextSyncedMode) || stripped.removedCount > 0);
     },
-    [scheduleAutoSave, setCurrentScenario]
+    [onButtonsAutoRemoved, scheduleAutoSave, setCurrentScenario]
   );
 
   return {
@@ -203,6 +292,7 @@ export function useScenarioAutoSave({
     saveScenarioNodesToDb,
     handleUpdateNode,
     flushPendingSave,
-    scheduleAutoSave
+    scheduleAutoSave,
+    cancelPendingAutoSave
   };
 }

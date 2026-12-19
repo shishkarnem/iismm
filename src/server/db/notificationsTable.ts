@@ -5,6 +5,10 @@ import {
   getUserNotificationPreferencesSync,
   inferPushCategory,
 } from '../push/pushStore';
+import {
+  claimHourlyActionSlotSync,
+  finalizeHourlyActionSlotSync
+} from '../notifications/hourlyDedupGuard';
 
 export interface NotificationRecord {
   id: string;
@@ -43,6 +47,8 @@ export function createNotificationInDb(
     title: string;
     message: string;
     link?: string;
+    dedupKey?: string;
+    dedupWindowMs?: number;
   }
 ): NotificationRecord {
   const id = `notif_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
@@ -57,26 +63,69 @@ export function createNotificationInDb(
     explicitCategory: params.category,
   });
 
-  const prefs = getUserNotificationPreferencesSync(db, String(params.userId));
-  const allowBell = Boolean(prefs.channels.bell.enabled && prefs.channels.bell.categories[resolvedCategory] !== false);
-
-  if (allowBell) {
-    db.run(
-      `INSERT INTO notifications (id, user_id, type, title, message, is_read, link, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-      [id, params.userId, type, params.title, params.message, link, createdAt]
-    );
+  const normalizedDedupKey = params.dedupKey ? `bell:${params.userId}:${params.dedupKey}` : '';
+  if (normalizedDedupKey) {
+    const slot = claimHourlyActionSlotSync(db, {
+      dedupKey: normalizedDedupKey,
+      category: `bell_${resolvedCategory}`,
+      windowMs: params.dedupWindowMs,
+      inProgressTtlMs: 60 * 1000
+    });
+    if (!slot.claimed) {
+      return {
+        id: 'dedup_suppressed',
+        user_id: params.userId,
+        type,
+        title: params.title,
+        message: params.message,
+        is_read: 1,
+        link,
+        created_at: createdAt
+      };
+    }
   }
 
-  // Always dispatch Web Push in background — pushDispatcher checks channels.push independently
-  void dispatchWebPushToUser({
-    userId: String(params.userId),
-    title: params.title,
-    message: params.message,
-    link,
-    type,
-    category: resolvedCategory,
-  }).catch(() => null);
+  try {
+    const prefs = getUserNotificationPreferencesSync(db, String(params.userId));
+    const allowBell = Boolean(prefs.channels.bell.enabled && prefs.channels.bell.categories[resolvedCategory] !== false);
+
+    if (allowBell) {
+      db.run(
+        `INSERT INTO notifications (id, user_id, type, title, message, is_read, link, created_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+        [id, params.userId, type, params.title, params.message, link, createdAt]
+      );
+    }
+
+    // Always dispatch Web Push in background — pushDispatcher checks channels.push independently
+    void dispatchWebPushToUser({
+      userId: String(params.userId),
+      title: params.title,
+      message: params.message,
+      link,
+      type,
+      category: resolvedCategory,
+    }).catch(() => null);
+
+    if (normalizedDedupKey) {
+      finalizeHourlyActionSlotSync(db, {
+        dedupKey: normalizedDedupKey,
+        category: `bell_${resolvedCategory}`,
+        status: 'completed',
+        windowMs: params.dedupWindowMs
+      });
+    }
+  } catch (err: any) {
+    if (normalizedDedupKey) {
+      finalizeHourlyActionSlotSync(db, {
+        dedupKey: normalizedDedupKey,
+        category: `bell_${resolvedCategory}`,
+        status: 'failed',
+        errorMsg: err?.message || String(err)
+      });
+    }
+    throw err;
+  }
 
   return {
     id,

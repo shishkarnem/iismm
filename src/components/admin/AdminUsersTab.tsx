@@ -3,7 +3,7 @@ import { Check, Coins, Edit2, RefreshCw, Search, Trash2, UserPlus, Users, X } fr
 import { User } from '../../types';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { GradientModalShell, ResponsiveActionBtn } from '../ui-kit/ResponsiveActionBtn';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface AdminUsersTabProps {
   users: User[];
@@ -358,7 +358,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                           <td className="p-3.5">
                             <div className="flex items-center gap-3">
                               <img
-                                src={normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.heartAvatar}
+                                src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.heartAvatar)}
                                 alt="Аватар"
                                 className="w-9 h-9 rounded-full border border-pink-300 object-cover bg-white/80 shrink-0"
                                 referrerPolicy="no-referrer"

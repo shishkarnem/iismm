@@ -10,7 +10,8 @@ import {
   Check,
   X,
   Copy,
-  Loader2
+  Loader2,
+  Power
 } from 'lucide-react';
 import { Scenario, ScenarioLog, WorkflowNode, WorkflowEdge } from '../../../types';
 import { ImageBuilderModal } from '../../image-builder';
@@ -34,17 +35,24 @@ import {
   getDynamicNodeCost,
   buildBasicNodeSubtitle
 } from '../scenarioDefinitions';
+import {
+  formatScenarioFormatLabel,
+  getScenarioStoredFormat
+} from '../../../utils/formatting/scenarioFormatMode';
+import { getEffectiveScenarioPauseStatus } from '../../../shared/scenarios/pauseScheduleHelpers';
 
 interface ScenarioListTabProps {
   scenarios: Scenario[];
   isLoading: boolean;
   costs: ScenarioImageCosts;
   duplicatingScenarioId?: string | null;
+  togglingScenarioId?: string | null;
   onCreateNew: () => void;
   onOpenIirkaCreate: () => void;
   onOpenIirkaEditScenario: (scen: Scenario) => void;
   onOpenScenario: (scen: Scenario) => void;
   onDuplicateScenario: (scen: Scenario) => void;
+  onToggleScenarioEnabled?: (scen: Scenario) => void;
   onRequestDelete: (scen: Scenario) => void;
 }
 
@@ -53,11 +61,13 @@ export const ScenarioListTab: React.FC<ScenarioListTabProps> = ({
   isLoading,
   costs,
   duplicatingScenarioId,
+  togglingScenarioId,
   onCreateNew,
   onOpenIirkaCreate,
   onOpenIirkaEditScenario,
   onOpenScenario,
   onDuplicateScenario,
+  onToggleScenarioEnabled,
   onRequestDelete
 }) => (
   <div className="space-y-4">
@@ -135,7 +145,9 @@ export const ScenarioListTab: React.FC<ScenarioListTabProps> = ({
         {scenarios.map((scen) => {
           const nodeCount = scen.nodes?.length || scen.steps?.length || 0;
           const cost = calculateTotalCost(scen, costs);
-          const fmt = getScenarioActiveFormat(scen);
+          const storedFmt = getScenarioStoredFormat(scen);
+          const isRss = Boolean(scen.nodes?.some((n) => n.type === 'trigger_rss_feed'));
+          const shortFmt = storedFmt === 'auto' ? 'Авто' : storedFmt === 'rich' ? 'Rich' : 'v2';
 
           return (
             <div
@@ -143,13 +155,68 @@ export const ScenarioListTab: React.FC<ScenarioListTabProps> = ({
               className="bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 rounded-3xl p-5 shadow-sm space-y-4 flex flex-col justify-between min-w-0"
             >
               <div className="space-y-3 min-w-0">
-                <UnboxedMetaLine
-                  items={[
-                    scen.category || scen.topicCategory || 'Автопостинг',
-                    fmt === 'rich' ? 'Формат Rich' : 'Формат v2',
-                    cost > 0 ? `${cost} Иирок / запуск` : 'Бесплатно'
-                  ]}
-                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <UnboxedMetaLine
+                      items={[
+                        scen.category || scen.topicCategory || 'Автопостинг',
+                        formatScenarioFormatLabel(storedFmt, { isRss }),
+                        cost > 0 ? `${cost} Иирок / запуск` : 'Бесплатно'
+                      ]}
+                    />
+                  </div>
+                  {onToggleScenarioEnabled &&
+                    (() => {
+                      const pauseInfo = getEffectiveScenarioPauseStatus(scen);
+                      const statusLabel = pauseInfo.isPaused
+                        ? pauseInfo.isTimedPause
+                          ? 'Пауза (таймер)'
+                          : 'На паузе'
+                        : 'Активен';
+                      const statusTitle = pauseInfo.isPaused
+                        ? pauseInfo.isTimedPause
+                          ? `На паузе до ${pauseInfo.resumeAtLabelMsk} — нажмите, чтобы изменить или возобновить`
+                          : 'На паузе — нажмите, чтобы возобновить или задать время'
+                        : 'Сценарий активен — нажмите, чтобы поставить на паузу или задать расписание паузы';
+                      return (
+                        <button
+                          type="button"
+                          disabled={togglingScenarioId === scen.id}
+                          onClick={() => onToggleScenarioEnabled(scen)}
+                          title={statusTitle}
+                          className={`min-h-[36px] px-3 py-1 rounded-xl text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all shrink-0 border disabled:opacity-60 ${
+                            !pauseInfo.isPaused
+                              ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-transparent shadow-2xs hover:opacity-95'
+                              : 'bg-white/90 text-slate-800 border-pink-300 hover:bg-white'
+                          }`}
+                        >
+                          {togglingScenarioId === scen.id ? (
+                            <Loader2 size={14} className="animate-spin shrink-0" />
+                          ) : pauseInfo.isPaused ? (
+                            <Clock size={14} className="shrink-0 text-pink-600" />
+                          ) : (
+                            <Power size={14} className="shrink-0" />
+                          )}
+                          <span>{statusLabel}</span>
+                        </button>
+                      );
+                    })()}
+                </div>
+
+                {(() => {
+                  const pInfo = getEffectiveScenarioPauseStatus(scen);
+                  if (!pInfo.isPaused) return null;
+                  return (
+                    <div className="p-2.5 rounded-xl bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90 border border-pink-300 text-[14px] text-slate-900 break-words">
+                      <span className="font-bold text-pink-700">
+                        {pInfo.isTimedPause
+                          ? `Автовозобновление: ${pInfo.resumeAtLabelMsk}`
+                          : 'Сценарий на ручной паузе'}
+                      </span>
+                      {pInfo.reason && <span className="block text-slate-700">{pInfo.reason}</span>}
+                    </div>
+                  );
+                })()}
 
                 <h3 className="text-[17px] font-bold text-slate-900 leading-snug break-words">
                   {scen.name}
@@ -189,11 +256,11 @@ export const ScenarioListTab: React.FC<ScenarioListTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenScenario(scen)}
-                  title={`Открыть конструктор ${fmt === 'rich' ? 'Rich' : 'v2'}`}
+                  title={`Открыть конструктор (${shortFmt})`}
                   className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold shadow-2xs hover:opacity-95 cursor-pointer flex items-center justify-center gap-1.5 transition-all min-w-0"
                 >
                   <Sliders size={16} className="shrink-0" />
-                  <span className="truncate">Конструктор {fmt === 'rich' ? 'Rich' : 'v2'}</span>
+                  <span className="truncate">Конструктор ({shortFmt})</span>
                 </button>
 
                 <ResponsiveActionBtn
@@ -349,7 +416,7 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
   const resolvedFn =
     selectedNode && isAnyScenarioVisualBuilderNode(selectedNode.type)
       ? resolveScenarioImageFunction(selectedNode)
-      : 'func_621';
+      : 'func_829';
 
   return (
     <ImageBuilderModal
@@ -366,11 +433,18 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
       }
       initialMode={resolvedFn}
       initialAspectRatio={
-        resolvedFn === 'func_791'
+        resolvedFn === 'func_829' ||
+        resolvedFn === 'func_791' ||
+        resolvedFn === 'func_818' ||
+        resolvedFn === 'func_826'
           ? selectedNode?.config?.aspect_ratio || selectedNode?.config?.aspectRatio || 'auto'
-          : selectedNode?.config?.aspectRatio || (resolvedFn === 'func_784' ? '9:16' : '16:9')
+          : selectedNode?.config?.aspectRatio || '16:9'
       }
-      initialReferenceUrl={selectedNode?.config?.referenceUrl || ''}
+      initialReferenceUrl={
+        selectedNode?.config?.referenceUrl ||
+        (Array.isArray(selectedNode?.config?.filesUrl) ? selectedNode.config.filesUrl[0] : '') ||
+        ''
+      }
       initialFunc787Config={
         selectedNode?.config
           ? {
@@ -383,6 +457,39 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
               debug: selectedNode.config.debug,
               images: selectedNode.config.images,
               images_url: selectedNode.config.images_url
+            }
+          : undefined
+      }
+      initialFunc826Config={
+        selectedNode?.config
+          ? {
+              aspect_ratio:
+                selectedNode.config.aspect_ratio || selectedNode.config.aspectRatio || 'auto',
+              filesUrl: Array.isArray(selectedNode.config.filesUrl)
+                ? selectedNode.config.filesUrl
+                : typeof selectedNode.config.images_urls === 'string'
+                ? selectedNode.config.images_urls
+                    .split(/[\n,]+/)
+                    .map((s: string) => s.trim())
+                    .filter(Boolean)
+                : selectedNode.config.referenceUrl
+                ? [String(selectedNode.config.referenceUrl)]
+                : [],
+              debug: Boolean(selectedNode.config.debug)
+            }
+          : undefined
+      }
+      initialFunc818Config={
+        selectedNode?.config
+          ? {
+              aspect_ratio:
+                selectedNode.config.aspect_ratio || selectedNode.config.aspectRatio || 'auto',
+              images_urls:
+                selectedNode.config.images_urls ||
+                selectedNode.config.images_url ||
+                selectedNode.config.referenceUrl ||
+                '',
+              debug: Boolean(selectedNode.config.debug)
             }
           : undefined
       }
@@ -401,6 +508,26 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
             }
           : undefined
       }
+      initialFunc829Config={
+        selectedNode?.config
+          ? {
+              aspect_ratio:
+                selectedNode.config.aspect_ratio || selectedNode.config.aspectRatio || 'auto',
+              images_urls:
+                selectedNode.config.images_urls ||
+                selectedNode.config.images_url ||
+                selectedNode.config.referenceUrl ||
+                '',
+              background:
+                selectedNode.config.background === 'transparent' ||
+                selectedNode.config.background === 'auto'
+                  ? selectedNode.config.background
+                  : 'opaque',
+              debug: Boolean(selectedNode.config.debug),
+              resolution: '1K'
+            }
+          : undefined
+      }
       saveConfigButtonLabel={
         canSaveNodeSettings ? 'Сохранить настройки в блок' : undefined
       }
@@ -412,12 +539,35 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
           if (n.id !== selectedNode.id) return n;
           const isRichMulti =
             n.type === 'rich_part_slideshow' || n.type === 'rich_part_collage';
+          const is829 = synced.mode === 'func_829';
+          const is826 = synced.mode === 'func_826';
           const is791 = synced.mode === 'func_791';
+          const is818 = synced.mode === 'func_818';
+          const resolvedAspect = is829
+            ? synced.func829?.aspect_ratio || synced.aspectRatio || 'auto'
+            : is826
+            ? synced.func826?.aspect_ratio || synced.aspectRatio || 'auto'
+            : is818
+            ? synced.func818?.aspect_ratio || synced.aspectRatio
+            : is791
+            ? synced.func791.aspect_ratio
+            : synced.aspectRatio;
+          const resolvedBackground829 =
+            synced.func829?.background === 'transparent' ||
+            synced.func829?.background === 'auto'
+              ? synced.func829.background
+              : 'opaque';
           const mergedConfig = {
             ...(n.config || {}),
             functionMode: synced.mode,
-            aspectRatio: is791 ? synced.func791.aspect_ratio : synced.aspectRatio,
-            aspect_ratio: synced.func791.aspect_ratio,
+            aspectRatio: resolvedAspect,
+            aspect_ratio: is829
+              ? synced.func829?.aspect_ratio || 'auto'
+              : is826
+              ? synced.func826?.aspect_ratio || 'auto'
+              : is818
+              ? synced.func818?.aspect_ratio || 'auto'
+              : synced.func791.aspect_ratio,
             resolution: '1K',
             imageCount: synced.imageCount,
             ...(isRichMulti ? { slidesPerPart: Math.max(2, synced.imageCount) } : {}),
@@ -436,17 +586,46 @@ export const ScenarioImageBuilderBridge: React.FC<ScenarioImageBuilderBridgeProp
                   imagePrompt: synced.prompt
                 }
               : {}),
-            ai_model: is791 ? 'gpt-image-2.5-sunburst' : synced.func787.ai_model,
-            size: is791 ? '' : synced.func787.size,
-            quality: synced.func787.quality,
-            output_format: synced.func787.output_format,
+            ai_model: is829
+              ? 'nano-banana-3'
+              : is826
+              ? 'flux-826'
+              : is818
+              ? 'muse-image'
+              : is791
+              ? 'gpt-image-2.5-sunburst'
+              : synced.func787.ai_model,
+            size: is829 || is826 || is791 || is818 ? '' : synced.func787.size,
+            quality: is826 ? 'low' : synced.func787.quality,
+            output_format: is829
+              ? resolvedBackground829 === 'transparent'
+                ? 'png'
+                : 'jpg'
+              : is826
+              ? 'png'
+              : synced.func787.output_format,
             response_format: synced.func787.response_format,
             images: synced.func787.images,
             images_url: synced.func787.images_url,
-            images_urls: synced.func791.images_urls,
-            background: synced.func787.background,
+            filesUrl: is826 ? synced.func826?.filesUrl || [] : n.config?.filesUrl,
+            images_urls: is829
+              ? synced.func829?.images_urls || ''
+              : is826
+              ? (synced.func826?.filesUrl || []).join(', ')
+              : is818
+              ? synced.func818?.images_urls || ''
+              : synced.func791.images_urls,
+            background: is829 ? resolvedBackground829 : synced.func787.background,
             mode: synced.func787.mode,
-            debug: is791 ? Boolean(synced.func791.debug) : Boolean(synced.func787.debug)
+            debug: is829
+              ? Boolean(synced.func829?.debug)
+              : is826
+              ? Boolean(synced.func826?.debug)
+              : is818
+              ? Boolean(synced.func818?.debug)
+              : is791
+              ? Boolean(synced.func791.debug)
+              : Boolean(synced.func787.debug)
           };
           const updatedNode = { ...n, config: mergedConfig };
           return {

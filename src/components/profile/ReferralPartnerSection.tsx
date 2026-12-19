@@ -15,7 +15,7 @@ import {
   Users
 } from 'lucide-react';
 import { renderV2Mode } from '../markdown/markdownRenderers';
-import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export type PromoChannelId = 'tg' | 'vk' | 'wa' | 'setka' | 'ok';
 
@@ -119,7 +119,7 @@ const PartnerAvatarThumb: React.FC<{
     >
       {directSrc && !imgFailed ? (
         <img
-          src={directSrc}
+          src={toBrowserMediaProxyUrl(directSrc) || directSrc}
           alt={firstName || 'Профиль'}
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover"

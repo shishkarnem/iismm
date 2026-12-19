@@ -31,7 +31,7 @@ import Reviews3DCarousel, {
   formatReviewDateRu
 } from '../components/reviews/Reviews3DCarousel';
 
-import { BRAND_ASSETS, GALLERY_AVATAR_POOL } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_AVATAR_POOL, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 const STOCK_AVATARS = [
   GALLERY_AVATAR_POOL[0],
@@ -277,7 +277,7 @@ export function SmmLiveChat({ onJoin }: { onJoin: () => void }) {
               <div key={key} className="flex lg:flex-row flex-col items-center gap-2.5 p-1.5 lg:px-2.5 rounded-xl hover:bg-white/65 transition-all border border-transparent lg:hover:border-pink-100/40">
                 {/* Avatar with live status dot */}
                 <div className="relative shrink-0">
-                  <img src={p.avatar} alt={p.name} className="w-8 h-8 lg:w-9 lg:h-9 rounded-full object-cover border border-slate-200/50 shadow-xs" referrerPolicy="no-referrer" />
+                  <img src={toBrowserMediaProxyUrl(p.avatar)} alt={p.name} className="w-8 h-8 lg:w-9 lg:h-9 rounded-full object-cover border border-slate-200/50 shadow-xs" referrerPolicy="no-referrer" />
                   <span className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-white ${isTyping ? 'bg-pink-500 animate-pulse' : 'bg-sky-500'}`} />
                 </div>
 
@@ -330,7 +330,7 @@ export function SmmLiveChat({ onJoin }: { onJoin: () => void }) {
                   {/* Bubble + Avatar */}
                   <div className="flex items-start gap-2.5">
                     <img
-                      src={sender.avatar}
+                      src={toBrowserMediaProxyUrl(sender.avatar)}
                       alt={sender.name}
                       className="w-8 h-8 rounded-full object-cover shrink-0 border border-white shadow-md"
                       referrerPolicy="no-referrer"
@@ -895,8 +895,16 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
       <LiquidGlassBackground />
       
       {/* 1. Global Navigation header block (Apple Liquid Glass) */}
-      <header className="sticky top-0 z-40 bg-white/45 backdrop-blur-xl border-b border-white/30 shadow-xs px-[2%] py-2.5 sm:px-6 sm:py-3 relative z-10 rounded-b-2xl sm:rounded-b-3xl w-full">
-        <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      <header
+        className={`sticky top-0 z-40 bg-white/45 backdrop-blur-xl border-b border-white/30 shadow-xs py-2.5 sm:py-3 relative z-10 rounded-b-2xl sm:rounded-b-3xl w-full ${
+          activeTab === 'academy' ? 'px-[5%]' : 'px-[2%] sm:px-6'
+        }`}
+      >
+        <div
+          className={`w-full mx-auto flex items-center justify-between gap-2 sm:gap-4 ${
+            activeTab === 'academy' ? '' : 'max-w-7xl'
+          }`}
+        >
           
           {/* Brand Logo */}
           <div className="flex items-center gap-2 cursor-pointer shrink-0" onClick={() => onNavigate('/main')}>
@@ -975,7 +983,13 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
       </header>
 
       {/* 2. Main Page Render and Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-[2%] py-3 sm:p-6 lg:p-8 flex flex-col justify-center relative z-10">
+      <main
+        className={
+          activeTab === 'academy'
+            ? 'flex-1 w-full px-[5%] py-3 sm:py-6 lg:py-8 flex flex-col justify-start relative z-10'
+            : 'flex-1 max-w-7xl w-full mx-auto px-[2%] py-3 sm:p-6 lg:p-8 flex flex-col justify-center relative z-10'
+        }
+      >
         
         <AnimatePresence mode="wait">
           <motion.div

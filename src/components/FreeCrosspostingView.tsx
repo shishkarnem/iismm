@@ -1,39 +1,56 @@
-import React, { useState } from 'react';
-import { 
-  Share2, 
-  Send, 
-  ExternalLink, 
-  CheckCircle2, 
-  Copy, 
-  Check, 
-  Sparkles, 
-  ShieldCheck, 
-  Info, 
-  HelpCircle, 
-  Layers, 
-  Bot, 
-  Radio, 
-  Zap, 
-  ArrowRight,
-  RefreshCw,
-  ChevronRight,
-  Globe,
-  Sliders,
-  FileText,
-  AlertCircle
+import React, { useMemo, useState } from 'react';
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Info,
+  Radio,
+  Send,
+  Sparkles
 } from 'lucide-react';
 import { Channel } from '../types';
+import { GradientSelect } from './ui-kit/GradientDropdown';
+import { AcademyHelpButton } from './academy/AcademyHelpModal';
+import { ParserMonitorChannelsCard } from './crosspost/ParserMonitorChannelsCard';
+import { TelegramParserCrosspostSection } from './crosspost/TelegramParserCrosspostSection';
+import { ChannelQueueSettingsCard } from './crosspost/ChannelQueueSettingsCard';
+import { PublicRssEmbedCard } from './crosspost/PublicRssEmbedCard';
+import { RssPresetsCatalogCard } from './crosspost/RssPresetsCatalogCard';
+import {
+  deduplicateChannels,
+  formatChannelOptionLabel,
+  formatChannelOptionSublabel
+} from '../utils/telegram/channelCanonicalizer';
 
 interface FreeCrosspostingViewProps {
   channels?: Channel[];
   currentUser?: any;
 }
 
+type CrosspostSectionFilter =
+  | 'tg_parser'
+  | 'crosspost_rules'
+  | 'channel_queue'
+  | 'rss_presets'
+  | 'rss_embed'
+  | 'dzen_setka';
+
+const SECTION_OPTIONS: Array<{ value: CrosspostSectionFilter; label: string }> = [
+  { value: 'tg_parser', label: 'Парсинг (@iismmAI)' },
+  { value: 'crosspost_rules', label: 'Рерайт и автосценарии' },
+  { value: 'channel_queue', label: 'Очередь канала (слоты)' },
+  { value: 'rss_presets', label: 'Внешние Rss-ленты (10 готовых)' },
+  { value: 'rss_embed', label: 'Лента Rss и виджет на сайт' },
+  { value: 'dzen_setka', label: 'Дзен и Сетка' }
+];
+
 export default function FreeCrosspostingView({ channels = [], currentUser }: FreeCrosspostingViewProps) {
-  const [activeSection, setActiveSection] = useState<'all' | 'dzen' | 'setka'>('all');
+  const [activeSection, setActiveSection] = useState<CrosspostSectionFilter>('tg_parser');
   const [copiedBot, setCopiedBot] = useState<string | null>(null);
-  const [selectedChannel, setSelectedChannel] = useState<string>(channels[0]?.username || '');
-  const [showFaq, setShowFaq] = useState(false);
+
+  const dedupedChannels = useMemo(() => deduplicateChannels(channels || []), [channels]);
 
   const handleCopy = (text: string, botId: string) => {
     navigator.clipboard.writeText(text);
@@ -41,91 +58,109 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
     setTimeout(() => setCopiedBot(null), 2500);
   };
 
-  const getCleanUsername = (uname: string) => {
-    return uname.replace('@', '').trim();
-  };
-
   return (
-    <div className="space-y-6 text-left">
-      {/* Top Welcome Banner */}
-      <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-200/80 rounded-3xl p-5 md:p-6 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 bg-white/90 border border-pink-200/80 rounded-xl text-xs font-bold text-pink-600 shadow-2xs">
-                Бесплатные интеграции
-              </span>
-              <span className="px-3 py-1 bg-white/90 border border-orange-200/80 rounded-xl text-xs font-bold text-orange-600 shadow-2xs">
-                Официальные боты
-              </span>
+    <div className="space-y-6 text-left text-[14px]">
+      {/* Top Welcome Banner + Section Switcher */}
+      <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-xs">
+        <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-[22.5px] p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-3 py-1 bg-white/90 border border-pink-200/80 rounded-xl text-[14px] font-bold text-pink-600 shadow-2xs">
+                  Парсинг 0 Иирок
+                </span>
+                <span className="px-3 py-1 bg-white/90 border border-orange-200/80 rounded-xl text-[14px] font-bold text-orange-600 shadow-2xs">
+                  Связанные автосценарии и слоты
+                </span>
+              </div>
+              <AcademyHelpButton
+                sectionSlug="crossposting-parser"
+                showLabelOnDesktop={true}
+                label="Справка"
+              />
             </div>
-            <h3 className="text-base md:text-lg font-bold text-slate-800">
-              Официальный кросспостинг в Дзен и Сетку
+            <h3 className="text-[18px] sm:text-[20px] font-bold text-slate-900">
+              Кросспостинг, парсинг и расписание каналов
             </h3>
-            <p className="text-sm text-slate-700 font-medium leading-relaxed max-w-3xl">
-              Платформы Дзен и Сетка предоставляют собственных бесплатных ботов для мгновенной синхронизации ваших Telegram-каналов. 
-              Сервис ИИSMM не берет никакой комиссии за использование данных инструментов — здесь собрана подробная инструкция и быстрый доступ к подключению.
+            <p className="text-[14px] text-slate-700 font-medium leading-relaxed max-w-4xl">
+              Независимые разделы для работы с контентом: подключение отслеживаемых каналов к боту-парсеру <b>@iismmAI</b>, правила рерайта с двусторонней привязкой к сценариям, расписание слотов очереди канала, публичная лента Rss и интеграция с Дзеном и Сеткой.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={() => setActiveSection('all')}
-              className={`px-3.5 py-2 rounded-2xl text-sm font-bold transition-all cursor-pointer border shadow-2xs ${
-                activeSection === 'all'
-                  ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white border-white/40'
-                  : 'bg-white/90 text-slate-700 border-pink-200/80 hover:bg-white'
-              }`}
-            >
-              Все направления (2)
-            </button>
-            <button
-              onClick={() => setActiveSection('dzen')}
-              className={`px-3.5 py-2 rounded-2xl text-sm font-bold transition-all cursor-pointer border shadow-2xs ${
-                activeSection === 'dzen'
-                  ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white border-white/40'
-                  : 'bg-white/90 text-slate-700 border-pink-200/80 hover:bg-white'
-              }`}
-            >
-              Телеграм → Дзен
-            </button>
-            <button
-              onClick={() => setActiveSection('setka')}
-              className={`px-3.5 py-2 rounded-2xl text-sm font-bold transition-all cursor-pointer border shadow-2xs ${
-                activeSection === 'setka'
-                  ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white border-white/40'
-                  : 'bg-white/90 text-slate-700 border-pink-200/80 hover:bg-white'
-              }`}
-            >
-              Телеграм → Сетка
-            </button>
+          {/* Mobile Dropdown Switcher (Zero horizontal scroll) */}
+          <div className="md:hidden">
+            <GradientSelect
+              label="Раздел кросспостинга"
+              value={activeSection}
+              onChange={(v) => setActiveSection(v as CrosspostSectionFilter)}
+              options={SECTION_OPTIONS}
+            />
+          </div>
+
+          {/* Desktop Wrap Buttons */}
+          <div className="hidden md:flex flex-wrap items-center gap-2">
+            {SECTION_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setActiveSection(opt.value)}
+                className={`px-3.5 py-2 rounded-2xl text-[14px] font-bold transition-all cursor-pointer border shadow-2xs ${
+                  activeSection === opt.value
+                    ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white border-white/40'
+                    : 'bg-white/90 text-slate-700 border-pink-200/80 hover:bg-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
-      {/* Main Grid with Two Sections */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* SECTION 1: TELEGRAM -> DZEN */}
-        {(activeSection === 'all' || activeSection === 'dzen') && (
+      {/* SECTION 1: PARSING (@iismmAI) */}
+      {activeSection === 'tg_parser' && (
+        <ParserMonitorChannelsCard
+          currentUser={currentUser}
+          onJumpToRules={() => setActiveSection('crosspost_rules')}
+        />
+      )}
+
+      {/* SECTION 2: REWRITE RULES & LINKED SCENARIOS */}
+      {activeSection === 'crosspost_rules' && (
+        <TelegramParserCrosspostSection channels={dedupedChannels} currentUser={currentUser} />
+      )}
+
+      {/* SECTION 3: CHANNEL QUEUE SLOTS */}
+      {activeSection === 'channel_queue' && (
+        <ChannelQueueSettingsCard channels={dedupedChannels} currentUser={currentUser} />
+      )}
+
+      {/* SECTION 4: EXTERNAL RSS PRESETS CATALOG */}
+      {activeSection === 'rss_presets' && (
+        <RssPresetsCatalogCard channels={dedupedChannels} currentUser={currentUser} />
+      )}
+
+      {/* SECTION 5: PUBLIC RSS & WEBSITE WIDGET */}
+      {activeSection === 'rss_embed' && <PublicRssEmbedCard channels={dedupedChannels} />}
+
+      {/* SECTION 5: DZEN & SETKA */}
+      {activeSection === 'dzen_setka' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-200/80 rounded-3xl p-5 md:p-6 shadow-xs flex flex-col justify-between space-y-6">
             <div className="space-y-5">
-              {/* Header block */}
-              <div className="flex items-start justify-between gap-3 border-b border-pink-200/70 pb-4">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-pink-200/70 pb-4">
+                <div className="flex items-center gap-3 min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-white/90 border border-pink-200 flex items-center justify-center text-xl shadow-2xs shrink-0">
                     ☯️
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-base font-bold text-slate-900">
-                        Телеграм → Дзен
-                      </h4>
-                      <span className="px-2 py-0.5 rounded-lg bg-white/80 border border-orange-200 text-[11px] font-bold text-orange-600">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-[16px] font-bold text-slate-900">Телеграм → Дзен</h4>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-white/80 border border-orange-200 text-[14px] font-bold text-orange-600">
                         0 ₽ / навсегда
                       </span>
                     </div>
-                    <p className="text-xs text-pink-700 font-semibold mt-0.5">
+                    <p className="text-[14px] text-pink-700 font-semibold mt-0.5 break-words">
                       Синхробот Дзена • @zen_sync_bot
                     </p>
                   </div>
@@ -135,90 +170,83 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                   href="https://t.me/zen_sync_bot"
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold transition-all shadow-2xs shrink-0"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-[14px] font-bold transition-all shadow-2xs shrink-0"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4" />
                   <span>В Telegram</span>
-                  <ExternalLink className="w-3 h-3" />
+                  <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
 
-              {/* Description */}
               <div className="bg-white/80 border border-pink-200/80 rounded-2xl p-4 space-y-2">
-                <h5 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-orange-500" />
+                <h5 className="text-[15px] font-bold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-orange-500 shrink-0" />
                   <span>Что такое «Синхробот Дзена»?</span>
                 </h5>
-                <p className="text-xs text-slate-700 leading-relaxed font-medium">
+                <p className="text-[14px] text-slate-700 leading-relaxed font-medium">
                   Официальный бот от команды платформы Дзен. Он автоматически транслирует новые посты из вашего Telegram-канала прямо в блог на Дзене, превращая их в статьи или короткие посты с медиафайлами.
                 </p>
               </div>
 
-              {/* Key Features */}
               <div className="space-y-2">
-                <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Возможности и особенности:
-                </h5>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                <h5 className="text-[14px] font-bold text-slate-800">Возможности и особенности:</h5>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[14px]">
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />
                       <span>Авто или ручной режим</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Публикуйте автоматически сразу или отправляйте боту избранные посты вручную.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />
                       <span>Обложка и заголовок</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Первое предложение становится заголовком (до 140 симв.), а фото — обложкой.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                      <span>Поддержка медиа до 20 МБ</span>
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />
+                      <span>Поддержка медиа до 20 мб</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Картинки, видео и альбомы бережно переносятся в ваш канал Дзена.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                      <span>UTM-метки и аналитика</span>
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />
+                      <span>Аналитика Дзена</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Полная совместимость со встроенной статистикой Дзена.
                     </p>
                   </div>
                 </div>
               </div>
 
-              {/* Step-by-step Setup Guide */}
               <div className="space-y-2">
-                <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Пошаговая инструкция по подключению:
-                </h5>
+                <h5 className="text-[14px] font-bold text-slate-800">Пошаговая инструкция по подключению:</h5>
                 <div className="space-y-2">
                   {[
                     { step: '1', title: 'Получите код в Дзене', desc: 'В студии Дзена перейдите в Настройки → Телеграм-бот (Кросспостинг) и скопируйте секретный код.' },
                     { step: '2', title: 'Запустите бота @zen_sync_bot', desc: 'Откройте чат с ботом в Telegram, нажмите «Старт» и отправьте скопированный код.' },
                     { step: '3', title: 'Инициируйте привязку', desc: 'Отправьте команду /sync боту в чате.' },
                     { step: '4', title: 'Сделайте бота админом канала', desc: 'Добавьте @zen_sync_bot в администраторы вашего публичного Telegram-канала.' },
-                    { step: '5', title: 'Отправьте ссылку на канал', desc: 'Пришлите боту публичную ссылку на ваш канал (по формату https://t.me/IIrkiBot) и выберите режим постинга.' }
+                    { step: '5', title: 'Отправьте ссылку на канал', desc: 'Пришлите боту публичную ссылку на ваш канал и выберите режим постинга.' }
                   ].map((s) => (
-                    <div key={s.step} className="flex items-start gap-3 p-2.5 rounded-xl bg-white/80 border border-pink-100 text-xs">
-                      <div className="w-5 h-5 rounded-full bg-gradient-to-r from-orange-400 to-pink-500 text-white font-bold flex items-center justify-center text-[11px] shrink-0 mt-0.5">
+                    <div key={s.step} className="flex items-start gap-3 p-3 rounded-xl bg-white/80 border border-pink-100 text-[14px]">
+                      <div className="w-6 h-6 rounded-full bg-gradient-to-r from-orange-400 to-pink-500 text-white font-bold flex items-center justify-center text-[14px] shrink-0 mt-0.5">
                         {s.step}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-bold text-slate-800">{s.title}</p>
-                        <p className="text-slate-600 text-[11px] mt-0.5">{s.desc}</p>
+                        <p className="text-slate-600 text-[14px] mt-0.5">{s.desc}</p>
                       </div>
                     </div>
                   ))}
@@ -226,14 +254,13 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
               </div>
             </div>
 
-            {/* Actions / Quick Links */}
             <div className="pt-3 border-t border-pink-200/70 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href="https://t.me/zen_sync_bot"
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold transition-all shadow-2xs"
+                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-[14px] font-bold transition-all shadow-2xs"
                 >
                   <Bot className="w-4 h-4" />
                   <span>Запустить @zen_sync_bot</span>
@@ -241,18 +268,19 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                 </a>
 
                 <button
+                  type="button"
                   onClick={() => handleCopy('@zen_sync_bot', 'zen')}
-                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-xl bg-white/90 hover:bg-white text-slate-700 border border-pink-200 text-xs font-bold cursor-pointer transition-all shadow-2xs"
+                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-xl bg-white/90 hover:bg-white text-slate-700 border border-pink-200 text-[14px] font-bold cursor-pointer transition-all shadow-2xs"
                 >
                   {copiedBot === 'zen' ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-orange-500" />
-                      <span className="text-orange-600">Скопировано!</span>
+                      <Check className="w-4 h-4 text-orange-500" />
+                      <span className="text-orange-600">Скопировано</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Скопировать юзернейм</span>
+                      <Copy className="w-4 h-4 text-slate-500" />
+                      <span>Копировать @zen_sync_bot</span>
                     </>
                   )}
                 </button>
@@ -262,35 +290,29 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                 href="https://t.me/zen_sync_bot?startchannel=true"
                 target="_blank"
                 rel="noreferrer"
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-white/70 hover:bg-white text-pink-700 border border-pink-200 text-[11px] font-bold transition-all"
+                className="w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white/75 hover:bg-white text-pink-700 border border-pink-200 text-[14px] font-bold transition-all"
               >
-                <span>➕ Быстро добавить @zen_sync_bot в администраторы канала</span>
-                <ExternalLink className="w-3 h-3" />
+                <span>Быстро добавить @zen_sync_bot в администраторы канала</span>
+                <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
           </div>
-        )}
 
-        {/* SECTION 2: TELEGRAM -> SETKA */}
-        {(activeSection === 'all' || activeSection === 'setka') && (
           <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-200/80 rounded-3xl p-5 md:p-6 shadow-xs flex flex-col justify-between space-y-6">
             <div className="space-y-5">
-              {/* Header block */}
-              <div className="flex items-start justify-between gap-3 border-b border-pink-200/70 pb-4">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-pink-200/70 pb-4">
+                <div className="flex items-center gap-3 min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-white/90 border border-pink-200 flex items-center justify-center text-xl shadow-2xs shrink-0">
                     🕸️
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-base font-bold text-slate-900">
-                        Телеграм → Сетка
-                      </h4>
-                      <span className="px-2 py-0.5 rounded-lg bg-white/80 border border-pink-200 text-[11px] font-bold text-pink-600">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-[16px] font-bold text-slate-900">Телеграм → Сетка</h4>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-white/80 border border-pink-200 text-[14px] font-bold text-pink-600">
                         0 ₽ / навсегда
                       </span>
                     </div>
-                    <p className="text-xs text-pink-700 font-semibold mt-0.5">
+                    <p className="text-[14px] text-pink-700 font-semibold mt-0.5 break-words">
                       Телепорт в Сетку • @teleport_by_setka_bot
                     </p>
                   </div>
@@ -300,82 +322,72 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                   href="https://t.me/teleport_by_setka_bot"
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold transition-all shadow-2xs shrink-0"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-[14px] font-bold transition-all shadow-2xs shrink-0"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4" />
                   <span>В Telegram</span>
-                  <ExternalLink className="w-3 h-3" />
+                  <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
 
-              {/* Description */}
               <div className="bg-white/80 border border-pink-200/80 rounded-2xl p-4 space-y-2">
-                <h5 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-pink-500" />
+                <h5 className="text-[15px] font-bold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-pink-500 shrink-0" />
                   <span>Что такое «Телепорт в Сетку»?</span>
                 </h5>
-                <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                  Официальный сервис автопостинга для профессиональной деловой социальной сети «Сетка» (Setka). Позволяет авторам Telegram транслировать экспертные мысли, кейсы и статьи на новую технологическую аудиторию.
+                <p className="text-[14px] text-slate-700 leading-relaxed font-medium">
+                  Официальный сервис автопостинга для профессиональной деловой социальной сети Сетка. Позволяет авторам Telegram транслировать экспертные мысли, кейсы и статьи на новую технологическую аудиторию.
                 </p>
-                <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-900 font-medium flex items-start gap-2">
-                  <span className="text-amber-600 shrink-0 text-sm">⚠️</span>
-                  <div className="leading-snug">
-                    <span className="font-bold">Ограничения: </span>
-                    только до 4000 символов текста в формате маркдаун v2 и только картинки и альбомы, остальные форматы пока недоступны у официального бота сетки.
-                  </div>
+                <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-[14px] text-amber-900 font-medium">
+                  <span className="font-bold">Ограничения: </span>
+                  до 4000 символов текста в формате v2 и только картинки и альбомы, остальные форматы пока недоступны у официального бота Сетки.
                 </div>
               </div>
 
-              {/* Key Features */}
               <div className="space-y-2">
-                <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Возможности и особенности:
-                </h5>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-pink-500 shrink-0" />
-                      <span>IT и бизнес-аудитория</span>
+                <h5 className="text-[14px] font-bold text-slate-800">Возможности и особенности:</h5>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[14px]">
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-pink-500 shrink-0" />
+                      <span>Деловая аудитория</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
-                      Привлечение профессионалов, разработчиков, дизайнеров и маркетологов.
+                    <p className="text-[14px] text-slate-600">
+                      Привлечение специалистов, разработчиков, дизайнеров и маркетологов.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-pink-500 shrink-0" />
                       <span>Синхронизация медиа</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Текстовые посты, форматирование, ссылки и иллюстрации сохраняются при переносе.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-pink-500 shrink-0" />
                       <span>Гибкие настройки</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Возможность кросспостить весь канал или только отдельные избранные заметки.
                     </p>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white/70 border border-pink-100 space-y-1">
-                    <p className="font-bold text-slate-800 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                  <div className="p-3 rounded-xl bg-white/75 border border-pink-100 space-y-1">
+                    <p className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-pink-500 shrink-0" />
                       <span>Официальная безопасность</span>
                     </p>
-                    <p className="text-[11px] text-slate-600">
+                    <p className="text-[14px] text-slate-600">
                       Прямая авторизация через личный профиль Сетки без передачи паролей.
                     </p>
                   </div>
                 </div>
               </div>
 
-              {/* Step-by-step Setup Guide */}
               <div className="space-y-2">
-                <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Пошаговая инструкция по подключению:
-                </h5>
+                <h5 className="text-[14px] font-bold text-slate-800">Пошаговая инструкция по подключению:</h5>
                 <div className="space-y-2">
                   {[
                     { step: '1', title: 'Авторизуйтесь в Сетке', desc: 'Убедитесь, что у вас есть активный аккаунт в приложении или веб-версии Сетки.' },
@@ -384,13 +396,13 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                     { step: '4', title: 'Сделайте бота админом', desc: 'Добавьте @teleport_by_setka_bot в администраторы Telegram-канала с правами публикации.' },
                     { step: '5', title: 'Завершите настройку', desc: 'Отправьте боту адрес вашего публичного канала и начните публикацию контента.' }
                   ].map((s) => (
-                    <div key={s.step} className="flex items-start gap-3 p-2.5 rounded-xl bg-white/80 border border-pink-100 text-xs">
-                      <div className="w-5 h-5 rounded-full bg-gradient-to-r from-pink-500 to-indigo-500 text-white font-bold flex items-center justify-center text-[11px] shrink-0 mt-0.5">
+                    <div key={s.step} className="flex items-start gap-3 p-3 rounded-xl bg-white/80 border border-pink-100 text-[14px]">
+                      <div className="w-6 h-6 rounded-full bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white font-bold flex items-center justify-center text-[14px] shrink-0 mt-0.5">
                         {s.step}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-bold text-slate-800">{s.title}</p>
-                        <p className="text-slate-600 text-[11px] mt-0.5">{s.desc}</p>
+                        <p className="text-slate-600 text-[14px] mt-0.5">{s.desc}</p>
                       </div>
                     </div>
                   ))}
@@ -398,14 +410,13 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
               </div>
             </div>
 
-            {/* Actions / Quick Links */}
             <div className="pt-3 border-t border-pink-200/70 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href="https://t.me/teleport_by_setka_bot"
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-xs font-bold transition-all shadow-2xs"
+                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white text-[14px] font-bold transition-all shadow-2xs"
                 >
                   <Bot className="w-4 h-4" />
                   <span>Запустить @teleport_by_setka_bot</span>
@@ -413,18 +424,19 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                 </a>
 
                 <button
+                  type="button"
                   onClick={() => handleCopy('@teleport_by_setka_bot', 'setka')}
-                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-xl bg-white/90 hover:bg-white text-slate-700 border border-pink-200 text-xs font-bold cursor-pointer transition-all shadow-2xs"
+                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-xl bg-white/90 hover:bg-white text-slate-700 border border-pink-200 text-[14px] font-bold cursor-pointer transition-all shadow-2xs"
                 >
                   {copiedBot === 'setka' ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-pink-500" />
-                      <span className="text-pink-600">Скопировано!</span>
+                      <Check className="w-4 h-4 text-pink-500" />
+                      <span className="text-pink-600">Скопировано</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Скопировать юзернейм</span>
+                      <Copy className="w-4 h-4 text-slate-500" />
+                      <span>Копировать @teleport_by_setka_bot</span>
                     </>
                   )}
                 </button>
@@ -434,60 +446,59 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
                 href="https://t.me/teleport_by_setka_bot?startchannel=true"
                 target="_blank"
                 rel="noreferrer"
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-white/70 hover:bg-white text-pink-700 border border-pink-200 text-[11px] font-bold transition-all"
+                className="w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white/75 hover:bg-white text-pink-700 border border-pink-200 text-[14px] font-bold transition-all"
               >
-                <span>➕ Быстро добавить @teleport_by_setka_bot в администраторы канала</span>
-                <ExternalLink className="w-3 h-3" />
+                <span>Быстро добавить @teleport_by_setka_bot в администраторы канала</span>
+                <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-      </div>
-
-      {/* Helpful Tips & Channels Selector */}
+      {/* Helpful Tips & Deduplicated Connected Channels */}
       <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-200/80 rounded-3xl p-5 md:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-pink-200/70 pb-3">
           <div className="flex items-center gap-2">
-            <Radio className="w-5 h-5 text-orange-500" />
-            <h4 className="text-sm font-bold text-slate-800">
-              Ваши подключенные каналы ({channels.length})
+            <Radio className="w-5 h-5 text-orange-500 shrink-0" />
+            <h4 className="text-[16px] font-bold text-slate-800">
+              Ваши подключенные каналы ({dedupedChannels.length})
             </h4>
           </div>
-          <span className="text-xs text-slate-600 font-medium">
-            Выберите канал для быстрой генерации ссылок на привязку
+          <span className="text-[14px] text-slate-600 font-medium">
+            Используйте эти каналы для очереди, Rss и рерайта
           </span>
         </div>
 
-        {channels.length > 0 ? (
+        {dedupedChannels.length > 0 ? (
           <div className="flex flex-wrap items-center gap-3">
-            {channels.map((ch) => (
-              <div 
-                key={ch.id} 
-                className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-white/80 border border-pink-200 text-xs font-semibold text-slate-800 shadow-2xs"
+            {dedupedChannels.map((ch) => (
+              <div
+                key={ch.id}
+                className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-2xl bg-white/80 border border-pink-200 text-[14px] font-semibold text-slate-800 shadow-2xs"
               >
-                <span className="w-2 h-2 rounded-full bg-orange-400" />
-                <span className="font-bold">{ch.name || ch.username}</span>
-                <span className="text-pink-600 font-mono text-[11px]">{ch.username}</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-400 shrink-0" />
+                <span className="font-bold">{formatChannelOptionLabel(ch)}</span>
+                <span className="text-pink-600 font-mono text-[14px]">{formatChannelOptionSublabel(ch)}</span>
               </div>
             ))}
           </div>
         ) : (
-          <p className="text-xs text-slate-600">
+          <p className="text-[14px] text-slate-600">
             У вас пока нет добавленных каналов в базе данных. Добавьте ваш канал в разделе «Каналы», чтобы удобно управлять автопостингом.
           </p>
         )}
 
-        <div className="p-3.5 rounded-2xl bg-white/70 border border-pink-100 text-xs text-slate-700 space-y-1.5">
+        <div className="p-3.5 rounded-2xl bg-white/75 border border-pink-100 text-[14px] text-slate-700 space-y-1.5">
           <p className="font-bold text-slate-800 flex items-center gap-1.5">
             <Info className="w-4 h-4 text-orange-500 shrink-0" />
             <span>Важно знать перед подключением:</span>
           </p>
-          <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-600 leading-relaxed pl-1">
-            <li>Ваш Telegram-канал должен быть публичным с короткой ссылкой (по формату <code className="font-mono bg-white px-1 rounded">t.me/IIrkiBot</code>).</li>
-            <li>Репосты из чужих каналов официальными ботами не пересылаются для защиты от спама.</li>
-            <li>Отредактированные задним числом посты в Telegram не перезаписываются на внешних платформах автоматически.</li>
-            <li>Чтобы отключить синхронизацию в любой момент, достаточно удалить бота из списка администраторов канала.</li>
+          <ul className="list-disc list-inside space-y-1 text-[14px] text-slate-600 leading-relaxed pl-1">
+            <li>Для автопарсинга канала добавьте бота <b>@iismmAI</b> администратором канала-источника.</li>
+            <li>Чтобы переписывать и ставить в очередь посты из любого чужого канала без добавления бота, просто перешлите пост боту <b>@iismmAI</b> в личку.</li>
+            <li>Исходный спарсенный пост сохраняется в Историю и Календарь, не перезаписывается рерайтом, а при активном рерайте или сценарии в Rss уходит только итоговая переработанная версия.</li>
+            <li>Система автоматически отсекает собственные публикации от <b>@IIrkiBot</b> и повторные дубли на входе.</li>
           </ul>
         </div>
       </div>

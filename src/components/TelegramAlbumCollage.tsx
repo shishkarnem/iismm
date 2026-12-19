@@ -15,6 +15,7 @@ interface MediaDimension {
 }
 
 import { isVideoMediaUrl } from '../utils/urlUtils';
+import { markProTalkMediaUrlFailed, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export function isVideoUrl(url: string): boolean {
   if (!url) return false;
@@ -40,10 +41,20 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
       if (dimensions[url]) return;
 
       const isVid = isVideoUrl(url);
+      const proxiedUrl = toBrowserMediaProxyUrl(url);
+      if (!proxiedUrl) {
+        setDimensions(prev => ({
+          ...prev,
+          [url]: isVid
+            ? { width: 16, height: 9, ratio: 16 / 9, isVideo: true }
+            : { width: 1, height: 1, ratio: 1, isVideo: false }
+        }));
+        return;
+      }
       if (isVid) {
         // Video metadata probe
         const video = document.createElement('video');
-        video.src = url;
+        video.src = proxiedUrl;
         video.onloadedmetadata = () => {
           const w = video.videoWidth || 16;
           const h = video.videoHeight || 9;
@@ -53,6 +64,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
           }));
         };
         video.onerror = () => {
+          markProTalkMediaUrlFailed(url);
           setDimensions(prev => ({
             ...prev,
             [url]: { width: 16, height: 9, ratio: 16 / 9, isVideo: true }
@@ -61,7 +73,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
       } else {
         // Image probe
         const img = new Image();
-        img.src = url;
+        img.src = proxiedUrl;
         img.onload = () => {
           const w = img.naturalWidth || 1;
           const h = img.naturalHeight || 1;
@@ -71,6 +83,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
           }));
         };
         img.onerror = () => {
+          markProTalkMediaUrlFailed(url);
           setDimensions(prev => ({
             ...prev,
             [url]: { width: 1, height: 1, ratio: 1, isVideo: false }
@@ -117,7 +130,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
         {isVid ? (
           <div className="w-full h-full relative flex items-center justify-center bg-black/90">
             <video
-              src={url}
+              src={toBrowserMediaProxyUrl(url)}
               playsInline
               muted
               preload="metadata"
@@ -137,8 +150,9 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
         ) : (
           <div className="w-full h-full relative">
             <img
-              src={url}
+              src={toBrowserMediaProxyUrl(url)}
               alt={`album-item-${index + 1}`}
+              onError={() => markProTalkMediaUrlFailed(url)}
               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-102"
               loading="lazy"
             />
@@ -392,7 +406,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
             <div className="w-full max-h-[75vh] flex items-center justify-center rounded-2xl overflow-hidden bg-black/50 border border-white/20 shadow-2xl">
               {isVideoUrl(validUrls[lightboxIndex]) ? (
                 <video
-                  src={validUrls[lightboxIndex]}
+                  src={toBrowserMediaProxyUrl(validUrls[lightboxIndex])}
                   controls
                   autoPlay
                   playsInline
@@ -400,7 +414,7 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
                 />
               ) : (
                 <img
-                  src={validUrls[lightboxIndex]}
+                  src={toBrowserMediaProxyUrl(validUrls[lightboxIndex])}
                   alt={`preview-${lightboxIndex}`}
                   className="max-h-[75vh] max-w-full object-contain rounded-xl"
                 />

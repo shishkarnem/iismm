@@ -9,6 +9,7 @@ import {
   ProTalkBotError,
   throwIfAborted
 } from './protalkBotTransport';
+import { moderateImagePromptWith763 } from './protalkModeration';
 
 /**
  * Generate Image Prompt based on Post text via ProTalk API in Russian (Request 6)
@@ -68,6 +69,17 @@ export async function generatePollinationsImage(
     settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
 
   const cleanPrompt = promptText.trim() || 'Futuristic AI concept art, 8k resolution';
+
+  const modLegacy = await moderateImagePromptWith763({
+    prompt: cleanPrompt,
+    context: `legacy_${model}`
+  });
+  if (!modLegacy.ok) {
+    throw new ProTalkBotError(
+      modLegacy.reason || 'Промпт изображения отклонен модератором (Функция 763). Иирки не списаны.',
+      'MODERATION_763_VIOLATION'
+    );
+  }
 
   const sysPromptObj = DB.getSystemPromptByKey('image_prompt_generator');
   const baseSysPrompt =

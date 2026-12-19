@@ -16,6 +16,11 @@ import { IirkaNeuralOverlay } from './IirkaNeuralOverlay';
 import { IirkaResultPreview } from './IirkaResultPreview';
 import { usePricingConfig } from '../../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../../shared/pricingConfig';
+import {
+  deduplicateChannels,
+  formatChannelOptionLabel,
+  getChannelCanonicalValue
+} from '../../../../utils/telegram/channelCanonicalizer';
 
 interface IirkaAssistantModalProps {
   assistant: ReturnType<typeof import('./useIirkaAssistant').useIirkaAssistant>;
@@ -326,35 +331,37 @@ export const IirkaAssistantModal: React.FC<IirkaAssistantModalProps> = ({
                   <label className="text-[14px] font-bold text-slate-900 block">
                     3. Целевые каналы (можно выбрать кнопками или назвать голосом):
                   </label>
-                  {channels && channels.length > 0 ? (
-                    <div className="flex flex-wrap gap-2">
-                      {channels.map((ch, idx) => {
-                        const chId =
-                          (ch as any).channel_id || (ch as any).id || ch.username || `ch-${idx}`;
-                        const labelText = (ch as any).title || ch.name || chId;
-                        const isSel = selectedChannels.includes(chId);
-                        return (
-                          <button
-                            key={`${chId}-${idx}`}
-                            type="button"
-                            onClick={() => toggleChannel(chId)}
-                            className={`px-3 py-1.5 rounded-xl border text-[14px] font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
-                              isSel
-                                ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-transparent shadow-2xs'
-                                : 'bg-white/90 border-pink-200 text-slate-800 hover:bg-white'
-                            }`}
-                          >
-                            {isSel && <Check size={14} className="shrink-0" />}
-                            <span className="break-words">{labelText}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="text-[14px] text-slate-700">
-                      Канал по умолчанию: <strong>@SAV_AI</strong>
-                    </div>
-                  )}
+                  {(() => {
+                    const deduped = deduplicateChannels(channels || []);
+                    return deduped.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {deduped.map((ch, idx) => {
+                          const chId = getChannelCanonicalValue(ch);
+                          const labelText = formatChannelOptionLabel(ch);
+                          const isSel = selectedChannels.includes(chId);
+                          return (
+                            <button
+                              key={`${chId}-${idx}`}
+                              type="button"
+                              onClick={() => toggleChannel(chId)}
+                              className={`px-3 py-1.5 rounded-xl border text-[14px] font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
+                                isSel
+                                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-transparent shadow-2xs'
+                                  : 'bg-white/90 border-pink-200 text-slate-800 hover:bg-white'
+                              }`}
+                            >
+                              {isSel && <Check size={14} className="shrink-0" />}
+                              <span className="break-words">{labelText}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-[14px] text-slate-700">
+                        Подключённых каналов пока нет — можно выбрать черновик, открытую ленту, RSS или добавить канал в блоке публикации.
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 4. Voice & Text Input via AudioField */}

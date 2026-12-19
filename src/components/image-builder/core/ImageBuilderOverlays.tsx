@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ImageTargetMode } from '../types';
 import { NeurosphereLoader } from '../../loaders/NeurosphereLoader';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 interface ResultBlockProps {
   generatedUrls: string[];
@@ -95,7 +96,7 @@ export const ImageBuilderResultBlock: React.FC<ResultBlockProps> = ({
         title="Нажмите для просмотра на весь экран"
       >
         <img
-          src={currentUrl}
+          src={toBrowserMediaProxyUrl(currentUrl)}
           alt={`Результат ${safeIdx + 1}`}
           className="w-full h-full object-contain max-h-72"
         />
@@ -120,7 +121,7 @@ export const ImageBuilderResultBlock: React.FC<ResultBlockProps> = ({
                   : 'border-pink-200 opacity-85 hover:opacity-100'
               }`}
             >
-              <img src={url} alt={`Миниатюра ${idx + 1}`} className="w-full h-full object-cover" />
+              <img src={toBrowserMediaProxyUrl(url)} alt={`Миниатюра ${idx + 1}`} className="w-full h-full object-cover" />
               <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-white/90 text-slate-800 text-[14px] font-bold leading-none">
                 {idx + 1}
               </span>
@@ -359,7 +360,7 @@ export const ImageBuilderFullscreenModal: React.FC<FullscreenModalProps> = ({
           </span>
           <div className="flex items-center gap-2">
             <a
-              href={currentUrl}
+              href={toBrowserMediaProxyUrl(currentUrl, { silent: false })}
               download={`generated_image_${safeIdx + 1}.png`}
               target="_blank"
               rel="noreferrer"
@@ -381,7 +382,7 @@ export const ImageBuilderFullscreenModal: React.FC<FullscreenModalProps> = ({
 
         <div className="relative flex-1 flex items-center justify-center p-2 overflow-hidden max-h-[78vh]">
           <img
-            src={currentUrl}
+            src={toBrowserMediaProxyUrl(currentUrl)}
             alt="Полноэкранный просмотр"
             className="max-w-full max-h-[76vh] object-contain rounded-2xl shadow-lg border border-pink-300"
           />

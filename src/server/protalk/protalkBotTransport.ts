@@ -1,3 +1,9 @@
+import {
+  buildAiDedupSignature,
+  runWithAiHourlyDedup
+} from '../notifications/aiCallDedupGuard';
+import { detectAiBotGreetingOrFiller } from './aiGreetingGuard';
+
 export class ScenarioAbortedError extends Error {
   public readonly isAborted = true;
   public readonly statusCode = 499;
@@ -158,13 +164,9 @@ export function isAiErrorResponse(text: unknown): string | null {
     }
   }
 
-  if (
-    trimmed.length < 240 &&
-    /^\s*привет[!.]?\s*(?:я\s*(?:ииsmm|ии-?smm|прохор)|чем\s*могу\s*помочь)[^.!?\n]*[.!]?\s*(?:с\s*чего\s*начн[её]м\??|чем\s*помочь\??|о\s*ч[её]м\s*поговорим\??)?\s*$/i.test(
-      trimmed
-    )
-  ) {
-    return 'ProTalk bot returned welcome greeting instead of output';
+  const greetingErr = detectAiBotGreetingOrFiller(trimmed);
+  if (greetingErr) {
+    return greetingErr;
   }
 
   if (/^\s*<!doctype html/i.test(trimmed) || /^\s*<html[\s>]/i.test(trimmed)) {
@@ -220,38 +222,55 @@ export function resolveProTalkChatId(userChatId?: string, stateless = true): str
   return `shot_${baseUid}_${nonce}`;
 }
 
+const PROTALK_V1_API_BASES = [
+  'https://api.pro-talk.ru/api/v1.0',
+  'https://eu1.api.pro-talk.ru/api/v1.0'
+] as const;
+
+let preferredProTalkApiBase: string = PROTALK_V1_API_BASES[0];
+
+function getOrderedProTalkApiBases(): string[] {
+  const ordered = [preferredProTalkApiBase, ...PROTALK_V1_API_BASES];
+  return Array.from(new Set(ordered));
+}
+
 async function fetchLastReplySnapshot(params: {
   numericBotId: string | number;
   token: string;
   chatId: string;
+  apiBase?: string;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { numericBotId, token, chatId, signal } = params;
+  const { numericBotId, token, chatId, apiBase, signal } = params;
   throwIfAborted(signal);
-  const { signal: reqSignal, cleanup } = composeAbortSignal(10000, signal);
-  try {
-    const res = await fetch('https://eu1.api.pro-talk.ru/api/v1.0/get_last_reply', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        bot_chat_id: chatId
-      }),
-      signal: reqSignal
-    });
-    if (!res.ok) return '';
-    const data = (await res.json().catch(() => null)) as any;
-    const msg = data?.message || data?.data?.message || data?.text || data?.reply;
-    return typeof msg === 'string' ? msg.trim() : '';
-  } catch (err: any) {
-    if (isScenarioAbortedError(err) || signal?.aborted) {
-      throwIfAborted(signal);
+  const candidateBases = apiBase ? [apiBase, ...getOrderedProTalkApiBases().filter((b) => b !== apiBase)] : getOrderedProTalkApiBases();
+
+  for (const base of candidateBases) {
+    const { signal: reqSignal, cleanup } = composeAbortSignal(10000, signal);
+    try {
+      const res = await fetch(`${base}/get_last_reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bot_id: numericBotId,
+          bot_token: token,
+          bot_chat_id: chatId
+        }),
+        signal: reqSignal
+      });
+      if (!res.ok) continue;
+      const data = (await res.json().catch(() => null)) as any;
+      const msg = data?.message || data?.data?.message || data?.text || data?.reply;
+      return typeof msg === 'string' ? msg.trim() : '';
+    } catch (err: any) {
+      if (isScenarioAbortedError(err) || signal?.aborted) {
+        throwIfAborted(signal);
+      }
+    } finally {
+      cleanup();
     }
-    return '';
-  } finally {
-    cleanup();
   }
+  return '';
 }
 
 export async function sendProTalkRestartCommand(params: {
@@ -264,24 +283,34 @@ export async function sendProTalkRestartCommand(params: {
   throwIfAborted(signal);
   console.warn(`[ProTalk Recovery] Sending /restart to bot_id=${numericBotId}, chat_id=${chatId}...`);
 
-  const { signal: reqSignal, cleanup } = composeAbortSignal(15000, signal);
-  try {
-    await fetch('https://eu1.api.pro-talk.ru/api/v1.0/send_message_async', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        bot_chat_id: chatId,
-        message: '/restart'
-      }),
-      signal: reqSignal
-    }).catch((err) => {
-      if (signal?.aborted) throwIfAborted(signal);
-      console.warn('[ProTalk Recovery] /restart send warning:', err?.message);
-    });
-  } finally {
-    cleanup();
+  let activeBase = preferredProTalkApiBase;
+  for (const base of getOrderedProTalkApiBases()) {
+    throwIfAborted(signal);
+    const { signal: reqSignal, cleanup } = composeAbortSignal(15000, signal);
+    try {
+      const res = await fetch(`${base}/send_message_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bot_id: numericBotId,
+          bot_token: token,
+          bot_chat_id: chatId,
+          message: '/restart'
+        }),
+        signal: reqSignal
+      });
+      if (res.ok) {
+        activeBase = base;
+        preferredProTalkApiBase = base;
+        break;
+      }
+      console.warn(`[ProTalk Recovery] /restart on ${base} returned HTTP ${res.status}`);
+    } catch (err: any) {
+      if (signal?.aborted || isScenarioAbortedError(err)) throwIfAborted(signal);
+      console.warn(`[ProTalk Recovery] /restart send warning on ${base}:`, err?.message);
+    } finally {
+      cleanup();
+    }
   }
 
   await sleepWithSignal(2200, signal);
@@ -289,6 +318,7 @@ export async function sendProTalkRestartCommand(params: {
     numericBotId,
     token,
     chatId,
+    apiBase: activeBase,
     signal
   });
   await sleepWithSignal(500, signal);
@@ -308,58 +338,81 @@ async function runSingleProTalkAttempt(params: {
 
   console.log(`[ProTalk] Sending async message to bot_id=${numericBotId}, chat_id=${chatId}...`);
 
-  const sendUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/send_message_async';
-  const { signal: sendSignal, cleanup: cleanupSend } = composeAbortSignal(15000, signal);
-  let sendOk = false;
-  let sendStatus = 0;
-  let sendErrText = '';
-  try {
-    const sendRes = await fetch(sendUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bot_id: numericBotId,
-        bot_token: token,
-        bot_chat_id: chatId,
-        message: promptText
-      }),
-      signal: sendSignal
-    });
-    sendOk = sendRes.ok;
-    sendStatus = sendRes.status;
-    if (!sendOk) {
-      sendErrText = await sendRes.text().catch(() => '');
-    }
-  } catch (err: any) {
-    if (signal?.aborted || isScenarioAbortedError(err)) {
-      throwIfAborted(signal);
-    }
-    sendErrText = err?.message || 'Network send error';
-  } finally {
-    cleanupSend();
-  }
+  const orderedBases = getOrderedProTalkApiBases();
+  let activeBase = '';
+  let didTimeoutOnSend = false;
+  const sendErrors: string[] = [];
 
-  if (!sendOk) {
-    console.warn(`[ProTalk Send Error] HTTP ${sendStatus}: ${sendErrText}`);
+  for (const base of orderedBases) {
     throwIfAborted(signal);
-    const { signal: fbSignal, cleanup: cleanupFb } = composeAbortSignal(25000, signal);
+    const sendUrl = `${base}/send_message_async`;
+    const { signal: sendSignal, cleanup: cleanupSend } = composeAbortSignal(25000, signal);
     try {
-      const fallbackSend = await fetch(`https://pro-talk.ru/api/v1/bot/${numericBotId}/chat`, {
+      const sendRes = await fetch(sendUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           bot_id: numericBotId,
           bot_token: token,
+          bot_chat_id: chatId,
           message: promptText
+        }),
+        signal: sendSignal
+      });
+
+      if (sendRes.ok) {
+        activeBase = base;
+        preferredProTalkApiBase = base;
+        break;
+      }
+
+      const sendErrText = await sendRes.text().catch(() => '');
+      const compactErr = sendErrText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const errSummary = `${new URL(base).hostname}: HTTP ${sendRes.status}${compactErr ? ` (${compactErr})` : ''}`;
+      sendErrors.push(errSummary);
+      console.warn(`[ProTalk Send Error] ${errSummary}`);
+    } catch (err: any) {
+      if (signal?.aborted || isScenarioAbortedError(err)) {
+        throwIfAborted(signal);
+      }
+      const errMsg = err?.message || 'Network send error';
+      const isTimeout = err?.name === 'AbortError' || /timeout/i.test(errMsg);
+      if (isTimeout) {
+        // Server may still be processing the timed-out send_message_async call, so poll this host
+        didTimeoutOnSend = true;
+        activeBase = base;
+        break;
+      }
+      sendErrors.push(`${new URL(base).hostname}: ${errMsg}`);
+      console.warn(`[ProTalk Send Error] ${base}: ${errMsg}`);
+    } finally {
+      cleanupSend();
+    }
+  }
+
+  // Only try synchronous OpenAI-compatible ProTalk endpoint when ALL async hosts explicitly failed (never on send timeout)
+  if (!activeBase && !didTimeoutOnSend) {
+    throwIfAborted(signal);
+    const { signal: fbSignal, cleanup: cleanupFb } = composeAbortSignal(45000, signal);
+    let fallbackErrMsg = sendErrors[0] || 'HTTP 502';
+    try {
+      const fallbackSend = await fetch('https://ai.pro-talk.ru/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${numericBotId}_${token}`
+        },
+        body: JSON.stringify({
+          model: 'iismm_landing',
+          messages: [{ role: 'user', content: promptText }],
+          stream: false
         }),
         signal: fbSignal
       }).catch((err) => {
         if (signal?.aborted || isScenarioAbortedError(err)) {
           throwIfAborted(signal);
         }
+        fallbackErrMsg = `${fallbackErrMsg}; ai.pro-talk.ru: ${err?.message || 'network error'}`;
         return null;
       });
 
@@ -369,24 +422,29 @@ async function runSingleProTalkAttempt(params: {
         if (fbErr) {
           throw new ProTalkBotError(`Ошибка нейросети: ${fbErr}`, fbErr);
         }
-        const fbMsg = fbData?.response || fbData?.message || fbData?.text;
+        const fbMsg = fbData?.choices?.[0]?.message?.content || fbData?.response || fbData?.message || fbData?.text;
         if (typeof fbMsg === 'string' && fbMsg.trim()) {
           const aiErr = isAiErrorResponse(fbMsg);
           if (aiErr) {
             throw new ProTalkBotError(`Ошибка нейросети: ${aiErr}`, fbMsg.trim());
           }
+          console.log(`[ProTalk Fallback Success] Received sync response from ai.pro-talk.ru for bot_id=${numericBotId}`);
           return fbMsg.trim();
         }
+      } else if (fallbackSend && !fallbackSend.ok) {
+        fallbackErrMsg = `${sendErrors[0] || 'send_error'}; ai.pro-talk.ru HTTP ${fallbackSend.status}`;
       }
+      throw new ProTalkBotError(`Не удалось отправить запрос в ProTalk (${fallbackErrMsg})`, fallbackErrMsg);
     } finally {
       cleanupFb();
     }
   }
 
-  const pollUrl = 'https://eu1.api.pro-talk.ru/api/v1.0/get_last_reply';
-  const timeoutMs = 95000;
+  let pollBase = activeBase || preferredProTalkApiBase;
+  const timeoutMs = 155000;
   const pollIntervalMs = 3000;
   const startTime = Date.now();
+  let consecutiveBadPollStatus = 0;
 
   while (Date.now() - startTime < timeoutMs) {
     await sleepWithSignal(pollIntervalMs, signal);
@@ -394,7 +452,7 @@ async function runSingleProTalkAttempt(params: {
 
     const { signal: pollSignal, cleanup: cleanupPoll } = composeAbortSignal(12000, signal);
     try {
-      const pollRes = await fetch(pollUrl, {
+      const pollRes = await fetch(`${pollBase}/get_last_reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -406,6 +464,7 @@ async function runSingleProTalkAttempt(params: {
       });
 
       if (pollRes.ok) {
+        consecutiveBadPollStatus = 0;
         const replyData = (await pollRes.json().catch(() => null)) as any;
         const structErr = extractProTalkFunctionError(replyData);
         if (structErr) {
@@ -415,8 +474,16 @@ async function runSingleProTalkAttempt(params: {
         if (typeof rawMsg === 'string' && rawMsg.trim().length > 0) {
           const msg = rawMsg.trim();
           const elapsed = Date.now() - startTime;
-          // Ignore stale baseline (/restart ack or previous error) during the first 15s on retry
-          if (staleBaselineReply && msg === staleBaselineReply && elapsed < 15000) {
+          const isRestartAck =
+            /^(?:диалог\s+перезапущен|перезапуск\s+выполнен|контекст\s+(?:диалога\s+)?очищен|бот\s+перезапущен)\b/i.test(
+              msg
+            );
+          // Never accept a /restart acknowledgment as the real completion before the bot finishes generating
+          if (isRestartAck && elapsed < 75000) {
+            continue;
+          }
+          // Ignore stale baseline reply during retry polling
+          if (staleBaselineReply !== undefined && msg === staleBaselineReply && elapsed < 60000) {
             continue;
           }
           const aiErr = isAiErrorResponse(msg);
@@ -424,9 +491,19 @@ async function runSingleProTalkAttempt(params: {
             throw new ProTalkBotError(`Ошибка нейросети: ${aiErr}`, msg);
           }
           console.log(
-            `[ProTalk Success] Received response for bot_id=${numericBotId} in ${Math.round(elapsed / 1000)}s`
+            `[ProTalk Success] Received response for bot_id=${numericBotId} via ${new URL(pollBase).hostname} in ${Math.round(elapsed / 1000)}s`
           );
           return msg;
+        }
+      } else if (pollRes.status >= 500 || pollRes.status === 404) {
+        consecutiveBadPollStatus++;
+        if (consecutiveBadPollStatus >= 2) {
+          const altBase = getOrderedProTalkApiBases().find((b) => b !== pollBase);
+          if (altBase) {
+            console.warn(`[ProTalk Poll Failover] ${pollBase} returned HTTP ${pollRes.status}, switching poll host to ${altBase}`);
+            pollBase = altBase;
+            consecutiveBadPollStatus = 0;
+          }
         }
       }
     } catch (pollErr: any) {
@@ -443,7 +520,7 @@ async function runSingleProTalkAttempt(params: {
   }
 
   throw new ProTalkBotError(
-    `ProTalk API timeout: ответ не получен от бота ${numericBotId} за 95 секунд.`,
+    `ProTalk API timeout: ответ не получен от бота ${numericBotId} за 155 секунд.`,
     'timeout'
   );
 }
@@ -476,73 +553,104 @@ export async function executeProTalkBotCall(params: {
 
   const numericBotId = isNaN(Number(botId)) ? botId : Number(botId);
   const chatId = resolveProTalkChatId(userChatId, !preserveChatSession);
+  const dedupKey = buildAiDedupSignature({
+    fn: 'protalk_bot',
+    userId: userChatId || 'default',
+    prompt: promptText,
+    extra: {
+      botId: numericBotId,
+      mode: preserveChatSession ? chatId : 'stateless'
+    }
+  });
 
   const { llmTextSemaphore } = await import('../scheduler/concurrencyPools');
 
-  try {
-    return await llmTextSemaphore.run(
-      () =>
-        runSingleProTalkAttempt({
-          promptText,
-          numericBotId,
-          token: botToken,
-          chatId,
+  const { value } = await runWithAiHourlyDedup<string>({
+    dedupKey,
+    inFlightOnly: Boolean(preserveChatSession),
+    signal,
+    executor: async () => {
+      try {
+        return await llmTextSemaphore.run(
+          () =>
+            runSingleProTalkAttempt({
+              promptText,
+              numericBotId,
+              token: botToken,
+              chatId,
+              signal
+            }),
           signal
-        }),
-      signal
-    );
-  } catch (firstErr: any) {
-    if (isScenarioAbortedError(firstErr) || signal?.aborted) {
-      throwIfAborted(signal);
-      throw firstErr;
-    }
+        );
+      } catch (firstErr: any) {
+        if (isScenarioAbortedError(firstErr) || signal?.aborted) {
+          throwIfAborted(signal);
+          throw firstErr;
+        }
 
-    if (disableRestartRetry) {
-      if (isProTalkBotError(firstErr)) throw firstErr;
-      throw new ProTalkBotError(
-        `Ошибка нейросети: ${firstErr?.message || 'сбой выполнения запроса'}`,
-        String(firstErr?.rawError || firstErr?.message || '')
-      );
-    }
+        if (disableRestartRetry) {
+          if (isProTalkBotError(firstErr)) throw firstErr;
+          throw new ProTalkBotError(
+            `Ошибка нейросети: ${firstErr?.message || 'сбой выполнения запроса'}`,
+            String(firstErr?.rawError || firstErr?.message || '')
+          );
+        }
 
-    const firstReason = firstErr?.rawError || firstErr?.message || 'ошибка ответа нейросети';
-    console.warn(
-      `[ProTalk Recovery] First attempt failed (${firstReason}). Sending /restart and performing 1 retry...`
-    );
+        const firstReason = firstErr?.rawError || firstErr?.message || 'ошибка ответа нейросети';
+        const isStatefulRetry = Boolean(preserveChatSession);
+        const retryChatId = isStatefulRetry
+          ? chatId
+          : resolveProTalkChatId(userChatId, true);
 
-    const postRestartBaseline = await sendProTalkRestartCommand({
-      numericBotId,
-      token: botToken,
-      chatId,
-      signal
-    });
-
-    const staleBaseline = postRestartBaseline || (typeof firstErr?.rawError === 'string' ? firstErr.rawError : '');
-
-    try {
-      return await llmTextSemaphore.run(
-        () =>
-          runSingleProTalkAttempt({
-            promptText,
+        let staleBaseline: string | undefined;
+        if (isStatefulRetry) {
+          console.warn(
+            `[ProTalk Recovery] Stateful attempt failed (${firstReason}). Sending /restart to ${chatId} and performing 1 retry...`
+          );
+          const postRestartBaseline = await sendProTalkRestartCommand({
             numericBotId,
             token: botToken,
             chatId,
-            signal,
-            staleBaselineReply: staleBaseline
-          }),
-        signal
-      );
-    } catch (retryErr: any) {
-      if (isScenarioAbortedError(retryErr) || signal?.aborted) {
-        throwIfAborted(signal);
-        throw retryErr;
+            signal
+          });
+          staleBaseline =
+            postRestartBaseline || (typeof firstErr?.rawError === 'string' ? firstErr.rawError : '');
+        } else {
+          console.warn(
+            `[ProTalk Recovery] Stateless attempt on ${chatId} failed (${firstReason}). Retrying with fresh session ${retryChatId} (no /restart)...`
+          );
+        }
+
+        try {
+          return await llmTextSemaphore.run(
+            () =>
+              runSingleProTalkAttempt({
+                promptText,
+                numericBotId,
+                token: botToken,
+                chatId: retryChatId,
+                signal,
+                staleBaselineReply: staleBaseline
+              }),
+            signal
+          );
+        } catch (retryErr: any) {
+          if (isScenarioAbortedError(retryErr) || signal?.aborted) {
+            throwIfAborted(signal);
+            throw retryErr;
+          }
+          const rawDetail = retryErr?.rawError || retryErr?.message || firstReason;
+          throw new ProTalkBotError(
+            isStatefulRetry
+              ? `Нейросеть вернула ошибку (${String(rawDetail).slice(0, 120)}) после перезапуска /restart. Процесс прерван, Иирки не списаны.`
+              : `Нейросеть вернула ошибку (${String(rawDetail).slice(0, 120)}) при повторном запросе. Процесс прерван, Иирки не списаны.`,
+            String(rawDetail),
+            true
+          );
+        }
       }
-      const rawDetail = retryErr?.rawError || retryErr?.message || firstReason;
-      throw new ProTalkBotError(
-        `Нейросеть вернула ошибку (${String(rawDetail).slice(0, 120)}) после перезапуска /restart. Процесс прерван, Иирки не списаны.`,
-        String(rawDetail),
-        true
-      );
     }
-  }
+  });
+
+  return value;
 }

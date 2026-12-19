@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { MailX, CheckCircle2, AlertTriangle, ArrowLeft, UserCheck } from 'lucide-react';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface UnsubscribePageProps {
   onNavigate?: (path: string) => void;
@@ -74,7 +74,7 @@ export default function UnsubscribePage({ onNavigate }: UnsubscribePageProps) {
       <div className="w-full max-w-lg p-[2px] rounded-3xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 shadow-xl">
         <div className="rounded-[22px] bg-gradient-to-br from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-xl p-6 sm:p-8 text-center space-y-5">
           <div className="flex justify-center">
-            <img src={BRAND_ASSETS.logo} alt="ИИSMM" className="h-10 w-auto object-contain" />
+            <img src={toBrowserMediaProxyUrl(BRAND_ASSETS.logo)} alt="ИИSMM" className="h-10 w-auto object-contain" />
           </div>
 
           <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 flex items-center justify-center text-white shadow-md">

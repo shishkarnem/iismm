@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, Calendar, FileText, Check, Image, Settings, Clock, Send, Radio } from 'lucide-react';
 
@@ -114,7 +114,7 @@ export default function IntroLiveSimWidget() {
                   {/* Brand Logo Header Image */}
                   <div className="relative rounded-lg overflow-hidden bg-gradient-to-r from-orange-50 via-pink-50 to-sky-50 p-3 flex items-center justify-center border border-slate-100">
                     <img 
-                      src={BRAND_ASSETS.logo} 
+                      src={toBrowserMediaProxyUrl(BRAND_ASSETS.logo)} 
                       alt="ИИSMM Логотип" 
                       className="h-8 sm:h-10 object-contain drop-shadow-xs"
                     />

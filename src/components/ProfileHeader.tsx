@@ -25,6 +25,7 @@ interface ProfileHeaderProps {
   isOwnProfile?: boolean;
   isProfileLoading?: boolean;
   academySectionSlug?: AcademySectionSlug;
+  academyArticleId?: string;
   onOpenOnboardingTour?: () => void;
 }
 
@@ -45,6 +46,7 @@ export default function ProfileHeader({
   isOwnProfile = true,
   isProfileLoading = false,
   academySectionSlug,
+  academyArticleId,
   onOpenOnboardingTour
 }: ProfileHeaderProps) {
   const resolvedAcademySlug: AcademySectionSlug =
@@ -327,6 +329,7 @@ export default function ProfileHeader({
 
               <AcademyHelpButton
                 sectionSlug={resolvedAcademySlug}
+                articleId={academyArticleId}
                 onNavigate={onNavigate}
               />
             </div>

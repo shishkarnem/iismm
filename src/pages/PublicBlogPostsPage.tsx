@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   Clock,
   Cpu,
   FileText,
   Globe,
+  Loader2,
   Plus,
   Search,
   Share2,
@@ -27,6 +27,8 @@ interface PublicBlogPostsPageProps {
   isCabinetView?: boolean;
 }
 
+const BLOG_BATCH_SIZE = 6;
+
 export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
   currentUser,
   currentPath,
@@ -46,21 +48,35 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
   const [activeTab, setActiveTab] = useState<'recommendations' | 'yours' | 'new'>('recommendations');
   const [posts, setPosts] = useState<BlogPostData[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [selectedCategory] = useState<string>('all');
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  const fetchPosts = async () => {
-    setLoading(true);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const fetchPosts = useCallback(async (targetPage: number, append: boolean) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const params = new URLSearchParams();
       params.set('tab', activeTab);
-      params.set('page', String(page));
-      params.set('limit', '12');
-      if (searchQuery.trim()) {
-        params.set('search', searchQuery.trim());
+      params.set('page', String(targetPage));
+      params.set('limit', String(BLOG_BATCH_SIZE));
+      if (debouncedSearch) {
+        params.set('search', debouncedSearch);
       }
       const effectiveUid = currentUser?.id || getOrCreateGuestUser().id;
       if (effectiveUid) {
@@ -88,7 +104,11 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
             (p) => p.category === selectedCategory || p.format === selectedCategory
           );
         }
-        setPosts(loadedPosts);
+        setPosts((prev) => {
+          if (!append) return loadedPosts;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...loadedPosts.filter((p) => !seen.has(p.id))];
+        });
         setTotalPages(data.totalPages || 1);
         setTotalCount(data.totalCount || loadedPosts.length);
       }
@@ -96,16 +116,35 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
       console.error('Ошибка загрузки постов:', e);
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
-  };
+  }, [activeTab, debouncedSearch, selectedCategory, currentUser?.id]);
 
   useEffect(() => {
     setPage(1);
-  }, [activeTab, searchQuery, selectedCategory]);
+    fetchPosts(1, false);
+  }, [activeTab, debouncedSearch, selectedCategory, fetchPosts]);
+
+  const handleLoadMore = useCallback(() => {
+    if (loading || loadingMore || page >= totalPages) return;
+    const nextPage = page + 1;
+    setPage(nextPage);
+    fetchPosts(nextPage, true);
+  }, [loading, loadingMore, page, totalPages, fetchPosts]);
 
   useEffect(() => {
-    fetchPosts();
-  }, [activeTab, page, searchQuery, selectedCategory]);
+    if (loading || loadingMore || page >= totalPages || !loadMoreSentinelRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          handleLoadMore();
+        }
+      },
+      { rootMargin: '260px' }
+    );
+    observer.observe(loadMoreSentinelRef.current);
+    return () => observer.disconnect();
+  }, [loading, loadingMore, page, totalPages, handleLoadMore]);
 
   const handlePostUpdated = (updated: BlogPostData) => {
     setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -154,7 +193,8 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
             </div>
 
             <AcademyHelpButton
-              sectionSlug="posts-v2-rich"
+              sectionSlug="social-chats"
+              articleId="acad_social_1"
               onNavigate={onNavigate}
               showLabelOnDesktop={true}
               label="Академия"
@@ -329,32 +369,28 @@ export const PublicBlogPostsPage: React.FC<PublicBlogPostsPageProps> = ({
             ))}
           </div>
 
-          {totalPages > 1 && (
-            <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                id="pagination-prev"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold disabled:opacity-40 flex items-center space-x-1 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span className="hidden sm:inline">Назад</span>
-              </button>
-
-              <span className="text-[14px] font-semibold text-slate-800 text-center">
-                Страница {page} из {totalPages} ({totalCount})
+          {page < totalPages && (
+            <div
+              ref={loadMoreSentinelRef}
+              className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="text-[14px] font-semibold text-slate-800">
+                Показано {posts.length} из {totalCount} публикаций
               </span>
 
               <button
                 type="button"
                 id="pagination-next"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold disabled:opacity-40 flex items-center space-x-1 cursor-pointer"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold disabled:opacity-50 inline-flex items-center space-x-1.5 cursor-pointer"
               >
-                <span className="hidden sm:inline">Вперед</span>
-                <ChevronRight className="w-4 h-4" />
+                {loadingMore ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+                <span>{loadingMore ? 'Загружаем посты...' : 'Показать еще'}</span>
               </button>
             </div>
           )}

@@ -28,6 +28,7 @@ import { ChannelAvatarUploader } from '../components/selections/ChannelAvatarUpl
 import { AutoGrowVoiceTextarea } from '../components/ui-kit/AutoGrowVoiceTextarea';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { formatIirkyCount } from '../shared/pricingConfig';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface ChannelsProps {
   channels: Channel[];
@@ -108,7 +109,17 @@ export default function Channels({
         },
         body: JSON.stringify({ userId: activeUserId })
       });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error('Сервер вернул некорректный ответ при проверке канала');
+        }
+      } else if (!response.ok) {
+        throw new Error(`Ошибка сервера (${response.status}) при проверке канала`);
+      }
 
       if (data.isActive) {
         setVerificationNotice({
@@ -118,17 +129,7 @@ export default function Channels({
             data.message ||
             `Бот найден на канале «${ch.name}» и имеет права администратора! Статус обновлен на «Активен».`
         });
-        await onUpdateChannel(ch.id, {
-          isActive: true,
-          name: data.channel?.name || ch.name,
-          subscribersCount: data.channel?.subscribersCount ?? ch.subscribersCount,
-          photoUrl:
-            data.channel?.photoUrl ||
-            ch.photoUrl ||
-            `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id).replace('@', ''))}`,
-          description: data.channel?.description || ch.description
-        });
-      } else {
+      } else if (response.status === 400 || data.isActive === false) {
         setVerificationNotice({
           id: ch.id,
           type: 'error',
@@ -136,13 +137,8 @@ export default function Channels({
             data.error ||
             `Бот не найден на канале «${ch.name}» или не имеет прав администратора. Статус переключен на «Отключен».`
         });
-        await onUpdateChannel(ch.id, {
-          isActive: false,
-          photoUrl:
-            data.channel?.photoUrl ||
-            ch.photoUrl ||
-            `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id).replace('@', ''))}`
-        });
+      } else {
+        throw new Error(data.error || `Не удалось проверить канал «${ch.name}»`);
       }
 
       if (onRefresh) {
@@ -153,10 +149,9 @@ export default function Channels({
         id: ch.id,
         type: 'error',
         message:
-          err.message ||
-          `Ошибка проверки канала «${ch.name}». Проверьте, добавлен ли бот администратором.`
+          err?.message ||
+          `Ошибка проверки канала «${ch.name}». Попробуйте ещё раз чуть позже.`
       });
-      await onUpdateChannel(ch.id, { isActive: false });
       if (onRefresh) {
         await onRefresh();
       }
@@ -596,7 +591,7 @@ export default function Channels({
                           <div className="w-14 h-14 rounded-2xl overflow-hidden border-2 border-pink-400 bg-white shrink-0 shadow-xs flex items-center justify-center">
                             <img
                               src={
-                                ch.photoUrl ||
+                                toBrowserMediaProxyUrl(ch.photoUrl) ||
                                 `/api/channel-avatar/${encodeURIComponent(
                                   (ch.username || ch.id || '').replace('@', '')
                                 )}`

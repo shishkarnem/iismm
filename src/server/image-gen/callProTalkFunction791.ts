@@ -11,6 +11,8 @@ import {
   sleepWithSignal,
   throwIfAborted
 } from '../protalk/protalkBotTransport';
+import { buildAiDedupSignature, runWithAiHourlyDedup } from '../notifications/aiCallDedupGuard';
+import { moderateImagePromptWith763 } from '../protalk/protalkModeration';
 
 export const ALLOWED_ASPECT_RATIOS_791 = [
   'auto',
@@ -55,6 +57,7 @@ export interface Function791Result {
   tokensUsed: number;
   costRub: number;
   creditsCharged?: number;
+  fromDedupCache?: boolean;
   raw?: any;
 }
 
@@ -120,110 +123,158 @@ export async function callProTalkFunction791(options: Function791Options): Promi
 
   throwIfAborted(options.signal);
 
-  let resData: any = null;
-  let lastErr: any = null;
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    throwIfAborted(options.signal);
-    const { signal: reqSignal, cleanup } = composeAbortSignal(180000, options.signal);
-    try {
-      const response = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: reqSignal
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        const aiErr = isAiErrorResponse(errText);
-        if (aiErr) {
-          throw new ProTalkBotError(`Функция 791 вернула ошибку: ${aiErr}`, aiErr);
-        }
-        throw new Error(`Ошибка функции 791 (HTTP ${response.status}): ${errText.slice(0, 220)}`);
-      }
-
-      const rawJson = await response.json();
-      resData = rawJson?.result && typeof rawJson.result === 'object' ? rawJson.result : rawJson;
-      const fnErr = extractProTalkFunctionError(rawJson) || extractProTalkFunctionError(resData);
-      if (fnErr) {
-        throw new ProTalkBotError(`Функция 791 вернула ошибку: ${fnErr}`, fnErr);
-      }
-      break;
-    } catch (err: any) {
-      if (isScenarioAbortedError(err) || options.signal?.aborted) {
-        throwIfAborted(options.signal);
-        throw err;
-      }
-      if (isProTalkBotError(err)) {
-        throw err;
-      }
-      lastErr = err;
-      if (attempt < 2) {
-        await sleepWithSignal(2000, options.signal);
-      }
-    } finally {
-      cleanup();
-    }
+  const mod791 = await moderateImagePromptWith763({
+    prompt: cleanPrompt,
+    userId: cleanUid,
+    context: 'func_791'
+  });
+  if (!mod791.ok) {
+    throw new ProTalkBotError(
+      mod791.reason || 'Промпт изображения отклонен модератором (Функция 763). Иирки не списаны.',
+      'MODERATION_763_VIOLATION'
+    );
   }
 
-  if (!resData) {
-    throw new ProTalkBotError(lastErr?.message || 'Не удалось получить ответ от функции 791.');
-  }
-
-  const imageUrl = String(
-    resData?.image_url ||
-    resData?.original_url ||
-    resData?.url ||
-    resData?.data?.[0]?.url ||
-    resData?.images?.[0]?.url ||
-    ''
-  ).trim();
-
-  const urlAiErr = isAiErrorResponse(imageUrl);
-  if (urlAiErr) {
-    throw new ProTalkBotError(`Функция 791 вернула ошибку: ${urlAiErr}`, imageUrl);
-  }
-
-  if (!imageUrl) {
-    const apiErr = resData?.error || resData?.message || JSON.stringify(resData).slice(0, 240);
-    throw new ProTalkBotError(`Функция 791 не вернула ссылку на изображение: ${apiErr}`, String(apiErr));
-  }
-
-  const totalTokens = Number(resData?.total_tokens || resData?.usage?.total_tokens || 0);
-  const creditsCharged = Number(resData?.usage?.credits_charged || 0);
-  const costRub = Number((totalTokens * costPerTokenRub).toFixed(4));
-
-  insertModerationLog({
-    level: 'info',
-    message: `Генерация изображения (функция ${functionId}, gpt-image-2.5-sunburst)`,
-    details: JSON.stringify({
-      aspect_ratio: safeAspectRatio,
-      resolution: '1K',
-      refs_count: normalizedRefs ? normalizedRefs.split(',').length : 0,
-      image_url: imageUrl,
-      task_id: resData?.task_id || '',
-      credits_charged: creditsCharged
-    }),
-    tokens_used: totalTokens,
-    cost_rub: costRub,
-    chat_id: logChatId,
-    user_id: cleanUid,
-    function_id: functionId,
-    decision: 'IMAGE_791_OK'
+  const dedupKey = buildAiDedupSignature({
+    fn: 'fn_791',
+    userId: cleanUid,
+    prompt: cleanPrompt,
+    extra: { aspect: safeAspectRatio, refs: normalizedRefs, functionId }
   });
 
-  return {
-    imageUrl,
-    originalUrl: resData?.original_url ? String(resData.original_url) : imageUrl,
-    mimeType: resData?.mime_type ? String(resData.mime_type) : 'image/png',
-    aiModel: resData?.ai_model || 'gpt-image-2.5-sunburst',
-    model: resData?.ai_model || 'gpt-image-2.5-sunburst',
-    taskId: resData?.task_id ? String(resData.task_id) : undefined,
-    totalTokens,
-    tokensUsed: totalTokens,
-    costRub,
-    creditsCharged,
-    raw: resData
-  };
+  const { value: dedupResult, fromDedupCache } = await runWithAiHourlyDedup<Function791Result>({
+    dedupKey,
+    signal: options.signal,
+    executor: async () => {
+      let resData: any = null;
+      let lastErr: any = null;
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        throwIfAborted(options.signal);
+        const { signal: reqSignal, cleanup } = composeAbortSignal(180000, options.signal);
+        try {
+          const response = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: reqSignal
+          });
+
+          if (!response.ok) {
+            const errText = await response.text().catch(() => '');
+            const aiErr = isAiErrorResponse(errText);
+            const isTransientGateway =
+              response.status === 429 ||
+              response.status >= 500 ||
+              /502|503|504|gateway|time-out|timeout/i.test(errText);
+            const label = aiErr ? `HTTP ${response.status} (${aiErr})` : `HTTP ${response.status}`;
+
+            if (isTransientGateway && attempt < 3) {
+              console.warn(`[ImageBuilder 791] Attempt ${attempt}/3 transient failure: ${label}. Retrying...`);
+              lastErr = new ProTalkBotError(`Функция 791 вернула ошибку: ${label}`, aiErr || label);
+              await sleepWithSignal(2000 * attempt, options.signal);
+              continue;
+            }
+            if (aiErr) {
+              throw new ProTalkBotError(`Функция 791 вернула ошибку: ${label}`, aiErr);
+            }
+            throw new Error(`Ошибка функции 791 (${label}): ${errText.slice(0, 220)}`);
+          }
+
+          const rawJson = await response.json();
+          resData = rawJson?.result && typeof rawJson.result === 'object' ? rawJson.result : rawJson;
+          const fnErr = extractProTalkFunctionError(rawJson) || extractProTalkFunctionError(resData);
+          if (fnErr) {
+            const isFnTransient = /502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr);
+            if (isFnTransient && attempt < 3) {
+              lastErr = new ProTalkBotError(`Функция 791 вернула ошибку: ${fnErr}`, fnErr);
+              await sleepWithSignal(2000 * attempt, options.signal);
+              continue;
+            }
+            throw new ProTalkBotError(`Функция 791 вернула ошибку: ${fnErr}`, fnErr);
+          }
+          break;
+        } catch (err: any) {
+          if (isScenarioAbortedError(err) || options.signal?.aborted) {
+            throwIfAborted(options.signal);
+            throw err;
+          }
+          const msg = String(err?.message || '');
+          const isTransientErr =
+            !isProTalkBotError(err) ||
+            /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(msg);
+          lastErr = err;
+          if (isTransientErr && attempt < 3) {
+            await sleepWithSignal(2000 * attempt, options.signal);
+            continue;
+          }
+          throw err;
+        } finally {
+          cleanup();
+        }
+      }
+
+      if (!resData) {
+        throw new ProTalkBotError(lastErr?.message || 'Не удалось получить ответ от функции 791.');
+      }
+
+      const imageUrl = String(
+        resData?.image_url ||
+        resData?.original_url ||
+        resData?.url ||
+        resData?.data?.[0]?.url ||
+        resData?.images?.[0]?.url ||
+        ''
+      ).trim();
+
+      const urlAiErr = isAiErrorResponse(imageUrl);
+      if (urlAiErr) {
+        throw new ProTalkBotError(`Функция 791 вернула ошибку: ${urlAiErr}`, imageUrl);
+      }
+
+      if (!imageUrl) {
+        const apiErr = resData?.error || resData?.message || JSON.stringify(resData).slice(0, 240);
+        throw new ProTalkBotError(`Функция 791 не вернула ссылку на изображение: ${apiErr}`, String(apiErr));
+      }
+
+      const totalTokens = Number(resData?.total_tokens || resData?.usage?.total_tokens || 0);
+      const creditsCharged = Number(resData?.usage?.credits_charged || 0);
+      const costRub = Number((totalTokens * costPerTokenRub).toFixed(4));
+
+      insertModerationLog({
+        level: 'info',
+        message: `Генерация изображения (функция ${functionId}, gpt-image-2.5-sunburst)`,
+        details: JSON.stringify({
+          aspect_ratio: safeAspectRatio,
+          resolution: '1K',
+          refs_count: normalizedRefs ? normalizedRefs.split(',').length : 0,
+          image_url: imageUrl,
+          task_id: resData?.task_id || '',
+          credits_charged: creditsCharged
+        }),
+        tokens_used: totalTokens,
+        cost_rub: costRub,
+        chat_id: logChatId,
+        user_id: cleanUid,
+        function_id: functionId,
+        decision: 'IMAGE_791_OK'
+      });
+
+      return {
+        imageUrl,
+        originalUrl: resData?.original_url ? String(resData.original_url) : imageUrl,
+        mimeType: resData?.mime_type ? String(resData.mime_type) : 'image/png',
+        aiModel: resData?.ai_model || 'gpt-image-2.5-sunburst',
+        model: resData?.ai_model || 'gpt-image-2.5-sunburst',
+        taskId: resData?.task_id ? String(resData.task_id) : undefined,
+        totalTokens,
+        tokensUsed: totalTokens,
+        costRub,
+        creditsCharged,
+        raw: resData
+      };
+    }
+  });
+
+  return fromDedupCache ? { ...dedupResult, fromDedupCache: true } : dedupResult;
 }

@@ -17,7 +17,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'life_incident',
       v2LayoutPreset: 'story_emotion_v2',
       visualStylePrompt: 'Живое естественное фото на телефон в тёплом свете без пластикового глянца',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 1000
     },
     isPublic: true,
@@ -41,7 +41,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'how_i_did_it_tips',
       v2LayoutPreset: 'expert_cards_v2',
       visualStylePrompt: 'Рабочий стол автора, живой кадр с ноутбуком, заметками и утренним светом',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 2200
     },
     isPublic: true,
@@ -65,7 +65,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'unknown_fact',
       v2LayoutPreset: 'fact_shock_v2',
       visualStylePrompt: 'Удивительная бытовая деталь крупным планом, мягкий кинематографичный свет',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 1000
     },
     isPublic: true,
@@ -89,7 +89,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'standup_attempt',
       v2LayoutPreset: 'standup_monologue_v2',
       visualStylePrompt: 'Комичная жизненная сцена с яркой мимикой, живой мемный кадр',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 950
     },
     isPublic: true,
@@ -113,7 +113,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'look_what_i_found',
       v2LayoutPreset: 'find_review_v2',
       visualStylePrompt: 'Тёплое фото находки в руках на телефон, уютный дневной свет',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 1000
     },
     isPublic: true,
@@ -137,7 +137,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'predict_future',
       v2LayoutPreset: 'forecast_v2',
       visualStylePrompt: 'Атмосферный современный кадр будущего в городе, закатный свет, эстетика',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 2000
     },
     isPublic: true,
@@ -162,7 +162,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       v2LayoutPreset: 'none',
       v2BeautyEnabled: false,
       visualStylePrompt: 'Минималистичная живая иллюстрация без текста',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 900
     },
     isPublic: true,
@@ -186,7 +186,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'confessions_friends',
       v2LayoutPreset: 'confession_v2',
       visualStylePrompt: 'Что-то милое и нежное: тёплый плед, кружка какао, свет из окна',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 1000
     },
     isPublic: true,
@@ -210,7 +210,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'expectation_reality',
       v2LayoutPreset: 'expectation_reality_v2',
       visualStylePrompt: 'Контрастный кадр до и после на реальном рабочем столе',
-      functionMode: 'func_784',
+      functionMode: 'func_829',
       maxChars: 2400
     },
     isPublic: true,
@@ -234,7 +234,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'overheard_dialogue',
       v2LayoutPreset: 'dialogue_v2',
       visualStylePrompt: 'Два человека разговаривают за столиком в уютном кафе, тёплая атмосфера',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 980
     },
     isPublic: true,
@@ -242,6 +242,30 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     sortOrder: 10,
     exampleText:
       'Живая короткая пьеса-диалог на 4–6 реплик из жизни или рабочего чата с точным послевкусием автора и атмосферным фото.'
+  },
+  {
+    id: 'v2_parser_webhook_rewrite_queue',
+    category: 'scenario_v2',
+    title: 'Парсинг Telegram-канала → Рерайт → Очередь (v2)',
+    description:
+      'Мгновенный вебхук от @iismmAI (0 Иирок) + защита от дублей → авторский рерайт в вашем стиле (2–3 Иирки) → автослот очереди канала.',
+    prompt:
+      'Перепиши входящий пост из Telegram-канала живым авторским языком, сохранив смысл, факты и добавив свой вывод.',
+    configJson: {
+      format: 'v2',
+      badge: 'Парсер + очередь v2',
+      topicAngle: 'Парсинг канала-донора с авторским рерайтом и очередью',
+      postStyleId: 'life_incident',
+      v2LayoutPreset: 'magazine_v2',
+      visualStylePrompt: 'Естественная иллюстрация по теме исходного поста',
+      functionMode: 'func_829',
+      maxChars: 1200
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 10.5,
+    exampleText:
+      'Пост приходит по вебхуку от @iismmAI, сохраняется в черновики (без дублей), рерайтится (2–3 Иирки) и встает в ближайшее свободное окно очереди вашего канала.'
   },
 
   // ===== 10 SCENARIO RICH TEMPLATES =====
@@ -260,7 +284,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'how_i_did_it_tips',
       richLayoutPreset: 'step_by_step_guide',
       visualStylePrompt: 'Атмосферные живые иллюстрации к главам истории, тёплый естественный свет',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 6500
     },
     isPublic: true,
@@ -284,14 +308,14 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'unknown_fact',
       richLayoutPreset: 'editorial_longread',
       visualStylePrompt: 'Завораживающая кинематографичная обложка по смыслу истории',
-      functionMode: 'func_784',
+      functionMode: 'func_829',
       maxChars: 5500
     },
     isPublic: true,
     isSystem: true,
     sortOrder: 12,
     exampleText:
-      'Длинный дневниковый лонгрид с параллельной генерацией выразительной обложки 784, выносками <aside> и кнопками в конце статьи.'
+      'Длинный дневниковый лонгрид с параллельной генерацией выразительной обложки 829 🍌🍌🍌, выносками <aside> и кнопками в конце статьи.'
   },
   {
     id: 'rich_comic_chapters',
@@ -332,7 +356,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'unknown_fact',
       richLayoutPreset: 'investigation_fact_rich',
       visualStylePrompt: 'Живые документальные кадры эксперимента, дневной свет',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 4800
     },
     isPublic: true,
@@ -356,7 +380,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'expectation_reality',
       richLayoutPreset: 'analytical_review',
       visualStylePrompt: 'Чистая наглядная иллюстрация выбора двух путей',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 5200
     },
     isPublic: true,
@@ -380,7 +404,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'look_what_i_found',
       richLayoutPreset: 'finds_guide_rich',
       visualStylePrompt: 'Эстетичный коллаж тёплых повседневных деталей и находок',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 4800
     },
     isPublic: true,
@@ -404,7 +428,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'my_epic_fail',
       richLayoutPreset: 'fail_case_rich',
       visualStylePrompt: 'Атмосферный драматичный кадр переломного момента в тёплых тонах',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 5000
     },
     isPublic: true,
@@ -428,7 +452,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'life_incident',
       richLayoutPreset: 'visual_story_rich',
       visualStylePrompt: 'Что-то пугающее и странное: туман, одинокий фонарь, загадочная тень',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 4500
     },
     isPublic: true,
@@ -452,7 +476,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'confessions_friends',
       richLayoutPreset: 'girls_club_rich',
       visualStylePrompt: 'Что-то милое и уютное: утренний чай, цветы, мягкий солнечный свет',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 4200
     },
     isPublic: true,
@@ -476,7 +500,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'predict_future',
       richLayoutPreset: 'forecast_essay_rich',
       visualStylePrompt: 'Что-то красивое и завораживающее: панорама рассвета над современным городом',
-      functionMode: 'func_621',
+      functionMode: 'func_829',
       maxChars: 6000
     },
     isPublic: true,
@@ -484,5 +508,266 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     sortOrder: 20,
     exampleText:
       'Большое авторское эссе-прогноз: живые сигналы в ленте, таблица «Уходит / Выстреливает» и личный план автора на год.'
+  },
+  {
+    id: 'rich_parser_webhook_rewrite_queue',
+    category: 'scenario_rich',
+    title: 'Парсинг Telegram-канала → Рерайт → Очередь (Rich)',
+    description:
+      'Мгновенный вебхук от @iismmAI (0 Иирок) → глубокий рерайт в Rich-формате (2–3 Иирки) → публикация в ближайшее окно очереди канала.',
+    prompt:
+      'Преврати входящий пост из Telegram-канала в структурированную живую заметку формата Rich с подзаголовками и выводами.',
+    configJson: {
+      format: 'rich',
+      badge: 'Парсер + очередь Rich',
+      topicAngle: 'Парсинг источника в длинный Rich-пост через очередь канала',
+      postStyleId: 'rich_diary_investigation',
+      richLayoutPreset: 'editorial_longread',
+      visualStylePrompt: 'Чистая редакционная иллюстрация по теме материала',
+      functionMode: 'func_829',
+      maxChars: 5500
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 20.5,
+    exampleText:
+      'Слушает канал через @iismmAI (0 Иирок), сохраняет в общие посты без дублей, делает авторский рерайт в формате Rich и ставит в свободный слот канала.'
+  },
+  {
+    id: 'v2_muse_comics_story',
+    category: 'scenario_v2',
+    title: 'Комикс или карточки с текстом — Muse 818 (v2)',
+    description:
+      'Живая короткая история + детальный комикс или обложка с чистым русским текстом от модели 818 Muse (9 Иирок, до 10 референсов).',
+    prompt:
+      'Напиши цепляющую короткую историю от первого лица, а для картинки сразу задай сценарий комикса или карточки с точными короткими репликами на русском языке.',
+    configJson: {
+      format: 'v2',
+      badge: 'Muse 818 · 9 Иирок',
+      topicAngle: 'Смешная или поучительная жизненная сценка, идеальная для комикса с репликами',
+      postStyleId: 'standup_attempt',
+      v2LayoutPreset: 'standup_monologue_v2',
+      visualStylePrompt: 'Комикс с баблами фраз на русском языке, детальный фон, без капслока (Muse 818)',
+      functionMode: 'func_818',
+      aspectRatio: '9:16',
+      maxChars: 920
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 10.7,
+    exampleText:
+      'Создаёт пост формата v2 и рисует детализированный комикс или карточку с читаемым русским текстом через функцию 818 Muse (9 Иирок).'
+  },
+  {
+    id: 'v2_muse_robot_recruiter_carousel',
+    category: 'scenario_v2',
+    title: 'Карусель 3 вебтуна с роботом-рекрутером — Muse 818 (v2)',
+    description:
+      'Запуск в 07:00 МСК → анекдот до 500 симв. без заголовка со ссылкой и кнопкой hr-rr.ru → альбом из 3 карточек 9:16 по 3 экрана с баблами (818 Muse, референс робота) → выход в 09:00 МСК.',
+    prompt:
+      'Напиши свежий короткий анекдот про собеседование с роботом-рекрутером без заголовка (до 480 символов, со ссылкой hr-rr.ru в конце), а к нему серию из 3 вертикальных вебтун-карточек 9:16 по 3 экрана с русскими баблами.',
+    configJson: {
+      format: 'v2',
+      badge: 'Muse 818 · 3×9:16',
+      topicAngle: 'Смешной анекдот про собеседование с роботом-рекрутером и неожиданным финалом',
+      postStyleId: 'none',
+      v2LayoutPreset: 'none',
+      visualStylePrompt:
+        'Вертикальная карточка 9:16, 3 вертикальных экрана-панели сверху вниз, реалистичный стиль вебтуна, баблы фраз на русском без капслока, робот с референса',
+      functionMode: 'func_818',
+      aspectRatio: '9:16',
+      maxChars: 500
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 10.8,
+    exampleText:
+      'Каждое утро в 07:00 МСК генерирует новый анекдот до 500 символов без заголовка со ссылкой hr-rr.ru, рисует альбом из 3 вертикальных вебтун-карт 9:16 через Muse 818 по референсу робота и планирует публикацию на 09:00 МСК.'
+  },
+  {
+    id: 'rich_muse_illustrated_series',
+    category: 'scenario_rich',
+    title: 'Иллюстрированный разбор по главам — Muse 818 (Rich)',
+    description:
+      'Длинная статья Rich по главам с детализированными (~2.5 Мп) иллюстрациями и подписями от модели 818 Muse (9 Иирок/кадр).',
+    prompt:
+      'Напиши яркий авторский разбор из 3 глав с понятными жизненными примерами и диалогами, чтобы к каждой части модель Muse 818 нарисовала детальную иллюстрацию.',
+    configJson: {
+      format: 'rich',
+      badge: 'Muse 818 Rich',
+      topicAngle: 'История или наглядный разбор в трёх сценах с детальной графикой',
+      postStyleId: 'how_i_did_it_tips',
+      richLayoutPreset: 'visual_story_rich',
+      visualStylePrompt: 'Детализированная иллюстрация Muse 818 с чёткой композицией и аккуратными русскими акцентами',
+      functionMode: 'func_818',
+      aspectRatio: '4:5',
+      maxChars: 5200
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 20.7,
+    exampleText:
+      'Пишет статью Rich, делит на 3 смысловые главы и иллюстрирует каждую детальными изображениями модели 818 Muse.'
+  },
+  {
+    id: 'v2_rss_news_queue',
+    category: 'scenario_v2',
+    title: 'Внешняя Rss новостей (Lenta / Риа) → Рерайт → Очередь (v2)',
+    description:
+      'Бесплатный поллер каждые 5 минут собирает свежие новости из Rss с картинками, отсекает повторы в БД, делает рерайт и ставит в свободный слот канала.',
+    prompt:
+      'Перепиши свежую новость из Rss живым информативным языком для Telegram без канцелярита и с чётким главным выводом.',
+    configJson: {
+      format: 'v2',
+      triggerMode: 'rss_feed',
+      badge: 'Rss новости v2',
+      topicAngle: 'Свежие новости из внешних Rss-источников',
+      postStyleId: 'news',
+      v2LayoutPreset: 'concise_digest_v2',
+      functionMode: 'func_829',
+      maxChars: 950,
+      rssUrls: ['https://lenta.ru/rss/news/russia', 'https://ria.ru/export/rss2/archive/index.xml'],
+      rssTriggerMode: 'on_update',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 21,
+    exampleText:
+      'Проверяет Rss-ленты Lenta и Риа каждые 5 минут (0 Иирок), переносит обложки на облачный сервер и публикует переписанные новости через очередь канала.'
+  },
+  {
+    id: 'v2_rss_banana829_cover_title',
+    category: 'scenario_v2',
+    title: 'Rss-обложка с русским заголовком на картинке (829 🍌🍌🍌)',
+    description:
+      'Берёт свежую новость из Rss с опорой на оригинальное фото (референс), переписывает пост и генерирует обложку 16:9 с точным русским заголовком без капслока через 829 🍌🍌🍌 (8 Иирок за вызов картинки, 1к, плотный jpg для Telegram).',
+    prompt:
+      'Перепиши новость из Rss коротко, живо и ясно для Telegram, а для обложки выдели лаконичный цепляющий русский заголовок из 3–6 слов без капслока.',
+    configJson: {
+      format: 'v2',
+      triggerMode: 'rss_feed',
+      includeIllustrations: true,
+      useSourceImageReferences: true,
+      badge: 'Rss обложка 829 · 8 Иирок',
+      topicAngle: 'Свежие новости с готовой брендовой обложкой и русским заголовком',
+      postStyleId: 'news',
+      v2LayoutPreset: 'concise_digest_v2',
+      visualStylePrompt:
+        'Выразительная обложка новости 16:9 с крупным читаемым заголовком на русском языке строго без капслока, опора на референс из Rss, плотный фон jpg без прозрачности',
+      functionMode: 'func_829',
+      aspectRatio: '16:9',
+      background: 'opaque',
+      maxChars: 950,
+      rssUrls: ['https://lenta.ru/rss/news/russia', 'https://ria.ru/export/rss2/archive/index.xml'],
+      rssTriggerMode: 'on_update',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 21.5,
+    exampleText:
+      'Каждый вызов генерации обложки 829 🍌🍌🍌 стоит 8 Иирок (разрешение 1к, плотный jpg): система берёт фото новости из Rss как референс и рисует готовую обложку с точным русским заголовком на картинке.'
+  },
+  {
+    id: 'v2_rss_anekdot_rewrite',
+    category: 'scenario_v2',
+    title: 'Юмор из Rss (Anekdot.ru) → Авторский рерайт → Очередь (v2)',
+    description:
+      'Собирает лучшие рейтинговые анекдоты с Anekdot.ru без повторов, мягко освежает подачу и ставит пост в очередь вашего канала.',
+    prompt:
+      'Сохрани суть, смешную интонацию и панчлайн анекдота из Rss, подай живо и естественно для ленты Telegram.',
+    configJson: {
+      format: 'v2',
+      triggerMode: 'rss_feed',
+      badge: 'Rss юмор v2',
+      topicAngle: 'Лучшие анекдоты и наблюдения дня',
+      postStyleId: 'standup_attempt',
+      v2LayoutPreset: 'standup_monologue_v2',
+      functionMode: 'func_829',
+      maxChars: 900,
+      rssUrls: ['https://www.anekdot.ru/rss/export_top.xml'],
+      rssTriggerMode: 'on_update',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 22,
+    exampleText:
+      'Автоматически отслеживает топ Anekdot.ru, защищает от дублей, бережно освежает формулировки и распределяет шутки по слотам очереди.'
+  },
+  {
+    id: 'rich_rss_science_digest',
+    category: 'scenario_rich',
+    title: 'Дайджест Rss статей (Habr ИИ + N+1) → Сводка Rich',
+    description:
+      'Утром в 09:00 МСК собирает до 3 свежих материалов из Rss Habr и N+1 в единый красивый дайджест формата Rich со ссылками и оформлением.',
+    prompt:
+      'Собери структурированный экспертный дайджест по подборке свежих материалов из Rss: выдели главное по каждому пункту и добавь короткий вывод автора.',
+    configJson: {
+      format: 'rich',
+      triggerMode: 'rss_feed',
+      badge: 'Rss дайджест Rich',
+      topicAngle: 'Ежедневный дайджест ИИ, науки и технологий',
+      postStyleId: 'expert',
+      richLayoutPreset: 'editorial_longread',
+      functionMode: 'func_829',
+      maxChars: 5500,
+      rssUrls: [
+        'https://habr.com/ru/rss/hubs/artificial_intelligence/articles/?fl=ru',
+        'https://nplus1.ru/rss'
+      ],
+      rssTriggerMode: 'schedule',
+      rssCronTimes: ['09:00'],
+      rssItemsCount: 3,
+      rssDigestCombine: true
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 23,
+    exampleText:
+      'Объединяет сразу до 3 свежих публикаций из Habr и N+1 в один структурированный Rich-выпуск по расписанию или обновлению.'
+  },
+  {
+    id: 'rich_rss_ai_illustrated_article',
+    category: 'scenario_rich',
+    title: 'Rss новости + нейро-отбор + Rich-статья с 2 иллюстрациями по главам',
+    description:
+      'Отбирает нейросетью лучшую свежую новость за 24 ч., делает глубокий Rich-рерайт, делит на 2 главы, рисует иллюстрации для каждой части и собирает в единый оформленный Rich-пост.',
+    prompt:
+      'Перепиши отобранную новость в структурированную авторскую Rich-статью из 2–3 смысловых разделов с подзаголовками, практическими выводами и живыми акцентами.',
+    configJson: {
+      format: 'rich',
+      triggerMode: 'rss_feed',
+      includeIllustrations: true,
+      partsCount: 2,
+      badge: 'Rss Rich + 2 фото',
+      topicAngle: 'Ии, будущее, технологии и наука',
+      postStyleId: 'expert',
+      richLayoutPreset: 'visual_story_rich',
+      visualStylePrompt: 'Современная редакционная иллюстрация по смыслу главы, мягкий свет, без текста и водяных знаков',
+      functionMode: 'func_829',
+      maxChars: 5500,
+      rssUrls: [
+        'https://lenta.ru/rss/news/science',
+        'https://lenta.ru/rss/news/science/future/',
+        'https://habr.com/ru/rss/hubs/artificial_intelligence/articles/?fl=ru',
+        'https://nplus1.ru/rss'
+      ],
+      rssTriggerMode: 'on_update',
+      rssAiSelectBest: true,
+      rssMaxAgeHours: 24,
+      rssOutputFormat: 'rich',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 23.5,
+    exampleText:
+      'Правильная архитектура Rich + Rss + ИИ-картинки: Rss (нейро-отбор 24 ч.) → Рерайт → Разделение на главы → Картинка к части Rich → Сборка в Rich-пост → Красивое оформление → Публикация.'
   }
 ];

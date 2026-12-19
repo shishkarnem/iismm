@@ -8,7 +8,8 @@ import {
   ChevronLeft,
   ChevronRight,
   CheckSquare,
-  Square
+  Square,
+  ZoomIn
 } from 'lucide-react';
 import {
   RichAudioPreview,
@@ -18,11 +19,21 @@ import {
 } from '../post-editor/preview/RichButtonsAndMediaPreview';
 import { isVideoMediaUrl } from '../../utils/urlUtils';
 import { CachedMediaImage } from '../CachedMediaImage';
-import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
-import { LightTelegramCodeBlock, formatTelegramInline } from './markdownTypesAndUtils';
+import { normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
+import {
+  LightTelegramCodeBlock,
+  ZoomableMarkdownImage,
+  formatTelegramInline
+} from './markdownTypesAndUtils';
 import { parseRichBlocks, parseV2Blocks } from './markdownParsers';
+import { TgButtonsBlock, TgCollapseBlock, TgGalleryBlock, TgVideoBlock } from './TgCustomBlocks';
 
-export function renderV2Mode(text: string, isCompact: boolean = false, maxLines?: number) {
+export function renderV2Mode(
+  text: string,
+  isCompact: boolean = false,
+  maxLines?: number,
+  onImageClick?: (url: string, alt?: string) => void
+) {
   const blocks = parseV2Blocks(text);
 
   let displayBlocks = blocks;
@@ -81,7 +92,7 @@ export function renderV2Mode(text: string, isCompact: boolean = false, maxLines?
                 <span className="text-[14px] text-pink-500 font-semibold px-2 py-0.5 rounded-lg bg-pink-100/70 shrink-0 ml-2">свернуто</span>
               </summary>
               <div className="mt-1 pt-1 border-t border-pink-100 text-slate-800 not-italic">
-                {formatTelegramInline(block.content || '', 'v2')}
+                {formatTelegramInline(block.content || '', 'v2', onImageClick)}
               </div>
             </details>
           );
@@ -93,34 +104,26 @@ export function renderV2Mode(text: string, isCompact: boolean = false, maxLines?
               key={bIdx}
               className="border-l-3 border-pink-500 pl-3 py-1 my-1 bg-white/70 text-slate-800 italic rounded-r-xl font-medium shadow-2xs text-[14px]"
             >
-              {formatTelegramInline(block.content || '', 'v2')}
+              {formatTelegramInline(block.content || '', 'v2', onImageClick)}
             </blockquote>
           );
         }
 
         if (block.type === 'image' && block.url) {
-          const cleanUrl = normalizeProTalkMediaUrl(block.url) || block.url;
           return (
-            <div key={bIdx} className="my-2 max-w-full rounded-2xl overflow-hidden bg-white/90 border border-pink-200 shadow-2xs p-1 text-center">
-              <CachedMediaImage
-                src={cleanUrl}
-                alt={block.alt || 'Изображение'}
-                className={isCompact
-                  ? "w-auto max-w-full max-h-36 sm:max-h-44 object-contain rounded-lg mx-auto shadow-2xs block"
-                  : "w-auto max-w-full max-h-80 sm:max-h-96 object-contain rounded-xl mx-auto shadow-2xs block"}
-              />
-              {!isCompact && block.alt && block.alt.trim() && block.alt !== 'alt' && (
-                <div className="text-center text-[14px] text-slate-700 font-medium py-1 px-3">
-                  {block.alt}
-                </div>
-              )}
-            </div>
+            <ZoomableMarkdownImage
+              key={bIdx}
+              url={block.url}
+              alt={block.alt}
+              isCompact={isCompact}
+              onImageClick={onImageClick}
+            />
           );
         }
 
         return (
           <div key={bIdx} className="leading-relaxed text-slate-900 break-words font-sans text-[14px]">
-            {formatTelegramInline(block.content || '', 'v2')}
+            {formatTelegramInline(block.content || '', 'v2', onImageClick)}
           </div>
         );
       })}
@@ -135,7 +138,8 @@ export function renderRichMode(
   text: string,
   slideshowIdxs: Record<number, number>,
   setSlideIdx: (bIdx: number, nIdx: number) => void,
-  isCompact: boolean
+  isCompact: boolean,
+  onImageClick?: (url: string, alt?: string) => void
 ) {
   const blocks = parseRichBlocks(text);
 
@@ -149,28 +153,28 @@ export function renderRichMode(
           case 'h1':
             return (
               <h1 key={idx} className="text-base sm:text-lg font-black bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent pt-2 pb-0.5">
-                {formatTelegramInline(block.content, 'rich')}
+                {formatTelegramInline(block.content, 'rich', onImageClick)}
               </h1>
             );
 
           case 'h2':
             return (
               <h2 key={idx} className="text-sm sm:text-base font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent pt-1.5 pb-0.5">
-                {formatTelegramInline(block.content, 'rich')}
+                {formatTelegramInline(block.content, 'rich', onImageClick)}
               </h2>
             );
 
           case 'h3':
             return (
               <h3 key={idx} className="text-[15px] sm:text-[16px] font-bold text-pink-700 pt-1 pb-0.5">
-                {formatTelegramInline(block.content, 'rich')}
+                {formatTelegramInline(block.content, 'rich', onImageClick)}
               </h3>
             );
 
           case 'h4':
             return (
               <h4 key={idx} className="text-[14px] sm:text-[15px] font-bold text-sky-700 pt-0.5 pb-0.5">
-                {formatTelegramInline(block.content, 'rich')}
+                {formatTelegramInline(block.content, 'rich', onImageClick)}
               </h4>
             );
 
@@ -181,7 +185,7 @@ export function renderRichMode(
                   <span>{block.summary}</span>
                 </summary>
                 <div className="mt-2.5 pt-2 border-t border-pink-100 text-slate-800 space-y-1.5 leading-relaxed text-[14px]">
-                  {formatTelegramInline(block.content, 'rich')}
+                  {formatTelegramInline(block.content, 'rich', onImageClick)}
                 </div>
               </details>
             );
@@ -198,7 +202,7 @@ export function renderRichMode(
                     <span className="text-[14px] text-pink-500 font-semibold px-2 py-0.5 rounded-lg bg-pink-100/80">развернуть</span>
                   </summary>
                   <div className="mt-2 pt-2 border-t border-pink-100 text-slate-800 italic space-y-1">
-                    <div>{formatTelegramInline(block.content, 'rich')}</div>
+                    <div>{formatTelegramInline(block.content, 'rich', onImageClick)}</div>
                     {block.cite && (
                       <div className="not-italic text-[14px] font-bold text-pink-700 pt-1 border-t border-pink-100 flex items-center space-x-1">
                         <span>—</span>
@@ -211,7 +215,7 @@ export function renderRichMode(
             }
             return (
               <div key={idx} className="border-l-3 border-pink-500 pl-3 py-2 my-2 bg-white/80 rounded-r-2xl text-slate-800 italic space-y-1 shadow-2xs text-[14px]">
-                <div>{formatTelegramInline(block.content, 'rich')}</div>
+                <div>{formatTelegramInline(block.content, 'rich', onImageClick)}</div>
                 {block.cite && (
                   <div className="not-italic text-[14px] font-bold text-pink-700 pt-1 border-t border-pink-100 flex items-center space-x-1">
                     <span>—</span>
@@ -224,22 +228,65 @@ export function renderRichMode(
           case 'collage':
             if (!block.urls || block.urls.length === 0) return null;
             return (
-              <div key={idx} className="my-2.5 space-y-1">
-                <div className="text-[14px] text-pink-700 font-mono font-bold flex items-center space-x-1">
-                  <ImageIcon size={14} />
-                  <span>Коллаж ({block.urls.length} медиа):</span>
+              <div
+                key={idx}
+                className="my-3 w-full max-w-full space-y-2 rounded-2xl p-2.5 sm:p-3 border border-pink-300/80 bg-gradient-to-br from-sky-100/65 via-pink-100/65 via-orange-100/65 via-pink-100/65 to-sky-100/65 backdrop-blur-xs"
+              >
+                <div className="flex items-center justify-between gap-2 text-[14px] font-bold text-slate-800 px-0.5">
+                  <span className="flex items-center gap-1.5">
+                    <ImageIcon size={15} className="text-pink-600 shrink-0" />
+                    <span>Коллаж ({block.urls.length})</span>
+                  </span>
+                  {onImageClick && (
+                    <span className="text-[14px] font-medium text-pink-700 hidden sm:inline">Нажмите для увеличения</span>
+                  )}
                 </div>
-                <div className={`grid gap-1.5 rounded-2xl overflow-hidden ${
-                  block.urls.length === 1 ? 'grid-cols-1' : block.urls.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
-                }`}>
+                <div
+                  className={`grid gap-2 ${
+                    block.urls.length === 1
+                      ? 'grid-cols-1'
+                      : block.urls.length === 2 || block.urls.length === 4
+                      ? 'grid-cols-1 sm:grid-cols-2'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                  }`}
+                >
                   {block.urls.map((url: string, i: number) => {
                     const cleanUrl = normalizeProTalkMediaUrl(url) || url;
+                    const caption = String(block.alts?.[i] || '').trim() || `Коллаж ${i + 1}`;
                     return (
-                      <div key={i} className="aspect-video bg-white/90 overflow-hidden relative rounded-xl border border-pink-200">
-                        {isVideoMediaUrl(cleanUrl) ? (
-                          <video src={cleanUrl} controls muted playsInline preload="metadata" className="w-full h-full object-cover" />
-                        ) : (
-                          <CachedMediaImage src={cleanUrl} alt={`collage-${i}`} className="w-full h-full object-cover" />
+                      <div
+                        key={i}
+                        onClick={
+                          !isVideoMediaUrl(cleanUrl) && onImageClick
+                            ? () => onImageClick(cleanUrl, caption)
+                            : undefined
+                        }
+                        className={`group rounded-xl overflow-hidden border border-pink-200/90 bg-white/80 flex flex-col justify-between ${
+                          !isVideoMediaUrl(cleanUrl) && onImageClick ? 'cursor-zoom-in hover:border-pink-400 transition-colors' : ''
+                        }`}
+                      >
+                        <div className="relative flex items-center justify-center p-1.5 min-h-[140px]">
+                          {isVideoMediaUrl(cleanUrl) ? (
+                            <video src={toBrowserMediaProxyUrl(cleanUrl)} controls muted playsInline preload="metadata" className="w-full max-h-64 object-contain rounded-lg" />
+                          ) : (
+                            <>
+                              <CachedMediaImage
+                                src={cleanUrl}
+                                alt={caption}
+                                className="w-auto h-auto max-w-full max-h-64 object-contain rounded-lg mx-auto block"
+                              />
+                              {onImageClick && (
+                                <span className="absolute bottom-2 right-2 p-1.5 rounded-lg text-white bg-gradient-to-r from-sky-400/90 via-pink-500/90 to-orange-400/90 shadow-sm opacity-90 group-hover:opacity-100 pointer-events-none">
+                                  <ZoomIn className="w-4 h-4" />
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                        {block.alts?.[i] && (
+                          <div className="px-2.5 py-1.5 text-[14px] text-slate-800 border-t border-pink-100/80 break-words text-center">
+                            {block.alts[i]}
+                          </div>
                         )}
                       </div>
                     );
@@ -260,72 +307,129 @@ export function renderRichMode(
           case 'audio':
             return <RichAudioPreview key={idx} url={block.url} caption={block.caption} isVoice={Boolean(block.isVoice)} />;
 
-          case 'image': {
-            const cleanUrl = normalizeProTalkMediaUrl(block.url) || block.url;
+          case 'tg_video':
+            return <TgVideoBlock key={idx} item={block.item} isCompact={isCompact} onImageClick={onImageClick} />;
+
+          case 'tg_gallery':
+            return <TgGalleryBlock key={idx} items={block.items} isCompact={isCompact} onImageClick={onImageClick} />;
+
+          case 'tg_buttons':
+            return <TgButtonsBlock key={idx} rows={block.rows} />;
+
+          case 'tg_collapse':
             return (
-              <div key={idx} className="my-2 max-w-full rounded-2xl overflow-hidden bg-white/90 border border-pink-200 shadow-2xs p-1 text-center">
-                <CachedMediaImage
-                  src={cleanUrl}
-                  alt={block.alt || 'Изображение'}
-                  className={isCompact
-                    ? "w-auto max-w-full max-h-36 sm:max-h-44 object-contain rounded-lg mx-auto shadow-2xs block"
-                    : "w-auto max-w-full max-h-80 sm:max-h-96 object-contain rounded-xl mx-auto shadow-2xs block"}
-                />
-                {!isCompact && block.alt && block.alt.trim() && block.alt !== 'alt' && (
-                  <div className="text-center text-[14px] text-slate-700 font-medium py-1 px-3">
-                    {block.alt}
-                  </div>
-                )}
-              </div>
+              <TgCollapseBlock
+                key={idx}
+                data={block.data}
+                renderInner={(md) => renderRichMode(md, slideshowIdxs, setSlideIdx, isCompact, onImageClick)}
+              />
             );
-          }
+
+          case 'hr':
+            return <hr key={idx} className="my-3 border-t border-pink-200/80" />;
+
+          case 'image':
+            return (
+              <ZoomableMarkdownImage
+                key={idx}
+                url={block.url}
+                alt={block.alt}
+                isCompact={isCompact}
+                onImageClick={onImageClick}
+              />
+            );
 
           case 'slideshow': {
             if (!block.urls || block.urls.length === 0) return null;
-            const currentIdx = slideshowIdxs[idx] || 0;
+            const currentIdx = Math.min(slideshowIdxs[idx] || 0, block.urls.length - 1);
             const currentSlideUrl = normalizeProTalkMediaUrl(block.urls[currentIdx]) || block.urls[currentIdx];
+            const currentCaption = String(block.alts?.[currentIdx] || '').trim();
             return (
-              <div key={idx} className="my-2.5 space-y-1.5 bg-white/90 p-2.5 rounded-2xl border border-pink-300 shadow-2xs">
-                <div className="flex items-center justify-between text-[14px] text-pink-700 font-mono">
-                  <span className="flex items-center space-x-1 font-bold">
-                    <ImageIcon size={14} />
-                    <span>Слайдер фото и видео</span>
+              <div
+                key={idx}
+                className="my-3 w-full max-w-full space-y-2 p-2.5 sm:p-3 rounded-2xl border border-pink-300/80 bg-gradient-to-br from-sky-100/65 via-pink-100/65 via-orange-100/65 via-pink-100/65 to-sky-100/65 backdrop-blur-xs"
+              >
+                <div className="flex items-center justify-between gap-2 text-[14px] text-slate-800 px-0.5">
+                  <span className="flex items-center gap-1.5 font-bold">
+                    <ImageIcon size={15} className="text-pink-600 shrink-0" />
+                    <span>Слайд-шоу</span>
                   </span>
-                  <span className="bg-pink-100 text-pink-800 px-2 py-0.5 rounded-lg border border-pink-200 font-bold">
+                  <span className="px-2.5 py-0.5 rounded-xl text-white font-bold text-[14px] bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
                     {currentIdx + 1} / {block.urls.length}
                   </span>
                 </div>
-                <div className="relative aspect-video rounded-xl overflow-hidden bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 flex items-center justify-center border border-pink-200">
+                <div className="relative rounded-xl overflow-hidden bg-white/80 flex items-center justify-center border border-pink-200/90 p-1.5 min-h-[180px]">
                   {isVideoMediaUrl(currentSlideUrl) ? (
-                    <video src={currentSlideUrl} controls muted playsInline className="w-full h-full object-contain" />
+                    <video src={toBrowserMediaProxyUrl(currentSlideUrl)} controls muted playsInline className="w-full max-h-[420px] object-contain rounded-lg" />
                   ) : (
-                    <CachedMediaImage src={currentSlideUrl} alt="slide" className="w-full h-full object-contain" />
+                    <button
+                      type="button"
+                      onClick={onImageClick ? () => onImageClick(currentSlideUrl, currentCaption || `Слайд ${currentIdx + 1}`) : undefined}
+                      className={`group relative w-full flex items-center justify-center ${onImageClick ? 'cursor-zoom-in' : 'cursor-default'}`}
+                      title={onImageClick ? 'Нажмите, чтобы открыть изображение в полном размере' : undefined}
+                    >
+                      <CachedMediaImage
+                        src={currentSlideUrl}
+                        alt={currentCaption || `Слайд ${currentIdx + 1}`}
+                        className="w-auto h-auto max-w-full max-h-[300px] sm:max-h-[440px] object-contain rounded-lg mx-auto block"
+                      />
+                      {onImageClick && (
+                        <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-xl text-white text-[14px] font-bold shadow-md bg-gradient-to-r from-sky-400/95 via-pink-500/95 to-orange-400/95 flex items-center gap-1 pointer-events-none opacity-95 group-hover:opacity-100 transition-opacity">
+                          <ZoomIn className="w-4 h-4 shrink-0" />
+                          <span className="hidden sm:inline">Увеличить</span>
+                        </span>
+                      )}
+                    </button>
                   )}
                   {block.urls.length > 1 && (
                     <>
                       <button
                         type="button"
+                        aria-label="Предыдущий слайд"
                         onClick={(e) => {
                           e.stopPropagation();
                           setSlideIdx(idx, (currentIdx - 1 + block.urls.length) % block.urls.length);
                         }}
-                        className="absolute left-2 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-slate-800 p-1.5 rounded-full cursor-pointer shadow-md border border-pink-200"
+                        className="absolute left-2 top-1/2 -translate-y-1/2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white p-2 rounded-full cursor-pointer shadow-md"
                       >
-                        <ChevronLeft size={16} />
+                        <ChevronLeft size={18} />
                       </button>
                       <button
                         type="button"
+                        aria-label="Следующий слайд"
                         onClick={(e) => {
                           e.stopPropagation();
                           setSlideIdx(idx, (currentIdx + 1) % block.urls.length);
                         }}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 bg-white/90 hover:bg-white text-slate-800 p-1.5 rounded-full cursor-pointer shadow-md border border-pink-200"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 hover:opacity-95 text-white p-2 rounded-full cursor-pointer shadow-md"
                       >
-                        <ChevronRight size={16} />
+                        <ChevronRight size={18} />
                       </button>
                     </>
                   )}
                 </div>
+                {currentCaption && (
+                  <div className="text-center text-[14px] text-slate-800 font-medium px-2 break-words">
+                    {currentCaption}
+                  </div>
+                )}
+                {block.urls.length > 1 && (
+                  <div className="flex items-center justify-center flex-wrap gap-1.5 pt-0.5">
+                    {block.urls.map((_: string, sIdx: number) => (
+                      <button
+                        key={sIdx}
+                        type="button"
+                        aria-label={`Перейти к слайду ${sIdx + 1}`}
+                        onClick={() => setSlideIdx(idx, sIdx)}
+                        className={`h-2.5 rounded-full transition-all cursor-pointer ${
+                          sIdx === currentIdx
+                            ? 'w-7 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400'
+                            : 'w-2.5 bg-pink-300/80 hover:bg-pink-400'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             );
           }
@@ -342,16 +446,16 @@ export function renderRichMode(
 
           case 'table':
             return (
-              <div key={idx} className="overflow-x-auto my-2.5 rounded-2xl border border-pink-300 bg-white/95 shadow-2xs">
+              <div key={idx} className="w-full max-w-full overflow-x-auto my-3 rounded-2xl border border-pink-300/90 bg-gradient-to-br from-sky-50/75 via-pink-50/75 via-orange-50/75 via-pink-50/75 to-sky-50/75 backdrop-blur-xs">
                 <table className="w-full text-[14px] border-collapse">
                   <thead>
-                    <tr className="bg-gradient-to-r from-sky-100 via-pink-100 via-orange-100 to-sky-100 font-black text-slate-900 border-b border-pink-300">
+                    <tr className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 font-bold text-slate-900 border-b border-pink-300">
                       {block.headers.map((h: string, hIdx: number) => {
                         const align = block.alignments?.[hIdx] || 'left';
                         const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
                         return (
-                          <th key={hIdx} className={`p-2.5 border-r border-pink-200 last:border-r-0 font-bold text-slate-900 ${alignClass}`}>
-                            {formatTelegramInline(h, 'rich')}
+                          <th key={hIdx} className={`p-2.5 sm:p-3 border-r border-pink-200/80 last:border-r-0 font-bold text-slate-900 break-words ${alignClass}`}>
+                            {formatTelegramInline(h, 'rich', onImageClick)}
                           </th>
                         );
                       })}
@@ -359,13 +463,13 @@ export function renderRichMode(
                   </thead>
                   <tbody>
                     {block.rows.map((row: string[], rIdx: number) => (
-                      <tr key={rIdx} className="border-t border-pink-100 hover:bg-pink-50/40 transition-colors even:bg-pink-50/20">
+                      <tr key={rIdx} className="border-t border-pink-200/60 hover:bg-white/60 transition-colors even:bg-white/35">
                         {row.map((cell: string, cIdx: number) => {
                           const align = block.alignments?.[cIdx] || 'left';
                           const alignClass = align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
                           return (
-                            <td key={cIdx} className={`p-2.5 border-r border-pink-100 last:border-r-0 text-slate-800 ${alignClass}`}>
-                              {formatTelegramInline(cell, 'rich')}
+                            <td key={cIdx} className={`p-2.5 sm:p-3 border-r border-pink-200/60 last:border-r-0 text-slate-800 break-words ${alignClass}`}>
+                              {formatTelegramInline(cell, 'rich', onImageClick)}
                             </td>
                           );
                         })}
@@ -384,7 +488,7 @@ export function renderRichMode(
                     return (
                       <div key={iIdx} className="flex items-start space-x-2 text-slate-900 font-medium">
                         <CheckSquare size={16} className="text-pink-600 shrink-0 mt-0.5" />
-                        <span className="line-through text-slate-500">{formatTelegramInline(it.text, 'rich')}</span>
+                        <span className="line-through text-slate-500">{formatTelegramInline(it.text, 'rich', onImageClick)}</span>
                       </div>
                     );
                   }
@@ -392,7 +496,7 @@ export function renderRichMode(
                     return (
                       <div key={iIdx} className="flex items-start space-x-2 text-slate-900 font-medium">
                         <Square size={16} className="text-pink-400 shrink-0 mt-0.5" />
-                        <span>{formatTelegramInline(it.text, 'rich')}</span>
+                        <span>{formatTelegramInline(it.text, 'rich', onImageClick)}</span>
                       </div>
                     );
                   }
@@ -400,14 +504,14 @@ export function renderRichMode(
                     return (
                       <div key={iIdx} className="flex items-start space-x-2 text-slate-900 font-medium pl-1">
                         <span className="font-mono font-bold text-pink-600 shrink-0">{it.num}.</span>
-                        <span>{formatTelegramInline(it.text, 'rich')}</span>
+                        <span>{formatTelegramInline(it.text, 'rich', onImageClick)}</span>
                       </div>
                     );
                   }
                   return (
                     <div key={iIdx} className="flex items-start space-x-2 text-slate-900 font-medium pl-1">
                       <span className="text-pink-500 font-bold shrink-0">•</span>
-                      <span>{formatTelegramInline(it.text, 'rich')}</span>
+                      <span>{formatTelegramInline(it.text, 'rich', onImageClick)}</span>
                     </div>
                   );
                 })}
@@ -420,7 +524,7 @@ export function renderRichMode(
               <div key={idx} className="space-y-1">
                 {block.lines.map((line: string, lIdx: number) => (
                   <div key={lIdx} className="leading-relaxed text-slate-900 break-words font-sans">
-                    {formatTelegramInline(line, 'rich')}
+                    {formatTelegramInline(line, 'rich', onImageClick)}
                   </div>
                 ))}
               </div>
@@ -431,21 +535,22 @@ export function renderRichMode(
   );
 }
 
-export function renderMediaAttachment(type: string, mediaList: string[], isCompact: boolean) {
+export function renderMediaAttachment(
+  type: string,
+  mediaList: string[],
+  isCompact: boolean,
+  onImageClick?: (url: string, alt?: string) => void
+) {
   if (type === 'none' || !mediaList || mediaList.length === 0) return null;
 
   if (type === 'photo') {
-    const cleanPhoto = normalizeProTalkMediaUrl(mediaList[0]) || mediaList[0];
     return (
-      <div className={`overflow-hidden rounded-2xl border border-pink-200/80 bg-white/90 shadow-2xs flex justify-center p-1 ${
-        isCompact ? 'max-h-36' : 'max-h-80'
-      }`}>
-        <CachedMediaImage
-          src={cleanPhoto}
-          alt="Вложение"
-          className={`w-auto max-w-full object-contain rounded-xl mx-auto ${isCompact ? 'max-h-32' : 'max-h-72'}`}
-        />
-      </div>
+      <ZoomableMarkdownImage
+        url={mediaList[0]}
+        alt="Вложение"
+        isCompact={isCompact}
+        onImageClick={onImageClick}
+      />
     );
   }
 
@@ -462,7 +567,7 @@ export function renderMediaAttachment(type: string, mediaList: string[], isCompa
             }`}>
               {isVideoMediaUrl(cleanMediaUrl) ? (
                 <video
-                  src={cleanMediaUrl}
+                  src={toBrowserMediaProxyUrl(cleanMediaUrl)}
                   muted
                   playsInline
                   preload="metadata"
@@ -472,7 +577,8 @@ export function renderMediaAttachment(type: string, mediaList: string[], isCompa
                 <CachedMediaImage
                   src={cleanMediaUrl}
                   alt={`Медиа ${i + 1}`}
-                  className="w-full h-full object-cover"
+                  onClick={onImageClick ? () => onImageClick(cleanMediaUrl, `Медиа ${i + 1}`) : undefined}
+                  className={`w-full h-full object-contain ${onImageClick ? 'cursor-zoom-in' : ''}`}
                 />
               )}
               {isCompact && i === 2 && mediaList.length > 3 && (
@@ -495,7 +601,7 @@ export function renderMediaAttachment(type: string, mediaList: string[], isCompa
       </div>
     ) : (
       <div className="rounded-2xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 shadow-2xs max-h-80">
-        <video controls src={mediaList[0]} className="w-full h-full max-h-80 object-contain" />
+        <video controls src={toBrowserMediaProxyUrl(mediaList[0])} className="w-full h-full max-h-80 object-contain" />
       </div>
     );
   }
@@ -505,7 +611,7 @@ export function renderMediaAttachment(type: string, mediaList: string[], isCompa
       <div className="flex items-center space-x-2.5 p-2 bg-sky-50/90 border border-sky-200/80 rounded-2xl">
         <div className="w-10 h-10 rounded-full border-2 border-pink-400 overflow-hidden shrink-0 bg-gradient-to-br from-sky-100 via-pink-100 to-orange-100 flex items-center justify-center">
           {mediaList[0] ? (
-            <video src={mediaList[0]} className="w-full h-full object-cover" />
+            <video src={toBrowserMediaProxyUrl(mediaList[0])} className="w-full h-full object-cover" />
           ) : (
             <Film size={16} className="text-pink-500" />
           )}
@@ -532,7 +638,7 @@ export function renderMediaAttachment(type: string, mediaList: string[], isCompa
         </span>
         <div className="space-y-1.5">
           {mediaList.map((aud, idx) => (
-            <audio key={idx} controls src={aud} className="w-full h-8" />
+            <audio key={idx} controls src={toBrowserMediaProxyUrl(aud)} className="w-full h-8" />
           ))}
         </div>
       </div>

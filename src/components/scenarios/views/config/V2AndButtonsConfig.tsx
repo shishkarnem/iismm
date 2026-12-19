@@ -37,6 +37,7 @@ import {
 } from '../../../post-editor/usePostEditorPersistence';
 import { usePricingConfig } from '../../../../hooks/usePricingConfig';
 import { formatIirkyCount } from '../../../../shared/pricingConfig';
+import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
 
 interface V2AndButtonsConfigProps {
   selectedNode: WorkflowNode;
@@ -69,7 +70,7 @@ const V2_MEDIA_OPTIONS: Array<{
     title: 'Альбом (2–10 фото)',
     accept: 'image/*',
     maxFiles: 10,
-    hint: 'Медиа-группа до 10 фотографий в одном сообщении v2 (подпись до 1 024 символов на первом кадре).',
+    hint: 'Медиа-группа до 10 фотографий в одном сообщении v2 (Telegram не поддерживает инлайн-кнопки для альбома — блок кнопок убирается автоматически).',
     icon: <Images size={16} />
   },
   {
@@ -321,7 +322,7 @@ export const V2AndButtonsConfig: React.FC<V2AndButtonsConfigProps> = ({
               variant="vivid"
               icon={<Sparkles size={16} />}
               label="Генератор картинок"
-              title="Открыть генератор картинок (787 / 621 / 784 / 791)"
+              title="Открыть генератор картинок (829 🍌🍌🍌 / 787 Free / 621 Grok / 826 Flux / 818 Muse / 791 GPT)"
               onClick={onOpenImageConstructor}
             />
           )}
@@ -350,7 +351,7 @@ export const V2AndButtonsConfig: React.FC<V2AndButtonsConfigProps> = ({
                   >
                     {kind === 'photo' || kind === 'album' ? (
                       <img
-                        src={item.url}
+                        src={toBrowserMediaProxyUrl(item.url)}
                         alt={item.name}
                         className="w-10 h-10 rounded-lg object-cover border border-pink-200 shrink-0"
                       />

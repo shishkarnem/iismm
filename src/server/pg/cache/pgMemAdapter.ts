@@ -4,6 +4,7 @@ import { translateSqlToPostgres } from '../schema/sqlDialectTranslator';
 import { IDENTITY_TABLES, PG_TABLES } from '../schema/tableDefinitions';
 import { hydrateAllTablesFromCloud, hydrateSingleTableFromCloud, interpolatePgParams } from './pgHydrator';
 import { enqueuePgWrite, flushPendingPgWrites } from './pgWriteQueue';
+import { ensureRestreamsavMuseCarouselSeeded } from '../../scenarios/runners/seedRestreamsavCarousel';
 
 export interface PgCompatStatement {
   bind(params?: any[]): boolean;
@@ -449,8 +450,24 @@ export async function getPgDB(): Promise<PgCloudDatabase> {
       `[PostgreSQL ProTalk iismm2] Hydrated ${tablesLoaded} tables (${totalRows} rows) from cloud PostgreSQL.`
     );
 
+    // Seed @restreamsav Muse 818 3-card webtoon carousel scenario once channel owner is present
+    await ensureRestreamsavMuseCarouselSeeded(pgCloudInstance).catch(() => null);
+
+    // Ensure every scenario template has a @restreamsav scenario definition in DB without auto-running or live publishing at boot
+    import('../../scenarios/runners/seedAllTemplateScenarios')
+      .then((m) =>
+        m.ensureAndRunAllTemplateScenariosForRestreamsav({
+          runMissingTests: false,
+          skipIfSeedMarkerPresent: true
+        })
+      )
+      .catch(() => null);
+
     // Provision ProTalk triggers, cron & edge non-blockingly
     setupProTalkTriggersCronAndEdge().catch(() => null);
+    import('../mirror/mirrorRelayWorker')
+      .then((m) => m.runMirrorSyncCycle({ refreshLocalCache: true }))
+      .catch(() => null);
 
     return pgCloudInstance;
   })().catch((err) => {

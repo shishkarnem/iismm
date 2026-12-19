@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Volume2, VolumeX, Trash2 } from 'lucide-react';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export interface GradientAudioPlayerProps {
   src: string;
@@ -28,7 +29,7 @@ export const GradientAudioPlayer: React.FC<GradientAudioPlayerProps> = ({
   // Normalize audio source URL: if it points to a proxy or remote, handle cleanly
   const cleanSrc = React.useMemo(() => {
     if (!src) return '';
-    return src.trim();
+    return toBrowserMediaProxyUrl(src.trim());
   }, [src]);
 
   useEffect(() => {

@@ -4,7 +4,7 @@ import {
   Combine,
   Wand2
 } from 'lucide-react';
-import { Scenario, WorkflowNode } from '../../../../types';
+import { Scenario, ScenarioNodeTestRecord, WorkflowNode } from '../../../../types';
 import {
   ScenarioImageCosts,
   ScenarioImageNodeConfig
@@ -26,6 +26,8 @@ interface RichBlocksConfigProps {
   costs: ScenarioImageCosts;
   activeUserId?: string;
   userBalance?: number;
+  dbTestResults?: Record<string, ScenarioNodeTestRecord>;
+  sourcePreviewUrls?: string[];
   onUpdateConfig: (patch: Record<string, any>, immediateSave?: boolean) => void;
   onOpenImageConstructor?: () => void;
 }
@@ -36,6 +38,8 @@ export const RichBlocksConfig: React.FC<RichBlocksConfigProps> = ({
   costs,
   activeUserId,
   userBalance,
+  dbTestResults,
+  sourcePreviewUrls,
   onUpdateConfig
 }) => {
   const { pricing } = usePricingConfig(activeUserId);
@@ -297,8 +301,11 @@ export const RichBlocksConfig: React.FC<RichBlocksConfigProps> = ({
         )}
 
         <ScenarioImageNodeConfig
+          key={selectedNode.id}
           config={cfg}
           nodeType={selectedNode.type}
+          lastOutput={dbTestResults?.[selectedNode.id]?.output}
+          sourcePreviewUrls={sourcePreviewUrls}
           scenarioFormat="rich"
           costs={costs}
           activeUserId={activeUserId}

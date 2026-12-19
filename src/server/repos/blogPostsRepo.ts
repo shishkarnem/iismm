@@ -149,6 +149,36 @@ export function fetchAllBlogPostsFromPg(options?: {
       }
     } catch {}
 
+    const commentsCountMap = new Map<string, number>();
+    try {
+      const cBulkRes = dbInstance.exec('SELECT post_id, COUNT(*) FROM post_comments GROUP BY post_id');
+      if (cBulkRes[0]?.values) {
+        for (const row of cBulkRes[0].values) {
+          if (row[0]) {
+            commentsCountMap.set(String(row[0]), Number(row[1]) || 0);
+          }
+        }
+      }
+    } catch {}
+
+    const reactionsCountMap = new Map<string, Record<string, number>>();
+    try {
+      const rBulkRes = dbInstance.exec(
+        'SELECT post_id, reaction_type, COUNT(*) FROM post_reactions GROUP BY post_id, reaction_type'
+      );
+      if (rBulkRes[0]?.values) {
+        for (const row of rBulkRes[0].values) {
+          if (!row[0] || !row[1]) continue;
+          const pid = String(row[0]);
+          const rType = String(row[1]);
+          const cnt = Number(row[2]) || 0;
+          const existing = reactionsCountMap.get(pid) || { like: 0, love: 0, fire: 0, haha: 0, wow: 0 };
+          existing[rType] = (existing[rType] || 0) + cnt;
+          reactionsCountMap.set(pid, existing);
+        }
+      }
+    } catch {}
+
     let posts = rawRows.map((r: any) => {
       const rawIdStr = String(r.id || '').trim();
       const candidateReqId = rawIdStr.startsWith('blog_') ? `req_${rawIdStr.slice(5)}` : '';
@@ -176,30 +206,27 @@ export function fetchAllBlogPostsFromPg(options?: {
         attachmentUrls = [r.attachment_url];
       }
 
-      let commentsCount = 0;
-      try {
-        const cRes = dbInstance.exec('SELECT COUNT(*) FROM post_comments WHERE post_id = ? OR post_id = ?', [
-          r.id,
-          r.slug || r.id
-        ]);
-        if (cRes[0] && cRes[0].values[0]) {
-          commentsCount = Number(cRes[0].values[0][0]) || 0;
-        }
-      } catch {}
+      const idKey = String(r.id || '');
+      const slugKey = r.slug ? String(r.slug) : '';
+      const commentsCount =
+        (commentsCountMap.get(idKey) || 0) +
+        (slugKey && slugKey !== idKey ? commentsCountMap.get(slugKey) || 0 : 0);
 
       const reactions: Record<string, number> = { like: 0, love: 0, fire: 0, haha: 0, wow: 0 };
-      try {
-        const rRes = dbInstance.exec(
-          'SELECT reaction_type, COUNT(*) FROM post_reactions WHERE post_id = ? OR post_id = ? GROUP BY reaction_type',
-          [r.id, r.slug || r.id]
-        );
-        if (rRes[0]) {
-          rRes[0].values.forEach((row: any[]) => {
-            const rType = String(row[0]);
-            reactions[rType] = Number(row[1]) || 0;
-          });
+      const rById = reactionsCountMap.get(idKey);
+      if (rById) {
+        for (const [k, v] of Object.entries(rById)) {
+          reactions[k] = (reactions[k] || 0) + v;
         }
-      } catch {}
+      }
+      if (slugKey && slugKey !== idKey) {
+        const rBySlug = reactionsCountMap.get(slugKey);
+        if (rBySlug) {
+          for (const [k, v] of Object.entries(rBySlug)) {
+            reactions[k] = (reactions[k] || 0) + v;
+          }
+        }
+      }
 
       const effectiveContent = r.post_text || r.content || r.desc || '';
       let detectedFormat = r.message_format || 'rich';
@@ -220,8 +247,11 @@ export function fetchAllBlogPostsFromPg(options?: {
         userId: r.user_id ? String(r.user_id) : undefined,
         category: isDay ? 'day' : r.category || 'article',
         isPostOfDay: isDay,
+        isPinned: Number(r.is_pinned || 0) === 1,
         isPromoted: Number(r.is_promoted || 0) === 1,
         promotedAt: r.promoted_at || undefined,
+        linkPreviewEnabled: r.link_preview_enabled !== 0 && r.link_preview_enabled !== false,
+        linkPreviewAboveText: r.link_preview_above_text === 1 || r.link_preview_above_text === true,
         title: r.title,
         desc: r.desc || '',
         content: effectiveContent,
@@ -283,6 +313,7 @@ export function fetchAllBlogPostsFromPg(options?: {
 
     if (options?.tab === 'recommendations') {
       posts = posts.sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
         if (Boolean(a.isPromoted) !== Boolean(b.isPromoted)) return a.isPromoted ? -1 : 1;
         const scoreA = (a.views || 0) * 0.5 + (a.likes || 0) * 2 + (a.commentsCount || 0) * 3;
         const scoreB = (b.views || 0) * 0.5 + (b.likes || 0) * 2 + (b.commentsCount || 0) * 3;
@@ -302,12 +333,21 @@ export function fetchAllBlogPostsFromPg(options?: {
       } else {
         posts = [];
       }
+      posts = posts.sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
     } else if (options?.tab === 'yours') {
       if (options?.userId) {
         posts = posts.filter((p) => p.userId === String(options.userId));
       }
+      posts = posts.sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
     } else {
       posts = posts.sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
         if (Boolean(a.isPromoted) !== Boolean(b.isPromoted)) return a.isPromoted ? -1 : 1;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
@@ -382,10 +422,10 @@ export function createBlogPostInPg(post: any): any {
       format, tag, read_time, date_str, author_name, author_avatar, author_role,
       views_count, likes_count, image_url, video_url, album_json,
       attachment_type, attachment_url, attachment_urls, inline_buttons_json, message_format,
-      include_title_in_post, link_preview_enabled, trigger_schedule,
+      include_title_in_post, link_preview_enabled, link_preview_above_text, is_pinned, trigger_schedule,
       status, channel, channels, published_at, created_at,
       style_id, style_title, style_category, structure_id, scenario_id, image_style_id, style_meta_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       newId,
       slug,
@@ -416,6 +456,8 @@ export function createBlogPostInPg(post: any): any {
       post.messageFormat || 'rich',
       post.includeTitleInPost === true ? 1 : 0,
       post.linkPreviewEnabled === false ? 0 : 1,
+      post.linkPreviewAboveText === true ? 1 : 0,
+      post.isPinned === true || post.is_pinned === 1 ? 1 : 0,
       JSON.stringify({ enabled: false, publishToSocialFeed: true }),
       'published',
       post.channel || '@general',
@@ -926,6 +968,8 @@ export function updateBlogPostInPg(id: string, post: any): any {
       attachment_urls = COALESCE(?, attachment_urls),
       include_title_in_post = COALESCE(?, include_title_in_post),
       link_preview_enabled = COALESCE(?, link_preview_enabled),
+      link_preview_above_text = COALESCE(?, link_preview_above_text),
+      is_pinned = COALESCE(?, is_pinned),
       inline_buttons_json = COALESCE(?, inline_buttons_json),
       message_format = COALESCE(?, message_format),
       style_id = COALESCE(?, style_id),
@@ -954,6 +998,8 @@ export function updateBlogPostInPg(id: string, post: any): any {
       attachmentUrlsJson,
       post.includeTitleInPost !== undefined ? (post.includeTitleInPost === true ? 1 : 0) : null,
       post.linkPreviewEnabled !== undefined ? (post.linkPreviewEnabled === false ? 0 : 1) : null,
+      post.linkPreviewAboveText !== undefined ? (post.linkPreviewAboveText === true ? 1 : 0) : null,
+      post.isPinned !== undefined ? (post.isPinned ? 1 : 0) : (post.is_pinned !== undefined ? (post.is_pinned ? 1 : 0) : null),
       inlineButtonsJson,
       post.messageFormat ?? null,
       smFields.style_id ?? null,

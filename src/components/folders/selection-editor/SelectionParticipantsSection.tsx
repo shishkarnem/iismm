@@ -9,6 +9,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { SelectionParticipantItem } from './selectionEditorUtils';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 interface SelectionParticipantsSectionProps {
   participants: SelectionParticipantItem[];
@@ -88,7 +89,7 @@ export const SelectionParticipantsSection: React.FC<SelectionParticipantsSection
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   {chan.channel_avatar_url ? (
                     <img
-                      src={chan.channel_avatar_url}
+                      src={toBrowserMediaProxyUrl(chan.channel_avatar_url) || chan.channel_avatar_url}
                       alt=""
                       className="w-12 h-12 rounded-2xl object-cover shrink-0 border border-pink-200 shadow-2xs"
                     />

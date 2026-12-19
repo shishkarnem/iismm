@@ -3,7 +3,7 @@ import { DB, DayRequest, getDefaultChannelIdentifier } from './db';
 import { getBotTokenFromPg, getPgDB } from './db/postgres';
 import { InlineButton } from '../types';
 import {
-  convertToTelegramHTML, stripHTML, fetchMediaBuffer, resolvePublicUrl, resolvePublicMediaUrl,
+  convertToTelegramHTML, stripHTML, fetchMediaBuffer, resolvePublicMediaUrl,
   buildReplyMarkup, convertAudioToTelegramVoice, convertVideoToTelegramVideoNote,
   getTelegramBotConfig, cleanTelegramBaseUrl
 } from './telegram';
@@ -12,7 +12,9 @@ import { ensureTitleHeadingInPostText } from './formatting/textParagraphFormatte
 import {
   resolveTargetChannelIdentifier,
   fetchTelegramV2Api,
-  sendFollowUpMessageIfNeeded
+  sendFollowUpMessageIfNeeded,
+  sendSingleMediaAttachment,
+  sendMediaGroupAttachment
 } from './telegram/v2ApiHelpers';
 import { isVideoMediaUrl } from '../utils/urlUtils';
 import {
@@ -24,392 +26,35 @@ import {
 } from './telegram/publishDedupGuard';
 
 export interface TelegramV2SendResponse {
-  ok: boolean; messageId?: string; channel?: string; error?: string; simulated?: boolean; fallbackNotice?: string;
+  ok: boolean; messageId?: string; channel?: string; error?: string; simulated?: boolean; duplicatePrevented?: boolean; fallbackNotice?: string;
 }
 
 export interface TelegramV2SendOptions {
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html';
-  uppercaseHeader?: boolean; signature?: string; linkPreviewEnabled?: boolean;
+  uppercaseHeader?: boolean; signature?: string; linkPreviewEnabled?: boolean; linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio' | 'album' | 'video_note' | 'voice';
   audioFormat?: 'audio' | 'voice'; audioTitle?: string; audioPerformer?: string; protectContent?: boolean;
   attachmentUrl?: string; attachmentUrls?: string[];
+  mediaItems?: Array<{
+    type?: string;
+    url?: string;
+    posterUrl?: string;
+    caption?: string;
+    fileName?: string;
+    mimeType?: string;
+  }>;
   inlineButtons?: InlineButton[][] | InlineButton[];
   channels?: string[]; telegramId?: number | string;
   dedupKey?: string;
   isTest?: boolean;
+  allowAfterAmbiguousTimeout?: boolean;
   __internalDedupClaimed?: boolean;
   botTokenOverride?: string;
   botApiBaseOverride?: string;
 }
 
-type FetchedBufferItem = { buffer: Buffer; filename: string; contentType: string; mediaType: 'photo' | 'video' | 'audio' | 'document' };
-
-
-
-async function sendSingleMediaAttachment(params: {
-  apiBase: string;
-  token: string;
-  channel: string;
-  endpoint: 'sendPhoto' | 'sendVideo' | 'sendAudio' | 'sendDocument';
-  fieldName: 'photo' | 'video' | 'audio' | 'document';
-  targetUrl: string;
-  captionToSend: string;
-  hasShortCaption: boolean;
-  replyMarkup: any;
-  inlineButtons: any;
-  protectContent: boolean;
-  audioTitle?: string;
-  audioPerformer?: string;
-}): Promise<{ ok: boolean; resultData: any }> {
-  const {
-    apiBase,
-    token,
-    channel,
-    endpoint,
-    fieldName,
-    targetUrl,
-    captionToSend,
-    hasShortCaption,
-    replyMarkup,
-    inlineButtons,
-    protectContent,
-    audioTitle,
-    audioPerformer
-  } = params;
-
-  let resultData: any = null;
-  const mediaFile = await fetchMediaBuffer(targetUrl);
-
-  const buildSingleForm = (captionVal: string, parseHtml: boolean, markupVal: any) => {
-    const form = new FormData();
-    form.append('chat_id', channel);
-    if (mediaFile) {
-      form.append(fieldName, mediaFile.buffer, {
-        filename: mediaFile.filename,
-        contentType: mediaFile.contentType
-      });
-    }
-    if (captionVal) {
-      form.append('caption', captionVal);
-      if (parseHtml) form.append('parse_mode', 'HTML');
-    }
-    if (fieldName === 'audio') {
-      if (audioTitle?.trim()) form.append('title', audioTitle.trim());
-      if (audioPerformer?.trim()) form.append('performer', audioPerformer.trim());
-    }
-    if (protectContent) {
-      form.append('protect_content', 'true');
-    }
-    if (markupVal && (hasShortCaption || fieldName === 'audio' || fieldName === 'document')) {
-      form.append('reply_markup', JSON.stringify(markupVal));
-    }
-    return form;
-  };
-
-  if (mediaFile) {
-    const buildBody = (capVal: string, parseHtml: boolean, markupVal: any) => () => {
-      const form = buildSingleForm(capVal, parseHtml, markupVal);
-      return {
-        method: 'POST',
-        headers: form.getHeaders(),
-        body: new Uint8Array(form.getBuffer())
-      };
-    };
-
-    resultData = await fetchTelegramV2Api({
-      apiBase,
-      token,
-      endpoint,
-      buildInit: buildBody(captionToSend, Boolean(captionToSend), replyMarkup),
-      timeoutMs: 35000
-    });
-
-    if (
-      !resultData?.ok &&
-      resultData?.description?.includes('MEDIA_CAPTION_TOO_LONG') &&
-      captionToSend
-    ) {
-      const compactPlainCaption = stripHTML(captionToSend).slice(0, 1020).trim();
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint,
-        buildInit: buildBody(compactPlainCaption, false, replyMarkup),
-        timeoutMs: 35000
-      });
-    }
-
-    if (
-      !resultData?.ok &&
-      (resultData?.description?.includes('BUTTON_TYPE_INVALID') ||
-        resultData?.description?.includes('BUTTON_URL_INVALID'))
-    ) {
-      const fallbackMarkup = buildReplyMarkup(inlineButtons, true, true);
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint,
-        buildInit: buildBody(captionToSend, Boolean(captionToSend), fallbackMarkup),
-        timeoutMs: 35000
-      });
-    }
-
-    if (
-      !resultData?.ok &&
-      resultData?.description &&
-      (resultData.description.includes('entities') ||
-        resultData.description.includes('tag') ||
-        resultData.description.includes('HTML'))
-    ) {
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint,
-        buildInit: buildBody(stripHTML(captionToSend), false, replyMarkup),
-        timeoutMs: 35000
-      });
-    }
-
-    if (resultData?.ok) {
-      return { ok: true, resultData };
-    }
-  }
-
-  const publicUrl = await resolvePublicUrl(targetUrl);
-  if (publicUrl && (publicUrl.startsWith('http://') || publicUrl.startsWith('https://'))) {
-    try {
-      const payload: Record<string, any> = {
-        chat_id: channel,
-        [fieldName]: publicUrl,
-        caption: captionToSend || undefined,
-        parse_mode: captionToSend ? 'HTML' : undefined,
-        protect_content: protectContent || undefined,
-        reply_markup:
-          hasShortCaption || fieldName === 'audio' || fieldName === 'document'
-            ? replyMarkup
-            : undefined
-      };
-      if (fieldName === 'audio') {
-        if (audioTitle?.trim()) payload.title = audioTitle.trim();
-        if (audioPerformer?.trim()) payload.performer = audioPerformer.trim();
-      }
-      const payloadStr = JSON.stringify(payload);
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint,
-        buildInit: () => ({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payloadStr
-        }),
-        timeoutMs: 30000
-      });
-      if (resultData?.ok) {
-        return { ok: true, resultData };
-      }
-    } catch {}
-  }
-
-  return { ok: false, resultData };
-}
-
-async function sendMediaGroupAttachment(params: {
-  apiBase: string;
-  token: string;
-  channel: string;
-  urlsToProcess: string[];
-  groupKind: 'album' | 'audio' | 'document';
-  captionToSend: string;
-  hasShortCaption: boolean;
-  protectContent: boolean;
-  audioTitle?: string;
-  audioPerformer?: string;
-}): Promise<{ ok: boolean; resultData: any; singleFallbackItem?: FetchedBufferItem }> {
-  const {
-    apiBase,
-    token,
-    channel,
-    urlsToProcess,
-    groupKind,
-    captionToSend,
-    hasShortCaption,
-    protectContent,
-    audioTitle,
-    audioPerformer
-  } = params;
-
-  const mediaBuffers = await Promise.all(
-    urlsToProcess.slice(0, 10).map((u) => fetchMediaBuffer(u))
-  );
-  const validBuffers = mediaBuffers.filter((b): b is FetchedBufferItem => b !== null);
-
-  if (validBuffers.length === 1) {
-    return { ok: false, resultData: null, singleFallbackItem: validBuffers[0] };
-  }
-
-  let resultData: any = null;
-  if (validBuffers.length >= 2) {
-    const buildGroupForm = (plainOnly: boolean) => {
-      const form = new FormData();
-      form.append('chat_id', channel);
-      if (protectContent) form.append('protect_content', 'true');
-
-      const mediaArray = validBuffers.map((item, idx) => {
-        const fieldName = `${groupKind}_${idx}`;
-        const isVideo =
-          groupKind === 'album' &&
-          (item.mediaType === 'video' ||
-            Boolean(item.filename.match(/\.(mp4|mov|avi|webm|m4v|mkv)$/i)) ||
-            item.contentType.includes('video'));
-        const itemType =
-          groupKind === 'audio'
-            ? 'audio'
-            : groupKind === 'document'
-            ? 'document'
-            : isVideo
-            ? 'video'
-            : 'photo';
-
-        const safeName =
-          item.filename ||
-          (itemType === 'audio'
-            ? `track_${idx + 1}.mp3`
-            : itemType === 'document'
-            ? `document_${idx + 1}.bin`
-            : `media_${idx}.${isVideo ? 'mp4' : 'jpg'}`);
-
-        const mimeType =
-          itemType === 'audio'
-            ? item.contentType?.includes('audio')
-              ? item.contentType
-              : 'audio/mpeg'
-            : itemType === 'document'
-            ? item.contentType || 'application/octet-stream'
-            : isVideo
-            ? item.contentType.includes('video')
-              ? item.contentType
-              : 'video/mp4'
-            : item.contentType.startsWith('image/')
-            ? item.contentType
-            : 'image/jpeg';
-
-        form.append(fieldName, item.buffer, { filename: safeName, contentType: mimeType });
-        const entry: Record<string, any> = {
-          type: itemType,
-          media: `attach://${fieldName}`,
-          caption:
-            idx === 0 && hasShortCaption && captionToSend
-              ? plainOnly
-                ? stripHTML(captionToSend)
-                : captionToSend
-              : undefined,
-          parse_mode: idx === 0 && hasShortCaption && captionToSend && !plainOnly ? 'HTML' : undefined
-        };
-        if (itemType === 'audio') {
-          if (audioTitle?.trim()) {
-            entry.title = validBuffers.length > 1 ? `${audioTitle.trim()} (${idx + 1})` : audioTitle.trim();
-          }
-          if (audioPerformer?.trim()) entry.performer = audioPerformer.trim();
-        }
-        return entry;
-      });
-
-      form.append('media', JSON.stringify(mediaArray));
-      return form;
-    };
-
-    resultData = await fetchTelegramV2Api({
-      apiBase,
-      token,
-      endpoint: 'sendMediaGroup',
-      buildInit: () => {
-        const form = buildGroupForm(false);
-        return {
-          method: 'POST',
-          headers: form.getHeaders(),
-          body: new Uint8Array(form.getBuffer())
-        };
-      },
-      timeoutMs: 40000
-    });
-
-    if (
-      !resultData?.ok &&
-      resultData?.description &&
-      (resultData.description.includes('entities') ||
-        resultData.description.includes('tag') ||
-        resultData.description.includes('HTML'))
-    ) {
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint: 'sendMediaGroup',
-        buildInit: () => {
-          const retryForm = buildGroupForm(true);
-          return {
-            method: 'POST',
-            headers: retryForm.getHeaders(),
-            body: new Uint8Array(retryForm.getBuffer())
-          };
-        },
-        timeoutMs: 40000
-      });
-    }
-
-    if (resultData?.ok) {
-      return { ok: true, resultData };
-    }
-  }
-
-  const resolvedUrls = (await Promise.all(urlsToProcess.map((u) => resolvePublicUrl(u)))).filter(
-    (u) => u && (u.startsWith('http://') || u.startsWith('https://'))
-  );
-  if (resolvedUrls.length >= 2) {
-    try {
-      const mediaArray = resolvedUrls.slice(0, 10).map((url, idx) => {
-        const itemType =
-          groupKind === 'audio'
-            ? 'audio'
-            : groupKind === 'document'
-            ? 'document'
-            : isVideoMediaUrl(url)
-            ? 'video'
-            : 'photo';
-        return {
-          type: itemType,
-          media: url,
-          caption: idx === 0 && hasShortCaption ? captionToSend : undefined,
-          parse_mode: idx === 0 && hasShortCaption && captionToSend ? 'HTML' : undefined,
-          ...(itemType === 'audio' && audioTitle?.trim() ? { title: audioTitle.trim() } : {}),
-          ...(itemType === 'audio' && audioPerformer?.trim()
-            ? { performer: audioPerformer.trim() }
-            : {})
-        };
-      });
-      const grpBodyStr = JSON.stringify({
-        chat_id: channel,
-        media: mediaArray,
-        protect_content: protectContent || undefined
-      });
-      resultData = await fetchTelegramV2Api({
-        apiBase,
-        token,
-        endpoint: 'sendMediaGroup',
-        buildInit: () => ({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: grpBodyStr
-        }),
-        timeoutMs: 35000
-      });
-      if (resultData?.ok) return { ok: true, resultData };
-    } catch {}
-  }
-
-  return { ok: false, resultData };
-}
+// Media attachment helpers live in ./telegram/v2ApiHelpers.ts (including WebP->PNG conversion for 818 Muse)
 
 /**
  * Dedicated Telegram v2 Sender (standard Bot API workflow with 7 attachment types)
@@ -442,6 +87,10 @@ export async function sendV2TelegramMessage(
     : [dayRequest.channel || settings.channelId || defaultFallbackChannel];
 
   const linkPreviewEnabled = options?.linkPreviewEnabled !== undefined ? options.linkPreviewEnabled : dayRequest.linkPreviewEnabled !== false;
+  const linkPreviewAboveText = Boolean(options?.linkPreviewAboveText !== undefined ? options.linkPreviewAboveText : dayRequest.linkPreviewAboveText);
+  const linkPreviewOptions = linkPreviewEnabled
+    ? { is_disabled: false, show_above_text: linkPreviewAboveText }
+    : { is_disabled: true };
   const attachmentType = options?.attachmentType || dayRequest.attachmentType || 'none';
   const protectContent = Boolean(options?.protectContent ?? (dayRequest as any)?.protectContent);
   const audioTitle = options?.audioTitle ?? (dayRequest as any)?.audioTitle ?? '';
@@ -461,6 +110,21 @@ export async function sendV2TelegramMessage(
     : '';
   const rawAttachmentUrls = rawAttachmentUrlsInput.length
     ? await Promise.all(rawAttachmentUrlsInput.map((u) => resolvePublicMediaUrl(u)))
+    : [];
+  const rawMediaItems = Array.isArray(options?.mediaItems)
+    ? options!.mediaItems!
+    : Array.isArray((dayRequest as any)?.mediaItems)
+    ? (dayRequest as any).mediaItems
+    : Array.isArray((dayRequest as any)?.styleMeta?.mediaItems)
+    ? (dayRequest as any).styleMeta.mediaItems
+    : [];
+  const resolvedMediaItems = rawMediaItems.length
+    ? await Promise.all(
+        rawMediaItems.map(async (item: any) => ({
+          ...item,
+          url: item?.url ? await resolvePublicMediaUrl(String(item.url)) : item?.url
+        }))
+      )
     : [];
   const inlineButtons = options?.inlineButtons || dayRequest.inlineButtons || [];
 
@@ -499,7 +163,7 @@ export async function sendV2TelegramMessage(
   const rawFullHtmlText = convertToTelegramHTML(rawText, formatMode);
   const fullHtmlText =
     formatMode === 'v2'
-      ? truncateTelegramHtmlSafe(rawFullHtmlText, hasAnyAttachment ? 1024 : 4096)
+      ? truncateTelegramHtmlSafe(rawFullHtmlText, 4096)
       : rawFullHtmlText;
 
   if (!token || token.trim() === '') {
@@ -509,6 +173,7 @@ export async function sendV2TelegramMessage(
   const successChannels: string[] = [];
   const duplicateChannels: string[] = [];
   const errors: string[] = [];
+  const allFollowUpNotices: string[] = [];
   let lastMessageId = '1';
 
   for (const rawCh of targetChannels) {
@@ -533,7 +198,8 @@ export async function sendV2TelegramMessage(
           slotKey,
           entityType: options?.isTest ? 'direct' : 'post',
           entityId: String(dayRequest?.id || 'v2'),
-          channelKey: canonChan
+          channelKey: canonChan,
+          allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
         });
         if (!slotClaim.claimed) {
           console.warn(`[AntiSpam Protection] V2 entity slot blocked for ${canonChan} (${slotClaim.reason})`);
@@ -553,7 +219,8 @@ export async function sendV2TelegramMessage(
         inlineButtons,
         entityType: options?.isTest ? 'direct' : 'post',
         entityId: String(dayRequest?.id || ''),
-        isTest: options?.isTest
+        isTest: options?.isTest,
+        allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
       });
       if (!contentClaim.claimed) {
         if (claimedDedupKeys.length > 0) {
@@ -566,23 +233,22 @@ export async function sendV2TelegramMessage(
       claimedDedupKeys.push(contentClaim.dedupKey);
     }
 
-    let replyMarkup = buildReplyMarkup(inlineButtons, false);
+    const effectiveInlineButtons = attachmentType === 'album' ? [] : inlineButtons;
+    const replyMarkup = buildReplyMarkup(effectiveInlineButtons, false);
     const allAttachmentUrls = (
       rawAttachmentUrls.length > 0 ? rawAttachmentUrls : [rawAttachmentUrl]
     ).filter((u) => Boolean(u && typeof u === 'string' && u.trim()));
 
-    const isMultiAttachment =
-      attachmentType === 'album' ||
-      ((attachmentType === 'audio' || attachmentType === 'document') &&
-        allAttachmentUrls.length > 1);
-
-    if (formatMode === 'v2' && isMultiAttachment) {
-      replyMarkup = undefined;
-    }
-
     let sendSuccess = false;
     let channelErrMsg = '';
     let sentMsgId: string | undefined;
+    const followUpNotices: string[] = [];
+    const trackFollowUp = (res: { ok: boolean; error?: string; sentCount: number } | undefined) => {
+      if (res && !res.ok && res.error) {
+        followUpNotices.push(res.error);
+        allFollowUpNotices.push(`${channel}: ${res.error}`);
+      }
+    };
 
     try {
       let resultData: any = null;
@@ -590,39 +256,156 @@ export async function sendV2TelegramMessage(
       const hasShortCaption = visibleTextLen <= 1024;
       const captionToSend = hasShortCaption ? fullHtmlText : '';
 
-      // 1. ALBUM
+      // 1. ALBUM (Telegram Bot API sendMediaGroup combines mixed photo+video in a single post, or groups documents/audios separately)
       if (attachmentType === 'album' && allAttachmentUrls.length > 0) {
-        const grp = await sendMediaGroupAttachment({
-          apiBase,
-          token,
-          channel,
-          urlsToProcess: allAttachmentUrls,
-          groupKind: 'album',
-          captionToSend,
-          hasShortCaption,
-          protectContent
+        const resolveUrlItemKind = (u: string, idx: number): 'photo' | 'video' | 'document' | 'audio' => {
+          const norm = u.trim().replace(/^http:\/\//i, 'https://');
+          const matched =
+            resolvedMediaItems.find((m: any) => String(m?.url || '').trim().replace(/^http:\/\//i, 'https://') === norm) ||
+            resolvedMediaItems[idx];
+          const t = String(matched?.type || '').toLowerCase();
+          if (t === 'document') return 'document';
+          if (t === 'audio' || t === 'voice') return 'audio';
+          if (t === 'video' || t === 'animation' || isVideoMediaUrl(u)) return 'video';
+          return 'photo';
+        };
+
+        const visualUrls: string[] = [];
+        const visualHints: any[] = [];
+        const docUrls: string[] = [];
+        const docHints: any[] = [];
+        const audioUrls: string[] = [];
+        const audioHints: any[] = [];
+
+        allAttachmentUrls.forEach((u, idx) => {
+          const k = resolveUrlItemKind(u, idx);
+          const norm = u.trim().replace(/^http:\/\//i, 'https://');
+          const matched =
+            resolvedMediaItems.find((m: any) => String(m?.url || '').trim().replace(/^http:\/\//i, 'https://') === norm) ||
+            resolvedMediaItems[idx] || { url: u, type: k };
+          if (k === 'document') {
+            docUrls.push(u);
+            docHints.push(matched);
+          } else if (k === 'audio') {
+            audioUrls.push(u);
+            audioHints.push(matched);
+          } else {
+            visualUrls.push(u);
+            visualHints.push(matched);
+          }
         });
-        resultData = grp.resultData;
-        if (grp.ok) {
-          sendSuccess = true;
-          await sendFollowUpMessageIfNeeded({
+
+        const sendCompanionGroup = async (
+          urls: string[],
+          hints: any[],
+          kind: 'document' | 'audio',
+          useCaption: boolean
+        ) => {
+          if (urls.length === 0) return null;
+          if (urls.length === 1) {
+            return sendSingleMediaAttachment({
+              apiBase,
+              token,
+              channel,
+              endpoint: kind === 'audio' ? 'sendAudio' : 'sendDocument',
+              fieldName: kind,
+              targetUrl: urls[0],
+              captionToSend: useCaption ? captionToSend : '',
+              hasShortCaption: useCaption && hasShortCaption,
+              replyMarkup: useCaption ? replyMarkup : undefined,
+              inlineButtons: useCaption ? inlineButtons : [],
+              protectContent,
+              audioTitle: kind === 'audio' ? audioTitle : undefined,
+              audioPerformer: kind === 'audio' ? audioPerformer : undefined
+            });
+          }
+          return sendMediaGroupAttachment({
             apiBase,
             token,
             channel,
-            fullHtmlText,
-            hasShortCaption,
-            replyMarkup,
-            protectContent
+            urlsToProcess: urls,
+            groupKind: kind,
+            captionToSend: useCaption ? captionToSend : '',
+            hasShortCaption: useCaption && hasShortCaption,
+            protectContent,
+            audioTitle: kind === 'audio' ? audioTitle : undefined,
+            audioPerformer: kind === 'audio' ? audioPerformer : undefined,
+            mediaItems: hints
           });
-        } else if (grp.singleFallbackItem) {
-          const isVid = grp.singleFallbackItem.mediaType === 'video';
+        };
+
+        if (visualUrls.length >= 2) {
+          const grp = await sendMediaGroupAttachment({
+            apiBase,
+            token,
+            channel,
+            urlsToProcess: visualUrls,
+            groupKind: 'album',
+            captionToSend,
+            hasShortCaption,
+            protectContent,
+            mediaItems: visualHints
+          });
+          resultData = grp.resultData;
+          if (grp.ok) {
+            sendSuccess = true;
+            if (!hasShortCaption) {
+              trackFollowUp(await sendFollowUpMessageIfNeeded({
+                apiBase,
+                token,
+                channel,
+                fullHtmlText,
+                hasShortCaption,
+                replyMarkup: undefined,
+                protectContent,
+                replyToMessageId: grp.firstMessageId,
+                forceButtonsFollowUp: false
+              }));
+            }
+          } else if (grp.singleFallbackItem) {
+            const isVid = grp.singleFallbackItem.mediaType === 'video';
+            const singleRes = await sendSingleMediaAttachment({
+              apiBase,
+              token,
+              channel,
+              endpoint: isVid ? 'sendVideo' : 'sendPhoto',
+              fieldName: isVid ? 'video' : 'photo',
+              targetUrl: grp.singleFallbackUrl || visualUrls[0],
+              captionToSend,
+              hasShortCaption,
+              replyMarkup,
+              inlineButtons,
+              protectContent
+            });
+            sendSuccess = singleRes.ok;
+            resultData = singleRes.resultData;
+            if (sendSuccess) {
+              trackFollowUp(await sendFollowUpMessageIfNeeded({
+                apiBase,
+                token,
+                channel,
+                fullHtmlText,
+                hasShortCaption,
+                replyMarkup,
+                protectContent
+              }));
+            }
+          }
+          if (sendSuccess && docUrls.length > 0) {
+            await sendCompanionGroup(docUrls, docHints, 'document', false);
+          }
+          if (sendSuccess && audioUrls.length > 0) {
+            await sendCompanionGroup(audioUrls, audioHints, 'audio', false);
+          }
+        } else if (visualUrls.length === 1) {
+          const isVid = visualHints[0]?.type === 'video' || visualHints[0]?.type === 'animation' || isVideoMediaUrl(visualUrls[0]);
           const singleRes = await sendSingleMediaAttachment({
             apiBase,
             token,
             channel,
             endpoint: isVid ? 'sendVideo' : 'sendPhoto',
             fieldName: isVid ? 'video' : 'photo',
-            targetUrl: allAttachmentUrls[0],
+            targetUrl: visualUrls[0],
             captionToSend,
             hasShortCaption,
             replyMarkup,
@@ -631,8 +414,8 @@ export async function sendV2TelegramMessage(
           });
           sendSuccess = singleRes.ok;
           resultData = singleRes.resultData;
-          if (sendSuccess) {
-            await sendFollowUpMessageIfNeeded({
+          if (sendSuccess && !hasShortCaption) {
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
@@ -640,34 +423,92 @@ export async function sendV2TelegramMessage(
               hasShortCaption,
               replyMarkup,
               protectContent
-            });
+            }));
+          }
+          if (sendSuccess && docUrls.length > 0) {
+            await sendCompanionGroup(docUrls, docHints, 'document', false);
+          }
+          if (sendSuccess && audioUrls.length > 0) {
+            await sendCompanionGroup(audioUrls, audioHints, 'audio', false);
+          }
+        } else if (docUrls.length > 0) {
+          const docRes = await sendCompanionGroup(docUrls, docHints, 'document', true);
+          sendSuccess = Boolean(docRes?.ok);
+          resultData = docRes?.resultData;
+          if (sendSuccess && !hasShortCaption) {
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
+              apiBase,
+              token,
+              channel,
+              fullHtmlText,
+              hasShortCaption,
+              replyMarkup,
+              protectContent
+            }));
+          }
+          if (sendSuccess && audioUrls.length > 0) {
+            await sendCompanionGroup(audioUrls, audioHints, 'audio', false);
+          }
+        } else if (audioUrls.length > 0) {
+          const audRes = await sendCompanionGroup(audioUrls, audioHints, 'audio', true);
+          sendSuccess = Boolean(audRes?.ok);
+          resultData = audRes?.resultData;
+          if (sendSuccess && !hasShortCaption) {
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
+              apiBase,
+              token,
+              channel,
+              fullHtmlText,
+              hasShortCaption,
+              replyMarkup,
+              protectContent
+            }));
           }
         }
       }
 
-      // 2. SINGLE PHOTO OR VIDEO
+      // 2. SINGLE PHOTO OR VIDEO (respecting explicit mediaItems type overrides)
       else if (
         (attachmentType === 'photo' || attachmentType === 'video') &&
         allAttachmentUrls.length > 0
       ) {
-        const isVideo = attachmentType === 'video';
+        const firstHintType = String(resolvedMediaItems[0]?.type || '').toLowerCase();
+        const resolvedSingleKind: 'photo' | 'video' | 'document' | 'audio' =
+          firstHintType === 'document'
+            ? 'document'
+            : firstHintType === 'audio' || firstHintType === 'voice'
+            ? 'audio'
+            : attachmentType === 'video' ||
+              firstHintType === 'video' ||
+              firstHintType === 'animation' ||
+              isVideoMediaUrl(allAttachmentUrls[0])
+            ? 'video'
+            : 'photo';
+        const endpointMap = {
+          photo: { endpoint: 'sendPhoto' as const, fieldName: 'photo' as const },
+          video: { endpoint: 'sendVideo' as const, fieldName: 'video' as const },
+          document: { endpoint: 'sendDocument' as const, fieldName: 'document' as const },
+          audio: { endpoint: 'sendAudio' as const, fieldName: 'audio' as const }
+        }[resolvedSingleKind];
         const singleRes = await sendSingleMediaAttachment({
           apiBase,
           token,
           channel,
-          endpoint: isVideo ? 'sendVideo' : 'sendPhoto',
-          fieldName: isVideo ? 'video' : 'photo',
+          endpoint: endpointMap.endpoint,
+          fieldName: endpointMap.fieldName,
           targetUrl: allAttachmentUrls[0],
           captionToSend,
           hasShortCaption,
           replyMarkup,
           inlineButtons,
-          protectContent
+          protectContent,
+          audioTitle: resolvedSingleKind === 'audio' ? audioTitle : undefined,
+          audioPerformer: resolvedSingleKind === 'audio' ? audioPerformer : undefined
         });
         sendSuccess = singleRes.ok;
         resultData = singleRes.resultData;
         if (sendSuccess && !hasShortCaption) {
-          await sendFollowUpMessageIfNeeded({
+          trackFollowUp(await sendFollowUpMessageIfNeeded({
             apiBase,
             token,
             channel,
@@ -675,7 +516,7 @@ export async function sendV2TelegramMessage(
             hasShortCaption,
             replyMarkup,
             protectContent
-          });
+          }));
         }
       }
 
@@ -711,25 +552,15 @@ export async function sendV2TelegramMessage(
           if (resultData?.ok) {
             sendSuccess = true;
             if (fullHtmlText.trim()) {
-              try {
-                const vnMsgBody = JSON.stringify({
-                  chat_id: channel,
-                  text: fullHtmlText,
-                  parse_mode: 'HTML',
-                  reply_markup: replyMarkup,
-                  protect_content: protectContent || undefined
-                });
-                await fetchTelegramV2Api({
-                  apiBase,
-                  token,
-                  endpoint: 'sendMessage',
-                  buildInit: () => ({
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: vnMsgBody
-                  })
-                });
-              } catch {}
+              trackFollowUp(await sendFollowUpMessageIfNeeded({
+                apiBase,
+                token,
+                channel,
+                fullHtmlText,
+                hasShortCaption: false,
+                replyMarkup,
+                protectContent
+              }));
             }
           }
         }
@@ -776,7 +607,7 @@ export async function sendV2TelegramMessage(
             }
           }
           if (sendSuccess && !hasShortCaption) {
-            await sendFollowUpMessageIfNeeded({
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
@@ -784,7 +615,7 @@ export async function sendV2TelegramMessage(
               hasShortCaption,
               replyMarkup,
               protectContent
-            });
+            }));
           }
         } else if (allAttachmentUrls.length === 1) {
           const singleRes = await sendSingleMediaAttachment({
@@ -805,7 +636,7 @@ export async function sendV2TelegramMessage(
           sendSuccess = singleRes.ok;
           resultData = singleRes.resultData;
           if (sendSuccess && !hasShortCaption) {
-            await sendFollowUpMessageIfNeeded({
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
@@ -813,7 +644,7 @@ export async function sendV2TelegramMessage(
               hasShortCaption,
               replyMarkup,
               protectContent
-            });
+            }));
           }
         } else {
           const grp = await sendMediaGroupAttachment({
@@ -831,15 +662,17 @@ export async function sendV2TelegramMessage(
           sendSuccess = grp.ok;
           resultData = grp.resultData;
           if (sendSuccess) {
-            await sendFollowUpMessageIfNeeded({
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
               fullHtmlText,
               hasShortCaption,
               replyMarkup,
-              protectContent
-            });
+              protectContent,
+              replyToMessageId: grp.firstMessageId,
+              forceButtonsFollowUp: Boolean(replyMarkup)
+            }));
           } else if (grp.singleFallbackItem) {
             const singleRes = await sendSingleMediaAttachment({
               apiBase,
@@ -858,6 +691,17 @@ export async function sendV2TelegramMessage(
             });
             sendSuccess = singleRes.ok;
             resultData = singleRes.resultData;
+            if (sendSuccess && !hasShortCaption) {
+              trackFollowUp(await sendFollowUpMessageIfNeeded({
+                apiBase,
+                token,
+                channel,
+                fullHtmlText,
+                hasShortCaption,
+                replyMarkup,
+                protectContent
+              }));
+            }
           }
         }
       }
@@ -881,7 +725,7 @@ export async function sendV2TelegramMessage(
           sendSuccess = singleRes.ok;
           resultData = singleRes.resultData;
           if (sendSuccess && !hasShortCaption) {
-            await sendFollowUpMessageIfNeeded({
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
@@ -889,7 +733,7 @@ export async function sendV2TelegramMessage(
               hasShortCaption,
               replyMarkup,
               protectContent
-            });
+            }));
           }
         } else {
           const grp = await sendMediaGroupAttachment({
@@ -905,15 +749,17 @@ export async function sendV2TelegramMessage(
           sendSuccess = grp.ok;
           resultData = grp.resultData;
           if (sendSuccess) {
-            await sendFollowUpMessageIfNeeded({
+            trackFollowUp(await sendFollowUpMessageIfNeeded({
               apiBase,
               token,
               channel,
               fullHtmlText,
               hasShortCaption,
               replyMarkup,
-              protectContent
-            });
+              protectContent,
+              replyToMessageId: grp.firstMessageId,
+              forceButtonsFollowUp: Boolean(replyMarkup)
+            }));
           } else if (grp.singleFallbackItem) {
             const singleRes = await sendSingleMediaAttachment({
               apiBase,
@@ -930,6 +776,17 @@ export async function sendV2TelegramMessage(
             });
             sendSuccess = singleRes.ok;
             resultData = singleRes.resultData;
+            if (sendSuccess && !hasShortCaption) {
+              trackFollowUp(await sendFollowUpMessageIfNeeded({
+                apiBase,
+                token,
+                channel,
+                fullHtmlText,
+                hasShortCaption,
+                replyMarkup,
+                protectContent
+              }));
+            }
           }
         }
       }
@@ -962,7 +819,7 @@ export async function sendV2TelegramMessage(
           reply_markup: replyMarkup,
           protect_content: protectContent || undefined,
           disable_web_page_preview: !linkPreviewEnabled,
-          link_preview_options: { is_disabled: !linkPreviewEnabled }
+          link_preview_options: linkPreviewOptions
         });
         resultData = await fetchTelegramV2Api({
           apiBase,
@@ -988,7 +845,7 @@ export async function sendV2TelegramMessage(
             reply_markup: urlFallbackMarkup,
             protect_content: protectContent || undefined,
             disable_web_page_preview: !linkPreviewEnabled,
-            link_preview_options: { is_disabled: !linkPreviewEnabled }
+            link_preview_options: linkPreviewOptions
           });
           resultData = await fetchTelegramV2Api({
             apiBase,
@@ -1013,7 +870,7 @@ export async function sendV2TelegramMessage(
             reply_markup: replyMarkup,
             protect_content: protectContent || undefined,
             disable_web_page_preview: !linkPreviewEnabled,
-            link_preview_options: { is_disabled: !linkPreviewEnabled }
+            link_preview_options: linkPreviewOptions
           });
           resultData = await fetchTelegramV2Api({
             apiBase,
@@ -1061,21 +918,27 @@ export async function sendV2TelegramMessage(
   }
 
   if (successChannels.length > 0) {
+    const noticeParts: string[] = [];
+    if (errors.length > 0) noticeParts.push(`Частичная отправка. Ошибки: ${errors.join('; ')}`);
+    if (allFollowUpNotices.length > 0) {
+      noticeParts.push(`Предупреждение при отправке текста: ${allFollowUpNotices.join('; ')}`);
+    }
     return {
       ok: true,
       messageId: lastMessageId,
       channel: successChannels.join(', '),
       simulated: false,
-      fallbackNotice:
-        errors.length > 0 ? `Частичная отправка. Ошибки: ${errors.join('; ')}` : undefined
+      fallbackNotice: noticeParts.length > 0 ? noticeParts.join(' | ') : undefined
     };
   }
   if (duplicateChannels.length > 0 && errors.length === 0) {
     return {
-      ok: true,
+      ok: false,
+      duplicatePrevented: true,
       messageId: 'duplicate_prevented',
       channel: duplicateChannels.join(', '),
       simulated: false,
+      error: 'Дубликат публикации заблокирован защитой от повторной отправки.',
       fallbackNotice: 'Дубликат публикации заблокирован защитой от повторной отправки.'
     };
   }

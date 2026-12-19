@@ -3,16 +3,15 @@ import { ArrowLeft, Eye, FileEdit, Image as ImageIcon, Plus, Sparkles } from 'lu
 import { InlineButtonRow, ScheduleFrequency } from '../types';
 import { POST_STYLES, PostStyleItem, resolveStyleSwitchForFormat } from './post-editor/core/postStylesData';
 import {
-  AI_IMAGE_MODELS, BUILTIN_DRAFTS, BuiltinTemplateItem, DEFAULT_MARKDOWN_V2_TEMPLATE,
-  ExtractedUrlInfo, PostTelegramEditorProps, PromptEditorProps,
-  escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost
+  AI_IMAGE_MODELS, BUILTIN_DRAFTS, BuiltinTemplateItem, DEFAULT_MARKDOWN_V2_TEMPLATE, ExtractedUrlInfo,
+  PostTelegramEditorProps, PromptEditorProps, escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost
 } from './post-editor/core/editorTypesAndTemplates';
 import {
-  ActiveSelectionStyles, FormatSpan, detectStylesAtRange,
-  findMatchingFormatSpan, getAllFormatSpans, getStyleDescription
+  ActiveSelectionStyles, FormatSpan, detectStylesAtRange, findMatchingFormatSpan, getAllFormatSpans, getStyleDescription
 } from './post-editor/core/formatSpanHelpers';
 import { isTableDelimiterRow } from './post-editor/core/richBlockParser';
 import { useEditorFormattingActions } from './post-editor/core/useEditorFormattingActions';
+import { AcademyHelpButton } from './academy/AcademyHelpModal';
 import {
   RenderMathPreview, TelegramLinkPreviewMockup, TelegramSpoiler, renderFormattedText
 } from './post-editor/preview/InlineFormattedRenderer';
@@ -35,36 +34,18 @@ import { GallerySelectModal } from './GallerySelectModal';
 import { CollapsibleSection } from './ui-kit/CollapsibleSection';
 import { GradientSelect } from './ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from './ui-kit/ResponsiveActionBtn';
-import {
-  buildHydratedDraftPatch,
-  buildRichMediaSnippetFromUrls,
-  createPostEditorPersistenceHandlers
-} from './post-editor/usePostEditorPersistence';
+import { buildHydratedDraftPatch, buildRichMediaSnippetFromUrls, createPostEditorPersistenceHandlers } from './post-editor/usePostEditorPersistence';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
 import { canUseRazgon } from '../utils/tariff/tariffUtils';
 import { getActiveUserTelegramPremium, isUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
 import { getDefaultLocalPlusOneHour, normalizeToLocalDateTimeInput } from '../utils/schedule/localDateTime';
+import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
 import { usePricingConfig } from '../hooks/usePricingConfig';
-import {
-  hasTitleOrHeadingInBody,
-  syncTitleHeadingInPostText
-} from '../utils/formatting/postTitleAndTagHelpers';
-import {
-  buildEditorChannelOptions,
-  buildRichMarkupFromAttachment,
-  createAllowedChannelFilter
-} from '../utils/formatting/richAttachmentPreviewSync';
+import { hasTitleOrHeadingInBody, syncTitleHeadingInPostText } from '../utils/formatting/postTitleAndTagHelpers';
+import { buildEditorChannelOptions, buildRichMarkupFromAttachment, createAllowedChannelFilter } from '../utils/formatting/richAttachmentPreviewSync';
 
-export {
-  AI_IMAGE_MODELS, DEFAULT_MARKDOWN_V2_TEMPLATE, BUILTIN_DRAFTS, POST_STYLES,
-  escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost, TelegramLinkPreviewMockup,
-  RenderMathPreview, TelegramSpoiler, renderFormattedText, isTableDelimiterRow,
-  RichPreviewRenderer, getAllFormatSpans, findMatchingFormatSpan, detectStylesAtRange, getStyleDescription
-};
-export type {
-  PostTelegramEditorProps, PromptEditorProps, ExtractedUrlInfo,
-  PostStyleItem, ActiveSelectionStyles, FormatSpan
-};
+export { AI_IMAGE_MODELS, DEFAULT_MARKDOWN_V2_TEMPLATE, BUILTIN_DRAFTS, POST_STYLES, escapeMarkdownV2, extractFirstUrl, extractHeadingsFromPost, TelegramLinkPreviewMockup, RenderMathPreview, TelegramSpoiler, renderFormattedText, isTableDelimiterRow, RichPreviewRenderer, getAllFormatSpans, findMatchingFormatSpan, detectStylesAtRange, getStyleDescription };
+export type { PostTelegramEditorProps, PromptEditorProps, ExtractedUrlInfo, PostStyleItem, ActiveSelectionStyles, FormatSpan };
 
 export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   currentUser = null,
@@ -97,6 +78,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [postText, setPostText] = useState<string>('');
   const [messageFormat, setMessageFormat] = useState<'rich' | 'markdown_v2' | 'html'>('markdown_v2');
   const [linkPreviewEnabled, setLinkPreviewEnabled] = useState<boolean>(true);
+  const [linkPreviewAboveText, setLinkPreviewAboveText] = useState<boolean>(false);
   const [includeTitleInPost, setIncludeTitleInPost] = useState<boolean>(false);
   const [publishToSocialFeed, setPublishToSocialFeed] = useState<boolean>(true);
   const [publishedBlogSlug, setPublishedBlogSlug] = useState<string | null>(null);
@@ -130,7 +112,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     structureId?: string;
     scenarioId?: string;
     imageStyleId?: string;
-  }>({ styleId: POST_STYLES[0]?.id || 'life_incident', stylePrompt: '' });
+  }>({ styleId: 'none', styleTitle: 'Не выбрано', stylePrompt: '' });
   const [aiGeneratorDefaultOpen, setAiGeneratorDefaultOpen] = useState<boolean>(false);
   const [requestTemplate, setRequestTemplate] = useState<string>('');
   const [imagePrompt, setImagePrompt] = useState<string>('');
@@ -152,7 +134,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
   const [frequency, setFrequency] = useState<ScheduleFrequency>('once');
   const [intervalMinutes, setIntervalMinutes] = useState<number>(60);
   const [intervalHours, setIntervalHours] = useState<number>(4);
-  const [triggerTime, setTriggerTime] = useState<string>('10:00');
+  const [triggerTime, setTriggerTime] = useState<string>(() => pickRandomMorningTimeMsk());
   const [exactDateTime, setExactDateTime] = useState<string>(() =>
     getDefaultLocalPlusOneHour()
   );
@@ -238,12 +220,10 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     }
     return Array.from(set);
   }, [dayRequests]);
-
   useEffect(() => {
     loadedDraftIdRef.current = null;
     setSelectedId(effectiveSelectedPostId);
   }, [effectiveSelectedPostId]);
-
   useEffect(() => {
     if (!selectedId || loadedDraftIdRef.current === selectedId) return;
     const found = dayRequests.find((d) => d.id === selectedId);
@@ -263,6 +243,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     setRequestTemplate(p.requestTemplate);
     setImagePrompt(p.imagePrompt);
     setLinkPreviewEnabled(p.linkPreviewEnabled);
+    setLinkPreviewAboveText(Boolean(p.linkPreviewAboveText));
     setIncludeTitleInPost(p.includeTitleInPost);
     setPublishToSocialFeed(p.publishToSocialFeed);
     setAttachmentType(p.attachmentType);
@@ -369,6 +350,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     setInlineButtons([]);
     setTriggerEnabled(false);
     setFrequency('once');
+    setTriggerTime(pickRandomMorningTimeMsk());
     setExactDateTime(getDefaultLocalPlusOneHour());
     setIncludeTitleInPost(false);
     setPublishToSocialFeed(true);
@@ -431,6 +413,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     handleGeneratePostNow,
     handleGenerateAiButtons,
     handleSaveDraft,
+    handleEnqueueChannelSlot,
     handleTestSendDm,
     handlePublishNow
   } = createPostEditorPersistenceHandlers({
@@ -459,6 +442,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     hasRazgonTariff,
     structureFlags,
     linkPreviewEnabled,
+    linkPreviewAboveText,
     includeTitleInPost,
     publishToSocialFeed,
     setPublishedBlogSlug,
@@ -480,6 +464,12 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
     selectedPostStatus: dayRequests.find((d) => d.id === selectedId)?.status,
     isOverLimit,
     onOverLimitAttempt: handleOverLimitAttempt,
+    onEnqueueSlotSuccess: (slot) => {
+      setTriggerEnabled(true);
+      setFrequency('once');
+      if (slot.exactDateTimeLocal) setExactDateTime(slot.exactDateTimeLocal);
+      if (slot.timezone) setSelectedTimezone(slot.timezone);
+    },
     setStatusMessage, setIsGeneratingPost, setIsGeneratingButtons, setIsSaving, setIsTestingSend, setIsPublishingNow
   });
 
@@ -534,6 +524,11 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
                 />
               </div>
             )}
+            <AcademyHelpButton
+              sectionSlug="posts-v2-rich"
+              articleId={messageFormat === 'rich' ? 'acad_posts_1' : 'acad_posts_2'}
+              onNavigate={onNavigate}
+            />
             <ResponsiveActionBtn
               icon={<Plus size={17} />}
               label="Новый пост"
@@ -598,8 +593,11 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
                 }
               }
               if (fmt === 'rich' && maxCharsLimit <= 1500) setMaxCharsLimit(5000);
-              else if (fmt !== 'rich' && maxCharsLimit > (attachmentType !== 'none' ? 1024 : 4096)) {
-                setMaxCharsLimit(attachmentType !== 'none' ? 1024 : 2500);
+              else if (fmt !== 'rich') {
+                if (attachmentType === 'album') setInlineButtons([]);
+                if (maxCharsLimit > (attachmentType !== 'none' ? 1024 : 4096)) {
+                  setMaxCharsLimit(attachmentType !== 'none' ? 1024 : 2500);
+                }
               }
             }}
             selectedChannels={selectedChannels}
@@ -610,7 +608,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
 
           <CollapsibleSection
             title="Нейрогенератор поста и картинки"
-            summary="Единый модуль генерации текста и визуала (модели 787, 621, 784, 791)"
+            summary="Единый модуль генерации текста и визуала (829 🍌🍌🍌, 787 Free, 621 Grok, 826 Flux, 818 Muse, 791 GPT)"
             icon={<Sparkles size={17} />}
             defaultOpen={aiGeneratorDefaultOpen}
           >
@@ -653,7 +651,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
                     Единый нейроконструктор картинок и инфографики
                   </div>
                   <div className="text-[14px] text-slate-700 leading-snug">
-                    Модели 787 · 621 · 784 · 791 (кириллица без ограничений и до 16 референсов)
+                    Модели 829 🍌🍌🍌 · 787 Free · 621 Grok · 826 Flux · 818 Muse · 791 GPT (кириллица, комиксы, правки фото и до 16 референсов)
                   </div>
                 </div>
                 <ResponsiveActionBtn
@@ -681,7 +679,10 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             messageFormat={messageFormat}
             postText={postText}
             attachmentType={attachmentType}
-            onChangeAttachmentType={setAttachmentType}
+            onChangeAttachmentType={(next) => {
+              setAttachmentType(next);
+              if (next === 'album' && messageFormat !== 'rich') setInlineButtons([]);
+            }}
             attachmentUrl={attachmentUrl}
             onChangeAttachmentUrl={setAttachmentUrl}
             attachmentUrls={attachmentUrls}
@@ -758,6 +759,8 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             limitHighlightPulse={limitHighlightPulse}
             linkPreviewEnabled={linkPreviewEnabled}
             onChangeLinkPreviewEnabled={setLinkPreviewEnabled}
+            linkPreviewAboveText={linkPreviewAboveText}
+            onChangeLinkPreviewAboveText={setLinkPreviewAboveText}
             onApplyTemplate={(tpl: BuiltinTemplateItem) => {
               setMessageFormat(tpl.format);
               setTopic(tpl.category.trim());
@@ -801,13 +804,15 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             }}
           />
 
-          <EditorInlineButtonsSection
-            userId={currentUser?.id}
-            inlineButtons={inlineButtons}
-            onChangeInlineButtons={setInlineButtons}
-            isGeneratingButtons={isGeneratingButtons}
-            onGenerateAiButtons={handleGenerateAiButtons}
-          />
+          {!(messageFormat !== 'rich' && attachmentType === 'album') && (
+            <EditorInlineButtonsSection
+              userId={currentUser?.id}
+              inlineButtons={inlineButtons}
+              onChangeInlineButtons={setInlineButtons}
+              isGeneratingButtons={isGeneratingButtons}
+              onGenerateAiButtons={handleGenerateAiButtons}
+            />
+          )}
 
           <EditorScheduleSection
             triggerEnabled={triggerEnabled}
@@ -850,6 +855,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             messageFormat={messageFormat}
             selectedChannels={selectedChannels}
             linkPreviewEnabled={linkPreviewEnabled}
+            linkPreviewAboveText={linkPreviewAboveText}
             includeTitleInPost={includeTitleInPost}
             onDisableLinkPreview={() => setLinkPreviewEnabled(false)}
             attachmentType={attachmentType}
@@ -870,6 +876,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             isScheduledOrAutopost={triggerEnabled}
             onOverLimitAttempt={handleOverLimitAttempt}
             onSaveDraft={handleSaveDraft}
+            onEnqueueChannelSlot={handleEnqueueChannelSlot}
             onTestSendDm={handleTestSendDm}
             onPublishNow={handlePublishNow}
             onRequestDeleteDraft={
@@ -911,6 +918,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
           } else if (urls.length > 1 || targetMode === 'album' || imageBuilderState.targetContext === 'album') {
             setAttachmentType('album');
             setAttachmentUrls((prev) => [...prev, ...urls].slice(0, 10));
+            if (messageFormat !== 'rich') setInlineButtons([]);
           } else {
             setAttachmentType('photo');
             setAttachmentUrl(urls[0]);

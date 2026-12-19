@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Plus,
@@ -11,9 +11,10 @@ import {
   ArrowDown,
   Maximize2,
   HelpCircle,
-  Lock,
+  RefreshCw,
   Loader2,
-  CheckCircle2
+  CheckCircle2,
+  LayoutGrid
 } from 'lucide-react';
 import {
   Scenario,
@@ -39,6 +40,8 @@ import {
   ScenarioEdgesSvgLayer,
   ScenarioWireModeBanner
 } from './edges/ScenarioEdgesSvgLayer';
+import { toFiniteCoord } from '../../shared/scenarios/scenarioGraphLayoutRepair';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface ScenarioCanvasAndListProps {
   currentScenario: Scenario;
@@ -64,6 +67,7 @@ interface ScenarioCanvasAndListProps {
   onDeleteNode: (nodeId: string) => void;
   onRenameNode: (nodeId: string, newTitle: string) => void;
   onMoveNode: (nodeId: string, newX: number, newY: number, commitToDb: boolean) => void;
+  onAutoLayout?: () => void;
   onOpenHelp: (e: React.MouseEvent, key: string, title: string, fallbackText: string) => void;
 }
 
@@ -99,6 +103,7 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
   onDeleteNode,
   onRenameNode,
   onMoveNode,
+  onAutoLayout,
   onOpenHelp
 }) => {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -108,20 +113,29 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
   });
   const [canvasOffset, setCanvasOffset] = useState({ x: 0, y: 0 });
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
-  const [dragStartPos, setDragStartPos] = useState({
-    clientX: 0,
-    clientY: 0,
-    canvasX: 0,
-    canvasY: 0
-  });
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [nodeDragOffset, setNodeDragOffset] = useState({
-    clientX: 0,
-    clientY: 0,
-    initialX: 0,
-    initialY: 0
+  const dragSessionRef = useRef<{
+    kind: 'canvas' | 'node';
+    nodeId?: string;
+    startClientX: number;
+    startClientY: number;
+    initialX: number;
+    initialY: number;
+  } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const callbacksRef = useRef({
+    onMoveNode,
+    onOpenNodeConfig,
+    onCanvasWireNodeClick,
+    canvasWireMode
   });
-  const [nodeClickStart, setNodeClickStart] = useState<{ x: number; y: number } | null>(null);
+  callbacksRef.current = {
+    onMoveNode,
+    onOpenNodeConfig,
+    onCanvasWireNodeClick,
+    canvasWireMode
+  };
 
   const [editingTitleNodeId, setEditingTitleNodeId] = useState<string | null>(null);
   const [editingTitleText, setEditingTitleText] = useState<string>('');
@@ -132,7 +146,7 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
     const firstNode = currentScenario.nodes?.[0];
     if (canvasRef.current) {
       const cw = canvasRef.current.clientWidth;
-      const targetX = firstNode ? firstNode.x + halfCardW : 450;
+      const targetX = firstNode ? toFiniteCoord(firstNode.x, 320) + halfCardW : 450;
       setCanvasOffset({
         x: cw / zoom / 2 - targetX,
         y: 40
@@ -147,18 +161,18 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
     const cw = canvasRef.current.clientWidth;
     const ch = canvasRef.current.clientHeight;
     setCanvasOffset({
-      x: cw / zoom / 2 - (lastNode.x + halfCardW),
-      y: ch / zoom / 2 - (lastNode.y + CANVAS_CARD_HEIGHT / 2)
+      x: cw / zoom / 2 - (toFiniteCoord(lastNode.x, 320) + halfCardW),
+      y: ch / zoom / 2 - (toFiniteCoord(lastNode.y, 40) + CANVAS_CARD_HEIGHT / 2)
     });
   };
 
   const handleCenterCanvas = () => {
     const nodes = currentScenario.nodes || [];
     if (nodes.length === 0 || !canvasRef.current) return;
-    const minX = Math.min(...nodes.map((n) => n.x));
-    const maxX = Math.max(...nodes.map((n) => n.x + CANVAS_CARD_WIDTH));
-    const minY = Math.min(...nodes.map((n) => n.y));
-    const maxY = Math.max(...nodes.map((n) => n.y + CANVAS_CARD_HEIGHT));
+    const minX = Math.min(...nodes.map((n) => toFiniteCoord(n.x, 0)));
+    const maxX = Math.max(...nodes.map((n) => toFiniteCoord(n.x, 0) + CANVAS_CARD_WIDTH));
+    const minY = Math.min(...nodes.map((n) => toFiniteCoord(n.y, 0)));
+    const maxY = Math.max(...nodes.map((n) => toFiniteCoord(n.y, 0) + CANVAS_CARD_HEIGHT));
 
     const cw = canvasRef.current.clientWidth;
     const ch = canvasRef.current.clientHeight;
@@ -177,67 +191,84 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
     });
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.workflow-node-card')) return;
-    setIsDraggingCanvas(true);
-    setDragStartPos({
-      clientX: e.clientX,
-      clientY: e.clientY,
-      canvasX: canvasOffset.x,
-      canvasY: canvasOffset.y
-    });
-  };
+  useEffect(() => {
+    if (!isDraggingCanvas && !draggingNodeId) return;
 
-  const handleCanvasMouseMove = (e: React.MouseEvent) => {
-    if (isDraggingCanvas) {
-      const dx = (e.clientX - dragStartPos.clientX) / zoom;
-      const dy = (e.clientY - dragStartPos.clientY) / zoom;
-      setCanvasOffset({
-        x: dragStartPos.canvasX + dx,
-        y: dragStartPos.canvasY + dy
-      });
-    } else if (draggingNodeId) {
-      const dx = (e.clientX - nodeDragOffset.clientX) / zoom;
-      const dy = (e.clientY - nodeDragOffset.clientY) / zoom;
-      const newX = Math.max(20, Math.round(nodeDragOffset.initialX + dx));
-      const newY = Math.max(20, Math.round(nodeDragOffset.initialY + dy));
-      onMoveNode(draggingNodeId, newX, newY, false);
-    }
-  };
+    const handleWindowMove = (e: MouseEvent) => {
+      const sess = dragSessionRef.current;
+      if (!sess) return;
+      const curZoom = zoomRef.current || 1;
+      const dx = (e.clientX - sess.startClientX) / curZoom;
+      const dy = (e.clientY - sess.startClientY) / curZoom;
+      if (sess.kind === 'canvas') {
+        setCanvasOffset({ x: sess.initialX + dx, y: sess.initialY + dy });
+      } else if (sess.kind === 'node' && sess.nodeId) {
+        const newX = Math.max(20, Math.round(sess.initialX + dx));
+        const newY = Math.max(20, Math.round(sess.initialY + dy));
+        callbacksRef.current.onMoveNode(sess.nodeId, newX, newY, false);
+      }
+    };
 
-  const handleCanvasMouseUp = (e: React.MouseEvent) => {
-    if (draggingNodeId && nodeClickStart) {
-      const dist = Math.hypot(e.clientX - nodeClickStart.x, e.clientY - nodeClickStart.y);
-      if (dist < 6) {
-        if (canvasWireMode && onCanvasWireNodeClick?.(draggingNodeId)) {
-          // Handled wire reconnection / parallel connection on canvas
+    const handleWindowUp = (e: MouseEvent) => {
+      const sess = dragSessionRef.current;
+      dragSessionRef.current = null;
+      if (sess?.kind === 'node' && sess.nodeId) {
+        const dist = Math.hypot(e.clientX - sess.startClientX, e.clientY - sess.startClientY);
+        const cb = callbacksRef.current;
+        if (dist < 6) {
+          if (cb.canvasWireMode && cb.onCanvasWireNodeClick?.(sess.nodeId)) {
+            // Handled wire reconnection / parallel connection on canvas
+          } else {
+            cb.onOpenNodeConfig(sess.nodeId);
+          }
         } else {
-          onOpenNodeConfig(draggingNodeId);
-        }
-      } else {
-        const moved = currentScenario.nodes?.find((n) => n.id === draggingNodeId);
-        if (moved) {
-          onMoveNode(draggingNodeId, moved.x, moved.y, true);
+          const curZoom = zoomRef.current || 1;
+          const dx = (e.clientX - sess.startClientX) / curZoom;
+          const dy = (e.clientY - sess.startClientY) / curZoom;
+          const finalX = Math.max(20, Math.round(sess.initialX + dx));
+          const finalY = Math.max(20, Math.round(sess.initialY + dy));
+          cb.onMoveNode(sess.nodeId, finalX, finalY, true);
         }
       }
-    }
-    setIsDraggingCanvas(false);
-    setDraggingNodeId(null);
-    setNodeClickStart(null);
+      setIsDraggingCanvas(false);
+      setDraggingNodeId(null);
+    };
+
+    window.addEventListener('mousemove', handleWindowMove);
+    window.addEventListener('mouseup', handleWindowUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMove);
+      window.removeEventListener('mouseup', handleWindowUp);
+    };
+  }, [isDraggingCanvas, draggingNodeId]);
+
+  const handleCanvasMouseDown = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.workflow-node-card')) return;
+    dragSessionRef.current = {
+      kind: 'canvas',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      initialX: canvasOffset.x,
+      initialY: canvasOffset.y
+    };
+    setIsDraggingCanvas(true);
   };
 
   const handleNodeMouseDown = (e: React.MouseEvent, node: WorkflowNode) => {
     if ((e.target as HTMLElement).closest('button, input')) return;
     e.stopPropagation();
+    const safeX = toFiniteCoord(node.x, 0);
+    const safeY = toFiniteCoord(node.y, 0);
     onSelectNode(node.id);
+    dragSessionRef.current = {
+      kind: 'node',
+      nodeId: node.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      initialX: safeX,
+      initialY: safeY
+    };
     setDraggingNodeId(node.id);
-    setNodeClickStart({ x: e.clientX, y: e.clientY });
-    setNodeDragOffset({
-      clientX: e.clientX,
-      clientY: e.clientY,
-      initialX: node.x,
-      initialY: node.y
-    });
   };
 
   const commitTitleEdit = (nodeId: string) => {
@@ -252,8 +283,6 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
       <div
         ref={canvasRef}
         onMouseDown={handleCanvasMouseDown}
-        onMouseMove={handleCanvasMouseMove}
-        onMouseUp={handleCanvasMouseUp}
         onWheel={(e) => {
           setCanvasOffset((prev) => ({
             x: prev.x - (e.deltaX * 0.7) / zoom,
@@ -328,6 +357,18 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
           >
             <Maximize2 size={15} className="text-sky-600" />
           </button>
+
+          {onAutoLayout && (
+            <button
+              type="button"
+              onClick={onAutoLayout}
+              className="min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white border border-pink-200 text-slate-800 text-[14px] font-bold cursor-pointer flex items-center justify-center gap-1"
+              title="Выровнять карточки без наложений"
+            >
+              <LayoutGrid size={15} className="text-pink-600" />
+              <span className="hidden sm:inline">Выровнять</span>
+            </button>
+          )}
         </div>
 
         {/* Scaled & Translated Interactive World */}
@@ -348,7 +389,7 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
             const def = resolveNodeDef(node.type);
             const IconComp = def?.icon || Bot;
             const isSelected = selectedNodeId === node.id;
-            const isUnderDev = Boolean(node.isUnderDevelopment || node.type === 'ai_rewrite');
+            const isUnderDev = Boolean(node.isUnderDevelopment);
             const dynamicCost = getDynamicNodeCost(node, costs, currentScenario);
             const basicSubtitle = buildBasicNodeSubtitle(node, currentScenario, costs);
             const nodeRecord = dbTestResults?.[node.id];
@@ -363,19 +404,25 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
             );
             const isNodeDoneInRun = Boolean(stepProg?.status === 'done');
 
+            const safeX = toFiniteCoord(node.x, 0);
+            const safeY = toFiniteCoord(node.y, 0);
+            const isDraggingThis = draggingNodeId === node.id;
+
             return (
               <div
                 key={node.id}
                 id={`node-card-${node.id}`}
                 onMouseDown={(e) => handleNodeMouseDown(e, node)}
                 style={{
-                  left: `${node.x}px`,
-                  top: `${node.y}px`,
+                  left: `${safeX}px`,
+                  top: `${safeY}px`,
                   width: `${CANVAS_CARD_WIDTH}px`,
                   height: `${CANVAS_CARD_HEIGHT}px`,
-                  zIndex: isNodeRunning ? 15 : isSelected ? 10 : 2
+                  zIndex: isDraggingThis ? 35 : isNodeRunning ? 25 : isSelected ? 10 : 2 + nodeIdx
                 }}
-                className={`workflow-node-card absolute rounded-2xl border-2 transition-all cursor-pointer p-3 flex flex-col justify-between backdrop-blur-md shadow-md ${
+                className={`workflow-node-card absolute rounded-2xl border-2 cursor-pointer p-3 flex flex-col justify-between backdrop-blur-md shadow-md ${
+                  isDraggingThis ? 'cursor-grabbing shadow-2xl' : 'transition-[border-color,box-shadow]'
+                } ${
                   isNodeRunning
                     ? 'bg-gradient-to-r from-sky-100/95 via-pink-100/95 via-orange-100/95 via-pink-100/95 to-sky-100/95 border-pink-500 ring-4 ring-sky-400/70 shadow-2xl'
                     : isSelected
@@ -384,7 +431,10 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
                 } ${isUnderDev ? 'opacity-65 cursor-not-allowed' : ''}`}
               >
                 {/* Top Input Port */}
-                {node.type !== 'trigger_schedule' && node.type !== 'trigger_manual' && (
+                {node.type !== 'trigger_schedule' &&
+                  node.type !== 'trigger_manual' &&
+                  node.type !== 'trigger_telegram_webhook' &&
+                  node.type !== 'trigger_rss_feed' && (
                   <div
                     onClick={(e) => {
                       e.stopPropagation();
@@ -522,11 +572,21 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
                     >
                       <CheckCircle2 size={13} className="text-sky-600 shrink-0" />
                       {liveSummary.imageUrl && (
-                        <img
-                          src={liveSummary.imageUrl}
-                          alt=""
-                          className="w-5 h-5 rounded object-cover border border-pink-300 shrink-0"
-                        />
+                        liveSummary.isVideo ? (
+                          <video
+                            src={toBrowserMediaProxyUrl(liveSummary.imageUrl)}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-5 h-5 rounded object-cover border border-pink-300 shrink-0"
+                          />
+                        ) : (
+                          <img
+                            src={toBrowserMediaProxyUrl(liveSummary.imageUrl)}
+                            alt=""
+                            className="w-5 h-5 rounded object-cover border border-pink-300 shrink-0"
+                          />
+                        )
                       )}
                       <span className="truncate">{liveSummary.headline}</span>
                     </div>
@@ -616,12 +676,18 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
                         <Trash2 size={13} />
                       </button>
                     ) : (
-                      <div
-                        className="p-1.5 text-slate-400 cursor-not-allowed"
-                        title="Первый блок обязателен"
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenNodeConfig(node.id);
+                        }}
+                        className="p-1.5 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-pink-700 cursor-pointer"
+                        title="Заменить стартовый триггер"
+                        aria-label="Заменить стартовый триггер"
                       >
-                        <Lock size={13} />
-                      </div>
+                        <RefreshCw size={13} />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -645,7 +711,7 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
         const def = resolveNodeDef(node.type);
         const IconComp = def?.icon || Bot;
         const isSelected = selectedNodeId === node.id;
-        const isUnderDev = Boolean(node.isUnderDevelopment || node.type === 'ai_rewrite');
+        const isUnderDev = Boolean(node.isUnderDevelopment);
         const dynamicCost = getDynamicNodeCost(node, costs, currentScenario);
         const basicSubtitle = buildBasicNodeSubtitle(node, currentScenario, costs);
         const hasDbResult = Boolean(dbTestResults?.[node.id]);
@@ -759,12 +825,17 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
                     }}
                   />
                 ) : (
-                  <div
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400"
-                    title="Первый блок обязателен"
-                  >
-                    <Lock size={16} />
-                  </div>
+                  <ResponsiveActionBtn
+                    variant="outline"
+                    showLabelFrom="never"
+                    icon={<RefreshCw size={15} />}
+                    label="Заменить стартовый триггер"
+                    title="Заменить стартовый триггер (расписание, парсер, Rss или ручной старт)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenNodeConfig(node.id);
+                    }}
+                  />
                 )}
               </div>
             </div>
@@ -779,14 +850,25 @@ export const ScenarioCanvasAndList: React.FC<ScenarioCanvasAndListProps> = ({
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {listLiveSummary.imageUrl && (
-                    <img
-                      src={listLiveSummary.imageUrl}
-                      alt=""
-                      className="w-9 h-9 rounded-lg object-cover border border-pink-300 shrink-0"
-                    />
+                    listLiveSummary.isVideo ? (
+                      <video
+                        src={toBrowserMediaProxyUrl(listLiveSummary.imageUrl)}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-9 h-9 rounded-lg object-cover border border-pink-300 shrink-0"
+                      />
+                    ) : (
+                      <img
+                        src={toBrowserMediaProxyUrl(listLiveSummary.imageUrl)}
+                        alt=""
+                        className="w-9 h-9 rounded-lg object-cover border border-pink-300 shrink-0"
+                      />
+                    )
                   )}
                   <div className="min-w-0">
                     <div className="font-bold text-slate-900 truncate">
+                      {listLiveSummary.mediaLabel ? `[${listLiveSummary.mediaLabel}] ` : ''}
                       {listLiveSummary.headline}
                     </div>
                     {listLiveSummary.snippet && (

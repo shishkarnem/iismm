@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import SocialIcon from './SocialIcon';
-import { BRAND_ASSETS } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
 
 interface ChannelListProps {
@@ -979,7 +979,7 @@ export default function ChannelList({
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none bg-slate-50/70 font-semibold font-mono"
                     placeholder="@IIrkiBot"
                   />
-                  <div className="p-3.5 bg-slate-100 rounded-lg border border-dashed border-slate-200 flex items-center justify-center relative overflow-hidden h-14 bg-cover bg-center" style={{ backgroundImage: `url('${BRAND_ASSETS.heroScreenshot}')` }}>
+                  <div className="p-3.5 bg-slate-100 rounded-lg border border-dashed border-slate-200 flex items-center justify-center relative overflow-hidden h-14 bg-cover bg-center" style={{ backgroundImage: `url('${toBrowserMediaProxyUrl(BRAND_ASSETS.heroScreenshot) || BRAND_ASSETS.heroScreenshot}')` }}>
                     <span className="text-[14px] font-bold text-white border border-white/40 px-2 py-0.5 rounded bg-pink-500/60 select-none z-10 rotate-6 tracking-wide">{watermarkText || '@IIrkiBot'}</span>
                   </div>
                 </div>
@@ -1391,7 +1391,7 @@ export default function ChannelList({
                   <div className="flex items-center gap-3 mt-3">
                     <div className="w-10 h-10 rounded-xl overflow-hidden border border-pink-200 bg-white shrink-0 shadow-2xs flex items-center justify-center">
                       <img
-                        src={(channel as any).photoUrl || (channel as any).avatarUrl || `/api/channel-avatar/${encodeURIComponent((channel.username || channel.id || '').replace('@', ''))}`}
+                        src={toBrowserMediaProxyUrl((channel as any).photoUrl || (channel as any).avatarUrl) || `/api/channel-avatar/${encodeURIComponent((channel.username || channel.id || '').replace('@', ''))}`}
                         alt={channel.name}
                         className="w-full h-full object-cover"
                         onError={(e) => {

@@ -266,6 +266,7 @@ export class PostDomain {
       audioPerformer: row.audio_performer || '',
       protectContent: Boolean(row.protect_content),
       linkPreviewEnabled: row.link_preview_enabled !== 0 && row.link_preview_enabled !== false,
+      linkPreviewAboveText: row.link_preview_above_text === 1 || row.link_preview_above_text === true,
       includeTitleInPost: row.include_title_in_post === 1 || row.include_title_in_post === true,
       publishToSocialFeed,
       inlineButtons,
@@ -377,6 +378,7 @@ export class PostDomain {
       audio_performer: (newReq as any).audioPerformer || '',
       protect_content: (newReq as any).protectContent ? 1 : 0,
       link_preview_enabled: newReq.linkPreviewEnabled === false ? 0 : 1,
+      link_preview_above_text: newReq.linkPreviewAboveText === true ? 1 : 0,
       include_title_in_post: newReq.includeTitleInPost === true ? 1 : 0,
       inline_buttons_json: newReq.inlineButtons ? JSON.stringify(newReq.inlineButtons) : '[]',
       status: resolvedStatus,
@@ -817,6 +819,7 @@ export class PostDomain {
                 audioPerformer: row.audio_performer || '',
                 protectContent: Boolean(row.protect_content),
                 linkPreviewEnabled: row.link_preview_enabled !== 0 && row.link_preview_enabled !== false,
+                linkPreviewAboveText: row.link_preview_above_text === 1 || row.link_preview_above_text === true,
                 includeTitleInPost: row.include_title_in_post === 1 || row.include_title_in_post === true,
                 messageFormat: row.message_format || 'rich'
               };
@@ -968,6 +971,7 @@ export class PostDomain {
           audio_performer: (newPub as any).audioPerformer || existingPostRow?.audio_performer || '',
           protect_content: (newPub as any).protectContent !== undefined ? ((newPub as any).protectContent ? 1 : 0) : (existingPostRow?.protect_content || 0),
           link_preview_enabled: (newPub as any).linkPreviewEnabled !== undefined ? ((newPub as any).linkPreviewEnabled === false ? 0 : 1) : (existingPostRow?.link_preview_enabled ?? 1),
+          link_preview_above_text: (newPub as any).linkPreviewAboveText !== undefined ? ((newPub as any).linkPreviewAboveText === true ? 1 : 0) : (existingPostRow?.link_preview_above_text ?? 0),
           include_title_in_post: (newPub as any).includeTitleInPost !== undefined ? ((newPub as any).includeTitleInPost === true ? 1 : 0) : (existingPostRow?.include_title_in_post ?? 0),
           inline_buttons_json: btnsJson,
           signature: newPub.signature || existingPostRow?.signature || '',

@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { MarkdownRendererProps, getInlineButtonStyleClasses } from './markdownTypesAndUtils';
+import {
+  ImageLightboxModal,
+  LightboxImageItem,
+  MarkdownRendererProps,
+  getInlineButtonStyleClasses
+} from './markdownTypesAndUtils';
 import { renderMediaAttachment, renderRichMode, renderV2Mode } from './markdownRenderers';
 import { AttachmentKind, resolveRichExternalAttachmentDisplay } from '../../utils/formatting/richAttachmentPreviewSync';
 
@@ -14,8 +19,15 @@ export function MarkdownRenderer({
   attachmentUrls = [],
   inlineButtons = [],
   signature,
+  enableImageZoom = false,
+  onImageClick,
 }: MarkdownRendererProps) {
   const [slideshowIdxs, setSlideshowIdxs] = useState<Record<number, number>>({});
+  const [internalLightboxImage, setInternalLightboxImage] = useState<LightboxImageItem | null>(null);
+
+  const handleImageClick =
+    onImageClick ||
+    (enableImageZoom ? (url: string, alt?: string) => setInternalLightboxImage({ url, alt }) : undefined);
 
   const rawCleanText = (content || '').trim();
   const mediaList = attachmentUrls && attachmentUrls.length > 0 ? attachmentUrls : (attachmentUrl ? [attachmentUrl] : []);
@@ -28,7 +40,7 @@ export function MarkdownRenderer({
     );
   }
 
-  const hasStrictRichFeatures = /<details|<tg-collage|<tg-slideshow|<tg-button|<tg-document|<video|<audio|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|<table\b|<\/tg-(?:collage|slideshow|button|document)/i.test(content || '');
+  const hasStrictRichFeatures = /<details|<tg-collage|<tg-slideshow|<tg-button|<tg-document|<video|<audio|```tg-(?:video|gallery|buttons|collapse)\b|!\[.*?\]\s*\([^\)]+\)|\[[\u200B\s]*\]\s*\(https?:|<table\b|<\/tg-(?:collage|slideshow|button|document)/i.test(content || '');
   const hasAutoRichFeatures = hasStrictRichFeatures || /(?:^|\n)\s*#{1,6}\s+[^\s#]|\|:?---|(?:^|\n)\s*[-*]\s*\[[ xX]\]/i.test(content || '');
   const resolvedFormat: 'v2' | 'rich' =
     format === 'rich'
@@ -43,7 +55,7 @@ export function MarkdownRenderer({
     rawText = `${rawText}\n\n${signature.trim()}`;
   }
 
-  const hasImageOrMedia = /!\[.*?\]|\[[\u200B\s]*\]\s*\(https?:|<tg-collage|<tg-slideshow/i.test(rawText);
+  const hasImageOrMedia = /!\[.*?\]|\[[\u200B\s]*\]\s*\(https?:|<tg-collage|<tg-slideshow|```tg-(?:video|gallery)\b/i.test(rawText);
   const richExternalAttachment =
     resolvedFormat === 'rich'
       ? resolveRichExternalAttachmentDisplay({
@@ -64,27 +76,34 @@ export function MarkdownRenderer({
 
   return (
     <div className="space-y-3 font-sans leading-relaxed text-slate-800 tracking-normal select-text text-[14px]">
-      {showExternalMedia && renderMediaAttachment(externalMediaType, externalMediaUrls, isCompact)}
+      {showExternalMedia && renderMediaAttachment(externalMediaType, externalMediaUrls, isCompact, handleImageClick)}
 
       {rawCleanText && (
         <div className={`${resolvedFormat === 'rich' && isCompact && maxLines && !hasImageOrMedia ? `line-clamp-${maxLines}` : ''} space-y-2`}>
           {resolvedFormat === 'rich' ? (
-            renderRichMode(rawText, slideshowIdxs, (bIdx, nIdx) => setSlideshowIdxs(prev => ({ ...prev, [bIdx]: nIdx })), isCompact)
+            renderRichMode(rawText, slideshowIdxs, (bIdx, nIdx) => setSlideshowIdxs(prev => ({ ...prev, [bIdx]: nIdx })), isCompact, handleImageClick)
           ) : (
-            renderV2Mode(rawText, isCompact, maxLines)
+            renderV2Mode(rawText, isCompact, maxLines, handleImageClick)
           )}
         </div>
       )}
 
-      {inlineButtons && inlineButtons.length > 0 && (
+      {Array.isArray(inlineButtons) && inlineButtons.length > 0 && (
         <div className="pt-2.5 space-y-2 border-t border-pink-200/80">
-          {inlineButtons.map((row, rIdx) => (
-            <div
-              key={rIdx}
-              className="grid gap-2"
-              style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
-            >
-              {row.map((btn, bIdx) => {
+          {inlineButtons.map((rawRow, rIdx) => {
+            const row = Array.isArray(rawRow)
+              ? rawRow.filter(Boolean)
+              : rawRow && typeof rawRow === 'object'
+              ? [rawRow]
+              : [];
+            if (row.length === 0) return null;
+            return (
+              <div
+                key={rIdx}
+                className="grid gap-2"
+                style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
+              >
+                {row.map((btn, bIdx) => {
                 const colorClass = getInlineButtonStyleClasses((btn as any).style, (btn as any).color);
                 const hasUrl = Boolean(btn.url);
                 return (
@@ -106,9 +125,17 @@ export function MarkdownRenderer({
                   </a>
                 );
               })}
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
+      )}
+
+      {!onImageClick && enableImageZoom && (
+        <ImageLightboxModal
+          image={internalLightboxImage}
+          onClose={() => setInternalLightboxImage(null)}
+        />
       )}
     </div>
   );

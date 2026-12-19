@@ -137,31 +137,43 @@ export const AdminPricingAiSections: React.FC<AdminPricingAiSectionsProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             <NumberField
-              label="Модель 787 (базовая быстрая)"
+              label="829 🍌🍌🍌 (Nano Banana 3 · строго 1к)"
+              hint="Основная модель: чёткие русские тексты без капслока, плотный jpg и до 14 референсов"
+              value={pricing.imageModels.func_829 ?? 8}
+              onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_829: val } })}
+            />
+            <NumberField
+              label="787 Free (базовая быстрая)"
               hint="am/flux.2-klein-4b в конструкторе"
               value={pricing.imageModels.func_787}
               onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_787: val } })}
             />
             <NumberField
-              label="Модель 621 (стандартная без текста)"
-              hint="Основная генерация иллюстраций"
+              label="621 Grok (стандартная без текста)"
+              hint="Генерация иллюстраций без референсов"
               value={pricing.imageModels.func_621}
               onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_621: val } })}
             />
             <NumberField
-              label="Модель 784 (кириллица и инфографика)"
-              hint="Текст на русском и до 4 референсов"
-              value={pricing.imageModels.func_784}
-              onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_784: val } })}
+              label="826 Flux (1к · low · png · до 10 референсов)"
+              hint="Картинки с небольшим текстом и точным промптом на русском"
+              value={pricing.imageModels.func_826}
+              onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_826: val } })}
             />
             <NumberField
-              label="Модель 791 (флагман, до 16 референсов)"
+              label="818 Muse (текст, правки, до 10 фото)"
+              hint="Комиксы, карусели, надписи на русском, WebP ~2.5 Мп"
+              value={pricing.imageModels.func_818}
+              onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_818: val } })}
+            />
+            <NumberField
+              label="791 GPT (флагман, до 16 референсов)"
               hint="Студийная композиция и карусели"
               value={pricing.imageModels.func_791}
               onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_791: val } })}
             />
             <NumberField
-              label="Быстрая генерация обложек (legacy 621)"
+              label="Быстрая генерация обложек (621 Grok)"
               hint="Маршрут /api/protalk/generate-image"
               value={pricing.imageModels.legacyGenerateImage}
               onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, legacyGenerateImage: val } })}
@@ -229,6 +241,18 @@ export const AdminPricingAiSections: React.FC<AdminPricingAiSectionsProps> = ({
               hint="Блок rich_split_parts в ИИ-режиме"
               value={pricing.scenarioAi.richSplitAi}
               onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, richSplitAi: val } })}
+            />
+            <NumberField
+              label="Нейро-отбор лучшей статьи из Rss"
+              hint="Анализ свежих постов фида в триггере Rss"
+              value={pricing.scenarioAi.rssAiSelectBest ?? 2}
+              onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, rssAiSelectBest: val } })}
+            />
+            <NumberField
+              label="Переделка формата поста (v2 / Rich)"
+              hint="Принудительное преобразование стиля без рерайта"
+              value={pricing.scenarioAi.formatConvertAi ?? 1}
+              onChange={(val) => onChange({ ...pricing, scenarioAi: { ...pricing.scenarioAi, formatConvertAi: val } })}
             />
           </div>
         </div>

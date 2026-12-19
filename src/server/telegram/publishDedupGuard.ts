@@ -19,6 +19,7 @@ export interface EntitySlotClaimParams {
   channelKey?: string;
   contentHash?: string;
   staleProcessingMs?: number;
+  allowAfterAmbiguousTimeout?: boolean;
 }
 
 export interface ContentGuardParams {
@@ -33,6 +34,7 @@ export interface ContentGuardParams {
   entityId?: string;
   isTest?: boolean;
   windowMs?: number;
+  allowAfterAmbiguousTimeout?: boolean;
 }
 
 export interface DedupClaimResult {
@@ -49,7 +51,7 @@ const DEFAULT_STALE_PROCESSING_MS = 5 * 60 * 1000;
 const MEMORY_RETENTION_MS = 60 * 60 * 1000;
 
 const inFlightMemoryKeys = new Set<string>();
-const recentMemoryKeys = new Map<string, { atMs: number; status: 'processing' | 'sent' }>();
+const recentMemoryKeys = new Map<string, { atMs: number; status: 'processing' | 'sent' | 'ambiguous_timeout' }>();
 const mutexQueues = new Map<string, Promise<unknown>>();
 let dedupTableReadyPromise: Promise<void> | null = null;
 
@@ -298,6 +300,9 @@ export async function acquireEntityPublishSlot(
       if (memRec.status === 'sent') {
         return { claimed: false, dedupKey, channelKey, reason: 'already_sent_memory' };
       }
+      if (memRec.status === 'ambiguous_timeout' && !params.allowAfterAmbiguousTimeout) {
+        return { claimed: false, dedupKey, channelKey, reason: 'ambiguous_timeout_memory' };
+      }
       if (memRec.status === 'processing' && nowMs - memRec.atMs < staleMs) {
         return { claimed: false, dedupKey, channelKey, reason: 'processing_memory' };
       }
@@ -318,6 +323,12 @@ export async function acquireEntityPublishSlot(
         if (st === 'sent') {
           recentMemoryKeys.set(dedupKey, { atMs: ts || nowMs, status: 'sent' });
           return { claimed: false, dedupKey, channelKey, reason: 'already_sent_local_db' };
+        }
+        if (st === 'ambiguous_timeout') {
+          recentMemoryKeys.set(dedupKey, { atMs: ts || nowMs, status: 'ambiguous_timeout' });
+          if (!params.allowAfterAmbiguousTimeout) {
+            return { claimed: false, dedupKey, channelKey, reason: 'ambiguous_timeout_local_db' };
+          }
         }
         if (st === 'processing' && nowMs - ts < staleMs) {
           return { claimed: false, dedupKey, channelKey, reason: 'processing_local_db' };
@@ -363,21 +374,37 @@ export async function acquireEntityPublishSlot(
           recentMemoryKeys.set(dedupKey, { atMs: ts || nowMs, status: 'sent' });
           return { claimed: false, dedupKey, channelKey, reason: 'already_sent_pg' };
         }
-        if (st !== 'processing' || nowMs - ts < staleMs) {
+        if (st === 'ambiguous_timeout') {
+          recentMemoryKeys.set(dedupKey, { atMs: ts || nowMs, status: 'ambiguous_timeout' });
+          if (!params.allowAfterAmbiguousTimeout) {
+            return { claimed: false, dedupKey, channelKey, reason: 'ambiguous_timeout_pg' };
+          }
+          const retryTakeOver = await pgQuery<{ dedup_key: string }>(
+            `UPDATE telegram_publish_dedup
+             SET status = 'processing', created_at_ms = $1, updated_at = $2
+             WHERE dedup_key = $3 AND status = 'ambiguous_timeout'
+             RETURNING dedup_key`,
+            [nowMs, nowIso, dedupKey],
+            { safeMode: false, retries: 1 }
+          );
+          if ((retryTakeOver.rows || []).length === 0) {
+            return { claimed: false, dedupKey, channelKey, reason: 'ambiguous_takeover_lost' };
+          }
+        } else if (st !== 'processing' || nowMs - ts < staleMs) {
           return { claimed: false, dedupKey, channelKey, reason: 'processing_pg' };
-        }
-
-        // Recover stale crashed 'processing' row only
-        const takeOverRes = await pgQuery<{ dedup_key: string }>(
-          `UPDATE telegram_publish_dedup
-           SET created_at_ms = $1, updated_at = $2
-           WHERE dedup_key = $3 AND status = 'processing' AND created_at_ms < $4
-           RETURNING dedup_key`,
-          [nowMs, nowIso, dedupKey, nowMs - staleMs],
-          { safeMode: false, retries: 1 }
-        );
-        if ((takeOverRes.rows || []).length === 0) {
-          return { claimed: false, dedupKey, channelKey, reason: 'stale_takeover_lost' };
+        } else {
+          // Recover stale crashed 'processing' row only
+          const takeOverRes = await pgQuery<{ dedup_key: string }>(
+            `UPDATE telegram_publish_dedup
+             SET created_at_ms = $1, updated_at = $2
+             WHERE dedup_key = $3 AND status = 'processing' AND created_at_ms < $4
+             RETURNING dedup_key`,
+            [nowMs, nowIso, dedupKey, nowMs - staleMs],
+            { safeMode: false, retries: 1 }
+          );
+          if ((takeOverRes.rows || []).length === 0) {
+            return { claimed: false, dedupKey, channelKey, reason: 'stale_takeover_lost' };
+          }
         }
       }
     } catch (pgErr: any) {
@@ -456,12 +483,20 @@ export async function acquireContentChannelGuard(
     }
     for (const [key, rec] of recentMemoryKeys.entries()) {
       if (key.startsWith(memPrefix) && rec.atMs >= minTs) {
+        if (rec.status === 'ambiguous_timeout' && params.allowAfterAmbiguousTimeout) {
+          continue;
+        }
         return {
           claimed: false,
           dedupKey,
           channelKey,
           contentHash,
-          reason: rec.status === 'sent' ? 'content_recently_sent_memory' : 'content_processing_memory'
+          reason:
+            rec.status === 'sent'
+              ? 'content_recently_sent_memory'
+              : rec.status === 'ambiguous_timeout'
+              ? 'content_ambiguous_timeout_memory'
+              : 'content_processing_memory'
         };
       }
     }
@@ -473,18 +508,22 @@ export async function acquireContentChannelGuard(
         `SELECT dedup_key, status, created_at_ms
          FROM telegram_publish_dedup
          WHERE channel_key = ? AND content_hash = ? AND created_at_ms >= ?
-         ORDER BY created_at_ms DESC LIMIT 1`
+         ORDER BY created_at_ms DESC LIMIT 5`
       );
       stmt.bind([channelKey, contentHash, minTs]);
-      if (stmt.step()) {
+      while (stmt.step()) {
         const row: any = stmt.getAsObject();
+        const st = String(row.status || '').toLowerCase();
+        if (st === 'ambiguous_timeout' && params.allowAfterAmbiguousTimeout) {
+          continue;
+        }
         stmt.free();
         return {
           claimed: false,
           dedupKey: String(row.dedup_key || dedupKey),
           channelKey,
           contentHash,
-          reason: `content_duplicate_local_${row.status}`
+          reason: `content_duplicate_local_${st}`
         };
       }
       stmt.free();
@@ -496,22 +535,31 @@ export async function acquireContentChannelGuard(
         `SELECT dedup_key, status, created_at_ms
          FROM telegram_publish_dedup
          WHERE channel_key = $1 AND content_hash = $2 AND created_at_ms >= $3
-         ORDER BY created_at_ms DESC LIMIT 1`,
+         ORDER BY created_at_ms DESC LIMIT 5`,
         [channelKey, contentHash, minTs],
         { safeMode: false, retries: 1 }
       );
-      if ((dupRes.rows || []).length > 0) {
-        const hit = dupRes.rows[0];
+      for (const hit of dupRes.rows || []) {
+        const hitStatus = String(hit.status || '').toLowerCase();
+        const mappedMemStatus: 'processing' | 'sent' | 'ambiguous_timeout' =
+          hitStatus === 'sent'
+            ? 'sent'
+            : hitStatus === 'ambiguous_timeout'
+            ? 'ambiguous_timeout'
+            : 'processing';
         recentMemoryKeys.set(String(hit.dedup_key), {
           atMs: Number(hit.created_at_ms || nowMs),
-          status: hit.status === 'sent' ? 'sent' : 'processing'
+          status: mappedMemStatus
         });
+        if (hitStatus === 'ambiguous_timeout' && params.allowAfterAmbiguousTimeout) {
+          continue;
+        }
         return {
           claimed: false,
           dedupKey: String(hit.dedup_key),
           channelKey,
           contentHash,
-          reason: `content_duplicate_pg_${hit.status}`
+          reason: `content_duplicate_pg_${hitStatus}`
         };
       }
 
@@ -581,7 +629,7 @@ export async function finalizePublishDedup(
 
   for (const key of uniqueKeys) {
     try {
-      if (outcome === 'sent' || outcome === 'ambiguous_timeout') {
+      if (outcome === 'sent') {
         const prev = recentMemoryKeys.get(key);
         recentMemoryKeys.set(key, { atMs: prev?.atMs || nowMs, status: 'sent' });
 
@@ -592,6 +640,21 @@ export async function finalizePublishDedup(
 
         await pgQuery(
           `UPDATE telegram_publish_dedup SET status = 'sent', message_id = COALESCE($1, message_id), updated_at = $2 WHERE dedup_key = $3`,
+          [messageId || null, nowIso, key],
+          { safeMode: false, retries: 1 }
+        ).catch(() => null);
+      } else if (outcome === 'ambiguous_timeout') {
+        const prev = recentMemoryKeys.get(key);
+        if (prev?.status === 'sent') continue;
+        recentMemoryKeys.set(key, { atMs: prev?.atMs || nowMs, status: 'ambiguous_timeout' });
+
+        await runLocalDedupSql(
+          `UPDATE telegram_publish_dedup SET status = 'ambiguous_timeout', message_id = COALESCE($1, message_id), updated_at = $2 WHERE dedup_key = $3 AND status <> 'sent'`,
+          [messageId || null, nowIso, key]
+        );
+
+        await pgQuery(
+          `UPDATE telegram_publish_dedup SET status = 'ambiguous_timeout', message_id = COALESCE($1, message_id), updated_at = $2 WHERE dedup_key = $3 AND status <> 'sent'`,
           [messageId || null, nowIso, key],
           { safeMode: false, retries: 1 }
         ).catch(() => null);

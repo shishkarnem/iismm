@@ -32,13 +32,17 @@ export function parseRichBlocks(text: string): ParsedRichBlock[] {
 
     if (trimmedLine.startsWith('<details') || trimmedLine.includes('<details')) {
       const detailsLines = [rawLine];
-      i++;
-      while (i < lines.length) {
-        detailsLines.push(lines[i]);
-        if (lines[i].includes('</details>')) {
+      if (!trimmedLine.toLowerCase().includes('</details>')) {
+        i++;
+        while (i < lines.length) {
+          detailsLines.push(lines[i]);
+          if (lines[i].toLowerCase().includes('</details>')) {
+            i++;
+            break;
+          }
           i++;
-          break;
         }
+      } else {
         i++;
       }
       const fullDetailsText = detailsLines.join('\n');
@@ -55,13 +59,17 @@ export function parseRichBlocks(text: string): ParsedRichBlock[] {
 
     if (trimmedLine.startsWith('<blockquote') || trimmedLine.includes('<blockquote')) {
       const quoteLines = [rawLine];
-      i++;
-      while (i < lines.length) {
-        quoteLines.push(lines[i]);
-        if (lines[i].includes('</blockquote>')) {
+      if (!trimmedLine.toLowerCase().includes('</blockquote>')) {
+        i++;
+        while (i < lines.length) {
+          quoteLines.push(lines[i]);
+          if (lines[i].toLowerCase().includes('</blockquote>')) {
+            i++;
+            break;
+          }
           i++;
-          break;
         }
+      } else {
         i++;
       }
       const fullQuoteText = quoteLines.join('\n');
@@ -166,53 +174,98 @@ export function parseRichBlocks(text: string): ParsedRichBlock[] {
 
     if (trimmedLine.startsWith('<tg-collage') || trimmedLine.includes('<tg-collage')) {
       const collageLines = [rawLine];
-      i++;
-      while (i < lines.length) {
-        collageLines.push(lines[i]);
-        if (lines[i].includes('</tg-collage>')) {
+      if (!trimmedLine.toLowerCase().includes('</tg-collage>')) {
+        i++;
+        while (i < lines.length) {
+          collageLines.push(lines[i]);
+          if (lines[i].toLowerCase().includes('</tg-collage>')) {
+            i++;
+            break;
+          }
           i++;
-          break;
         }
+      } else {
         i++;
       }
       const collageText = collageLines.join('\n');
       const mediaUrls: string[] = [];
+      const mediaAlts: string[] = [];
       for (const m of collageText.matchAll(/!\[(.*?)\]\((.*?)\)/g)) {
-        if (m[2]?.trim()) mediaUrls.push(m[2].trim());
+        if (m[2]?.trim()) {
+          mediaUrls.push(m[2].trim());
+          mediaAlts.push((m[1] || '').trim());
+        }
       }
       for (const m of collageText.matchAll(/<video\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) {
-        if (m[1]?.trim() && !mediaUrls.includes(m[1].trim())) mediaUrls.push(m[1].trim());
+        if (m[1]?.trim() && !mediaUrls.includes(m[1].trim())) {
+          mediaUrls.push(m[1].trim());
+          mediaAlts.push('');
+        }
       }
-      blocks.push({ type: 'collage', urls: mediaUrls });
+      blocks.push({ type: 'collage', urls: mediaUrls, alts: mediaAlts });
       continue;
     }
 
     if (trimmedLine.startsWith('<tg-slideshow') || trimmedLine.includes('<tg-slideshow')) {
       const slideshowLines = [rawLine];
-      i++;
-      while (i < lines.length) {
-        slideshowLines.push(lines[i]);
-        if (lines[i].includes('</tg-slideshow>')) {
+      if (!trimmedLine.toLowerCase().includes('</tg-slideshow>')) {
+        i++;
+        while (i < lines.length) {
+          slideshowLines.push(lines[i]);
+          if (lines[i].toLowerCase().includes('</tg-slideshow>')) {
+            i++;
+            break;
+          }
           i++;
-          break;
         }
+      } else {
         i++;
       }
       const slideshowText = slideshowLines.join('\n');
       const mediaUrls: string[] = [];
+      const mediaAlts: string[] = [];
       for (const m of slideshowText.matchAll(/!\[(.*?)\]\((.*?)\)/g)) {
-        if (m[2]?.trim()) mediaUrls.push(m[2].trim());
+        if (m[2]?.trim()) {
+          mediaUrls.push(m[2].trim());
+          mediaAlts.push((m[1] || '').trim());
+        }
       }
       for (const m of slideshowText.matchAll(/<video\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) {
-        if (m[1]?.trim() && !mediaUrls.includes(m[1].trim())) mediaUrls.push(m[1].trim());
+        if (m[1]?.trim() && !mediaUrls.includes(m[1].trim())) {
+          mediaUrls.push(m[1].trim());
+          mediaAlts.push('');
+        }
       }
-      blocks.push({ type: 'slideshow', urls: mediaUrls });
+      blocks.push({ type: 'slideshow', urls: mediaUrls, alts: mediaAlts });
       continue;
     }
 
     if (trimmedLine.startsWith('```')) {
       const extracted = extractClosedCodeFence(lines, i);
       if (extracted) {
+        const fenceLang = String(extracted.lang || '').trim().toLowerCase();
+        if (
+          fenceLang === 'tg-video' ||
+          fenceLang === 'tg-gallery' ||
+          fenceLang === 'tg-buttons' ||
+          fenceLang === 'tg-collapse'
+        ) {
+          try {
+            const parsed = JSON.parse(extracted.code.trim());
+            if (fenceLang === 'tg-video') blocks.push({ type: 'tg_video', item: parsed });
+            else if (fenceLang === 'tg-gallery') blocks.push({ type: 'tg_gallery', items: Array.isArray(parsed) ? parsed : [] });
+            else if (fenceLang === 'tg-buttons') blocks.push({ type: 'tg_buttons', rows: Array.isArray(parsed) ? parsed : [] });
+            else blocks.push({ type: 'tg_collapse', data: parsed });
+
+            if (extracted.trailingLine) {
+              lines[extracted.nextIndex - 1] = extracted.trailingLine;
+              i = extracted.nextIndex - 1;
+            } else {
+              i = extracted.nextIndex;
+            }
+            continue;
+          } catch {}
+        }
         blocks.push({ type: 'codeblock', code: extracted.code, lang: extracted.lang });
         if (extracted.trailingLine) {
           lines[extracted.nextIndex - 1] = extracted.trailingLine;
@@ -222,6 +275,12 @@ export function parseRichBlocks(text: string): ParsedRichBlock[] {
         }
         continue;
       }
+    }
+
+    if (/^---+$/.test(trimmedLine)) {
+      blocks.push({ type: 'hr' });
+      i++;
+      continue;
     }
 
     if (trimmedLine.startsWith('$$')) {
@@ -386,6 +445,7 @@ export function parseRichBlocks(text: string): ParsedRichBlock[] {
           nextTrimmed.startsWith('![](') ||
           /^\[[\u200B\s]*\]\(https?:/.test(nextTrimmed) ||
           nextTrimmed.startsWith('#') ||
+          /^---+$/.test(nextTrimmed) ||
           nextTrimmed.startsWith('<details') ||
           nextTrimmed.startsWith('<blockquote') ||
           nextTrimmed.startsWith('<tg-collage') ||
@@ -455,6 +515,19 @@ export function parseV2Blocks(text: string): V2Block[] {
     if (trimmed.startsWith('```')) {
       const extracted = extractClosedCodeFence(lines, i);
       if (extracted) {
+        if (String(extracted.lang || '').trim().toLowerCase() === 'tg-collapse') {
+          try {
+            const parsed = JSON.parse(extracted.code.trim());
+            blocks.push({ type: 'expandable_quote', content: String(parsed?.markdown || '') });
+            if (extracted.trailingLine) {
+              lines[extracted.nextIndex - 1] = extracted.trailingLine;
+              i = extracted.nextIndex - 1;
+            } else {
+              i = extracted.nextIndex;
+            }
+            continue;
+          } catch {}
+        }
         blocks.push({ type: 'codeblock', code: extracted.code, lang: extracted.lang });
         if (extracted.trailingLine) {
           lines[extracted.nextIndex - 1] = extracted.trailingLine;

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { 
   X, 
   Search, 
@@ -236,7 +236,7 @@ export default function ForwardMessageModal({
               {message.images.map((img, idx) => (
                 <img 
                   key={idx} 
-                  src={img} 
+                  src={toBrowserMediaProxyUrl(img) || img} 
                   alt="attached" 
                   className="w-12 h-12 rounded-xl object-cover border border-pink-200 shrink-0" 
                 />
@@ -314,7 +314,7 @@ export default function ForwardMessageModal({
                     {/* Avatar */}
                     <div className="relative shrink-0">
                       <img 
-                        src={chat.avatar} 
+                        src={toBrowserMediaProxyUrl(chat.avatar) || chat.avatar} 
                         alt={chat.name} 
                         className="w-10 h-10 rounded-full object-cover border border-pink-300" 
                       />

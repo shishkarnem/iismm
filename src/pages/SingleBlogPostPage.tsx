@@ -13,6 +13,7 @@ import {
 import { PostCardRenderer, BlogPostData } from '../components/PostCardRenderer';
 import { getOrCreateGuestUser } from '../utils/guestUser';
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
+import { AcademyHelpButton } from '../components/academy/AcademyHelpModal';
 
 interface SingleBlogPostPageProps {
   slugOrId: string;
@@ -144,6 +145,12 @@ export const SingleBlogPostPage: React.FC<SingleBlogPostPageProps> = ({
             <Share2 className="w-4 h-4" />
             <span className="hidden sm:inline">ВКонтакте</span>
           </button>
+
+          <AcademyHelpButton
+            sectionSlug="social-chats"
+            articleId="acad_social_1"
+            onNavigate={onNavigate}
+          />
         </div>
       </div>
 

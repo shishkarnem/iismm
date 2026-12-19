@@ -122,8 +122,19 @@ const LEGACY_FILE_KEY_MAP: Record<string, string> = {
  */
 export function normalizeProTalkMediaUrl(rawUrl?: string | null): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
   if (!trimmed) return '';
+
+  // Unwrap any legacy or stored /api/media-proxy?url=... wrapper back to the direct URL
+  const proxyMatch = trimmed.match(/^(?:https?:\/\/[^/]+)?\/api\/media-proxy\?(.+)$/i);
+  if (proxyMatch) {
+    try {
+      const unwrapped = new URLSearchParams(proxyMatch[1]).get('url');
+      if (unwrapped && unwrapped.trim()) {
+        trimmed = unwrapped.trim();
+      }
+    } catch {}
+  }
 
   if (/og-hero-preview\.png(\?|$)/i.test(trimmed)) return BRAND_ASSETS.socialLight;
   if (/og-hero-preview\.jpg(\?|$)/i.test(trimmed)) return BRAND_ASSETS.heroScreenshot;
@@ -231,3 +242,102 @@ export async function uploadFileDirectlyToProTalkTgf(
   }
   return normalizeProTalkMediaUrl(url);
 }
+
+const FAILED_MEDIA_STORAGE_KEY = 'iismm-media-failed-v1';
+const failedProTalkMediaUrls = new Set<string>();
+
+try {
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    const raw = window.sessionStorage.getItem(FAILED_MEDIA_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item) {
+            failedProTalkMediaUrls.add(item);
+          }
+        }
+      }
+    }
+  }
+} catch {}
+
+export function markProTalkMediaUrlFailed(rawUrl?: string | null): void {
+  if (!rawUrl || typeof rawUrl !== 'string') return;
+  const normalized = normalizeProTalkMediaUrl(rawUrl) || rawUrl.trim();
+  if (!normalized) return;
+  failedProTalkMediaUrls.add(normalized);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const trimmedList = Array.from(failedProTalkMediaUrls).slice(-300);
+      window.sessionStorage.setItem(FAILED_MEDIA_STORAGE_KEY, JSON.stringify(trimmedList));
+    }
+  } catch {}
+}
+
+export function isProTalkMediaUrlFailed(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const normalized = normalizeProTalkMediaUrl(rawUrl) || rawUrl.trim();
+  return failedProTalkMediaUrls.has(normalized);
+}
+
+/**
+ * Converts a media URL for browser DOM playback/display so ProTalk CDN timeouts
+ * (`file.pro-talk.ru` / `s3f` / `tgf`) are streamed via `/api/media-proxy` instead
+ * of failing in the browser, while leaving data:/blob:/local paths untouched.
+ */
+export function toBrowserMediaProxyUrl(
+  rawUrl?: string | null,
+  options?: { silent?: boolean; fallbackUrl?: string; forceProxy?: boolean }
+): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  const fallbackTrimmed = typeof options?.fallbackUrl === 'string' ? options.fallbackUrl.trim() : '';
+
+  const resolveSingle = (candidate: string): string => {
+    if (!candidate) return '';
+    const useSilent = options?.silent !== false;
+
+    if (
+      candidate.startsWith('data:') ||
+      candidate.startsWith('blob:') ||
+      candidate.startsWith('tg://')
+    ) {
+      return candidate;
+    }
+
+    const normalized = normalizeProTalkMediaUrl(candidate) || candidate;
+
+    if (normalized.startsWith('/') && !normalized.startsWith('//')) {
+      return normalized;
+    }
+
+    // Keep direct permanent ProTalk TGF URLs directly as https://file.pro-talk.ru/tgf/...
+    if (!options?.forceProxy && /^https?:\/\/file\.pro-talk\.ru\/tgf\//i.test(normalized)) {
+      return normalized;
+    }
+
+    if (/^https?:\/\//i.test(normalized)) {
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        const sameOriginPrefix = `${window.location.origin}/`;
+        if (normalized.startsWith(sameOriginPrefix) && !normalized.includes('/file/')) {
+          return normalized;
+        }
+      }
+      return `/api/media-proxy?url=${encodeURIComponent(normalized)}${useSilent ? '&silent=1' : ''}`;
+    }
+
+    return normalized;
+  };
+
+  if (!trimmed) {
+    return fallbackTrimmed ? resolveSingle(fallbackTrimmed) : '';
+  }
+
+  const normalizedPrimary = normalizeProTalkMediaUrl(trimmed) || trimmed;
+  if (fallbackTrimmed && failedProTalkMediaUrls.has(normalizedPrimary)) {
+    return resolveSingle(fallbackTrimmed);
+  }
+
+  return resolveSingle(trimmed);
+}
+

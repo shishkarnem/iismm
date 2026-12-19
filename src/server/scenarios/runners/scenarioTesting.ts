@@ -1,5 +1,6 @@
+import crypto from 'crypto';
 import { DB } from '../../db';
-import { getPgDB, savePgDB } from '../../db/postgres';
+import { flushPendingPgWrites, getPgDB, normalizeUserId, savePgDB } from '../../db/postgres';
 import { addTransactionWithBalanceUpdate } from '../../db/transactionsTable';
 import { getUserByIdFromDb } from '../../db/usersTable';
 import {
@@ -7,7 +8,16 @@ import {
   saveScenarioTestResultsInDb,
   ScenarioNodeTestRecord
 } from '../../db/sceneriesTable';
+import {
+  chargeDirectAtomicIirky,
+  formatScenarioBalanceLine,
+  getLiveUserBalancePg,
+  withUserBillingLock
+} from '../../billing/atomicIirkyLedger';
+import type { SyncedUserBalanceSnapshot } from '../../billing/billingSyncHelper';
+import { resolveUserTelegramId } from '../../billing/balanceTelegramNotify';
 import { sendPrivateTelegramNotification } from '../../telegram';
+import { buildActionDedupHash, buildTelegramCabinetButtons } from '../../notifications/hourlyDedupGuard';
 import {
   resolveImageNodeFnMode,
   computeSingleNodeExecutionCost,
@@ -116,13 +126,14 @@ export async function executeScenarioTestAndPersist(params: {
   context?: Record<string, any>;
   userId?: string;
   telegramId?: number;
+  skipBillingCharge?: boolean;
   onEvent?: (evt: Record<string, any>) => void;
   signal?: AbortSignal;
 }) {
   const onEvent = params.onEvent;
   const signal = params.signal;
   throwIfAborted(signal);
-  const cleanUserId = params.userId ? String(params.userId) : '16926299042';
+  const cleanUserId = normalizeUserId(params.userId ? String(params.userId) : '16926299042');
   const testMode: 'single' | 'chain' = params.testMode === 'chain' ? 'chain' : 'single';
   const sqlDb = await getPgDB();
   const settings = DB.getSettings();
@@ -181,15 +192,19 @@ export async function executeScenarioTestAndPersist(params: {
       : 'v2';
   const estimatedTotalCost = nodesToExecute.reduce(
     (sum, n) =>
-      sum + computeSingleNodeExecutionCost(n.type, n.config, settings, savedSplitCount, scenarioFmt),
+      sum + computeSingleNodeExecutionCost(n.type, n.config, settings, savedSplitCount, scenarioFmt, nodes),
     0
   );
 
   const user =
-    DB.getUsers().find((u) => u.id === cleanUserId) ||
-    DB.getUsers().find((u) => u.role === 'admin');
-  const dbUser = getUserByIdFromDb(sqlDb, String(user?.id || cleanUserId));
-  const liveUserBalance = dbUser
+    DB.getUserById(cleanUserId) ||
+    DB.getUsers().find(
+      (u) => u.id === cleanUserId || (params.telegramId && u.telegramId === Number(params.telegramId))
+    ) ||
+    (!params.userId ? DB.getUsers().find((u) => u.role === 'admin') : undefined);
+  const targetUid = normalizeUserId(String(user?.id || cleanUserId));
+  const dbUser = getUserByIdFromDb(sqlDb, targetUid);
+  const localUserBalance = dbUser
     ? Math.max(
         0,
         Number(dbUser.balance_pay || 0) +
@@ -199,7 +214,15 @@ export async function executeScenarioTestAndPersist(params: {
           Number(dbUser.balance_admin || 0)
       )
     : (user?.balance || 0);
-  if (estimatedTotalCost > 0 && (dbUser || user) && liveUserBalance < estimatedTotalCost) {
+  const livePgRes = await getLiveUserBalancePg(targetUid).catch(() => null);
+  const liveUserBalance = livePgRes?.found ? livePgRes.balance : localUserBalance;
+
+  if (
+    !params.skipBillingCharge &&
+    estimatedTotalCost > 0 &&
+    (livePgRes?.found || dbUser || user) &&
+    liveUserBalance < estimatedTotalCost
+  ) {
     const err = new Error(
       `Недостаточно Иирок для тестирования! Стоимость: ${estimatedTotalCost} Иирок, ваш баланс: ${liveUserBalance} Иирок.`
     ) as any;
@@ -242,7 +265,7 @@ export async function executeScenarioTestAndPersist(params: {
       activeScenario?.category ||
       params.context?.category ||
       'Технологии и нейросети',
-    messageFormat: activeScenario?.messageFormat || 'v2',
+    messageFormat: activeScenario?.messageFormat || 'auto',
     telegramId: params.telegramId,
     targetChannels: initialChannels,
     timezone: initialTimezone,
@@ -274,6 +297,14 @@ export async function executeScenarioTestAndPersist(params: {
       if (saved.title) runningContext.title = saved.title;
       if (saved.category && !configuredUpCat) runningContext.category = saved.category;
       if (saved.text) runningContext.text = saved.text;
+      if (saved.parsedText) {
+        runningContext.parsedText = saved.parsedText;
+        if (!runningContext.text) runningContext.text = saved.parsedText;
+      }
+      if (saved.sourceUrl) runningContext.sourceUrl = saved.sourceUrl;
+      if (saved.postUrl) runningContext.postUrl = saved.postUrl;
+      if (upNode.type === 'trigger_rss_feed') runningContext.parsedFromRssFeed = true;
+      if (saved.detectedFormat) runningContext.detectedFormat = saved.detectedFormat;
       if (saved.imagePrompt || saved.prompt) {
         runningContext.imagePrompt = saved.imagePrompt || saved.prompt;
       }
@@ -283,6 +314,12 @@ export async function executeScenarioTestAndPersist(params: {
       } else if (Array.isArray(saved.attachmentUrls) && saved.attachmentUrls.length > 0) {
         runningContext.imageUrls = saved.attachmentUrls;
         runningContext.attachmentUrls = saved.attachmentUrls;
+      }
+      if (Array.isArray(saved.generatedImageUrls) && saved.generatedImageUrls.length > 0) {
+        runningContext.generatedImageUrls = saved.generatedImageUrls;
+      }
+      if (Array.isArray(saved.mediaItems) && saved.mediaItems.length > 0) {
+        runningContext.mediaItems = saved.mediaItems;
       }
       if (Array.isArray(saved.parts) && saved.parts.length > 0) {
         runningContext.parts = saved.parts;
@@ -300,11 +337,16 @@ export async function executeScenarioTestAndPersist(params: {
       if (saved.linkPreviewEnabled !== undefined) {
         runningContext.linkPreviewEnabled = saved.linkPreviewEnabled;
       }
+      if (saved.linkPreviewAboveText !== undefined) {
+        runningContext.linkPreviewAboveText = Boolean(saved.linkPreviewAboveText);
+      }
       if (saved.includeTitleInPost !== undefined) {
         runningContext.includeTitleInPost = false;
       }
       if (saved.signature) runningContext.signature = saved.signature;
       if (saved.inlineButtons) runningContext.inlineButtons = saved.inlineButtons;
+      if (saved.outputFormatMode) runningContext.targetFormatOverride = saved.outputFormatMode;
+      if (saved.targetFormatOverride) runningContext.targetFormatOverride = saved.targetFormatOverride;
       if (saved.messageFormat) runningContext.messageFormat = saved.messageFormat;
       if (saved.richAssembled) runningContext.richAssembled = true;
     });
@@ -461,6 +503,27 @@ export async function executeScenarioTestAndPersist(params: {
       record: patchResults[stepNode.id]
     });
 
+      // If testing a chain through a logic_filter, webhook filter, or RSS trigger and nothing passes, skip downstream steps
+      if (
+        testMode === 'chain' &&
+        (stepNode.type === 'trigger_telegram_webhook' || stepNode.type === 'trigger_rss_feed') &&
+        stepRes.branchTaken === 'no' &&
+        i < nodesToExecute.length - 1
+      ) {
+        const skipMsg =
+          stepNode.type === 'trigger_rss_feed'
+            ? `Триггер Rss не нашёл подходящих записей (${stepRes.output?.filterReason || 'лента пуста'}) — следующие шаги пропущены.`
+            : `Входящий пост не прошёл фильтр триггера парсера (${stepRes.output?.filterReason || 'условия не выполнены'}) — следующие шаги пропущены.`;
+        stepMessages.push(skipMsg);
+        const skippedIds = nodesToExecute.slice(i + 1).map((sn) => sn.id);
+        onEvent?.({
+          type: 'step_skipped',
+          skippedIds,
+          detail: skipMsg
+        });
+        break;
+      }
+
       // If testing a chain through a logic_filter node and the edge to the next node is on the opposite branch, note it clearly
       if (testMode === 'chain' && stepNode.type === 'logic_filter' && i < nodesToExecute.length - 1) {
         const nextInChain = nodesToExecute[i + 1];
@@ -504,55 +567,103 @@ export async function executeScenarioTestAndPersist(params: {
   }
 
   let updatedBalance = liveUserBalance;
-  if (actualChargedTotal > 0 && (dbUser || user)) {
-    const targetUid = String(dbUser?.id || user?.id || cleanUserId);
-    const txRes = addTransactionWithBalanceUpdate(sqlDb, {
-      userId: targetUid,
-      type: 'cost',
-      balanceType: 'iirky',
-      amount: actualChargedTotal,
-      description: `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»`,
-      status: 'completed',
-      createdAt: testedAt,
-      txId: `tx_test_${Date.now()}`
-    });
-    updatedBalance = txRes.newBalances.balance;
-    savePgDB();
-    if (user) {
-      DB.updateUser(user.id, { balance: updatedBalance });
-    }
-  }
-
+  let balanceReportInfo: SyncedUserBalanceSnapshot | number | undefined = livePgRes?.snapshot ?? liveUserBalance;
+  const resolvedUid = normalizeUserId(String(dbUser?.id || user?.id || targetUid));
   const publishStepRecord = Object.values(patchResults).find(
     (r) => r.nodeType === 'publish_post' || r.nodeType === 'publish_telegram' || r.nodeType === 'save_draft'
   );
-  const notifyTgId = params.telegramId || user?.telegramId;
-  if (notifyTgId && (actualChargedTotal > 0 || Boolean(params.allowLivePublish && publishStepRecord))) {
-    const pubOut = publishStepRecord?.output || {};
-    const statusLine = deliveryError
-      ? `Статус публикации: ошибка доставки в канал (${deliveryError})`
-      : pubOut.published
-      ? `Статус публикации: отправлено в ${pubOut.channel || 'Telegram'}${pubOut.messageId ? ` (пост #${pubOut.messageId})` : ''}`
-      : pubOut.scheduled
-      ? `Статус публикации: отложено в черновики (${pubOut.timingSummary || 'по графику'}), в канал сейчас НЕ отправлено`
-      : pubOut.savedDraft
-      ? 'Статус публикации: сохранено в черновики'
-      : publishStepRecord
-      ? 'Статус публикации: проверка без отправки в канал'
-      : '';
-    await sendPrivateTelegramNotification(
-      notifyTgId,
-      `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»\n\n` +
-        `Режим: ${
-          testMode === 'chain'
-            ? `Цепочка (${Object.keys(patchResults).length} шагов)`
-            : `Один блок (${nodesToExecute[0]?.title})`
-        }\n` +
-        (statusLine ? `${statusLine}\n` : '') +
-        `Списано: ${actualChargedTotal} Иирок\n` +
-        `Остаток баланса: ${updatedBalance !== undefined ? updatedBalance : 'без изменений'} Иирок.`
-    ).catch(() => null);
-  }
+  const notifyTgId = resolveUserTelegramId(sqlDb, resolvedUid, params.telegramId || user?.telegramId);
+
+  await withUserBillingLock(resolvedUid, async () => {
+    if (!params.skipBillingCharge && actualChargedTotal > 0 && (livePgRes?.found || dbUser || user)) {
+      const testIdempotencyKey = `test_${scenarioId || 'node'}_${params.targetNodeId || 't'}_${runStartedAt.getTime()}_${crypto.randomBytes(3).toString('hex')}`;
+      const chargeDescription = `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»`;
+      let settledAtomically = false;
+
+      try {
+        const atomicRes = await chargeDirectAtomicIirky({
+          idempotencyKey: testIdempotencyKey,
+          userId: resolvedUid,
+          cost: actualChargedTotal,
+          description: chargeDescription,
+          comment:
+            testMode === 'chain'
+              ? `Цепочка (${Object.keys(patchResults).length} шагов)`
+              : `Один блок (${nodesToExecute[0]?.title || 'Шаг'})`,
+          notify: true,
+          telegramNotify: false
+        });
+        if (atomicRes.ok && atomicRes.chargedAmount > 0 && atomicRes.balances) {
+          updatedBalance = atomicRes.balances.balance;
+          balanceReportInfo = atomicRes.balances;
+          settledAtomically = true;
+        }
+      } catch {}
+
+      if (!settledAtomically) {
+        const txRes = addTransactionWithBalanceUpdate(sqlDb, {
+          userId: resolvedUid,
+          type: 'cost',
+          balanceType: 'iirky',
+          amount: actualChargedTotal,
+          description: chargeDescription,
+          status: 'completed',
+          createdAt: testedAt,
+          txId: `tx_test_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          skipTelegramNotify: true
+        });
+        updatedBalance = txRes.newBalances.balance;
+        balanceReportInfo = updatedBalance;
+        savePgDB();
+        await flushPendingPgWrites().catch(() => null);
+        try {
+          DB.updateUser(resolvedUid, { balance: updatedBalance }, { skipPgSync: true });
+        } catch {}
+      }
+    }
+
+    if (!params.skipBillingCharge && notifyTgId && (actualChargedTotal > 0 || Boolean(params.allowLivePublish && publishStepRecord))) {
+      const pubOut = publishStepRecord?.output || {};
+      const statusLine = deliveryError
+        ? `Статус публикации: ошибка доставки в канал (${deliveryError})`
+        : pubOut.published
+        ? `Статус публикации: отправлено в ${pubOut.channel || 'Telegram'}${pubOut.messageId ? ` (пост #${pubOut.messageId})` : ''}`
+        : pubOut.scheduled
+        ? `Статус публикации: отложено в черновики (${pubOut.timingSummary || 'по графику'}), в канал сейчас не отправлено`
+        : pubOut.savedDraft
+        ? 'Статус публикации: сохранено в черновики'
+        : publishStepRecord
+        ? 'Статус публикации: проверка без отправки в канал'
+        : '';
+      const testButtons = buildTelegramCabinetButtons({
+        postId: pubOut.draftId ? String(pubOut.draftId) : undefined,
+        includeHistoryFallback: Boolean(pubOut.published || pubOut.scheduled || pubOut.savedDraft),
+        includeScenarios: true
+      });
+      const testDedupKey = `scen_test_tg:${scenarioId || 'node'}:${buildActionDedupHash([statusLine, actualChargedTotal])}`;
+      await sendPrivateTelegramNotification(
+        notifyTgId,
+        `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»\n\n` +
+          `Режим: ${
+            testMode === 'chain'
+              ? `Цепочка (${Object.keys(patchResults).length} шагов)`
+              : `Один блок (${nodesToExecute[0]?.title})`
+          }\n` +
+          (statusLine ? `${statusLine}\n` : '') +
+          `Списано: ${actualChargedTotal} Иирок\n` +
+          `${formatScenarioBalanceLine(balanceReportInfo)}.`,
+        testButtons,
+        {
+          userId: resolvedUid,
+          category: deliveryError ? 'publish' : 'balance',
+          type: deliveryError ? 'publish' : 'balance',
+          title: `Тестирование сценария «${activeScenario?.name || 'Сценарий'}»`,
+          link: pubOut.draftId && String(pubOut.draftId).startsWith('req_') ? `/posts/${pubOut.draftId}` : '/scenarios',
+          dedupKey: testDedupKey
+        }
+      ).catch(() => null);
+    }
+  });
 
   let allSavedResults = patchResults;
   if (scenarioId) {

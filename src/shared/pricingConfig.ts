@@ -9,10 +9,12 @@ export interface PricingConfig {
     beautyPostAi: number;
   };
   imageModels: {
+    func_829: number;
     func_787: number;
     func_621: number;
-    func_784: number;
+    func_826: number;
     func_791: number;
+    func_818: number;
     legacyGenerateImage: number;
   };
   scenarioAi: {
@@ -23,6 +25,10 @@ export interface PricingConfig {
     textGenerationV2: number;
     imagePromptPerItem: number;
     richSplitAi: number;
+    aiRewritePrompt: number;
+    aiRewriteStyleExtra: number;
+    rssAiSelectBest: number;
+    formatConvertAi: number;
   };
   promoAndFolders: {
     folderJoin: number;
@@ -50,10 +56,12 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
     beautyPostAi: 1
   },
   imageModels: {
+    func_829: 8,
     func_787: 0,
     func_621: 5,
-    func_784: 10,
+    func_826: 7,
     func_791: 15,
+    func_818: 9,
     legacyGenerateImage: 10
   },
   scenarioAi: {
@@ -63,7 +71,11 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
     textGeneration: 1,
     textGenerationV2: 2,
     imagePromptPerItem: 1,
-    richSplitAi: 1
+    richSplitAi: 1,
+    aiRewritePrompt: 2,
+    aiRewriteStyleExtra: 1,
+    rssAiSelectBest: 2,
+    formatConvertAi: 1
   },
   promoAndFolders: {
     folderJoin: 1,
@@ -110,10 +122,12 @@ export function sanitizePricingConfig(raw: any): PricingConfig {
       beautyPostAi: toNonNegNumber(t.beautyPostAi, DEFAULT_PRICING_CONFIG.textAi.beautyPostAi)
     },
     imageModels: {
+      func_829: toNonNegNumber(img.func_829, DEFAULT_PRICING_CONFIG.imageModels.func_829),
       func_787: toNonNegNumber(img.func_787, DEFAULT_PRICING_CONFIG.imageModels.func_787),
       func_621: toNonNegNumber(img.func_621, DEFAULT_PRICING_CONFIG.imageModels.func_621),
-      func_784: toNonNegNumber(img.func_784, DEFAULT_PRICING_CONFIG.imageModels.func_784),
+      func_826: toNonNegNumber(img.func_826, DEFAULT_PRICING_CONFIG.imageModels.func_826),
       func_791: toNonNegNumber(img.func_791, DEFAULT_PRICING_CONFIG.imageModels.func_791),
+      func_818: toNonNegNumber(img.func_818, DEFAULT_PRICING_CONFIG.imageModels.func_818),
       legacyGenerateImage: toNonNegNumber(img.legacyGenerateImage, DEFAULT_PRICING_CONFIG.imageModels.legacyGenerateImage)
     },
     scenarioAi: {
@@ -123,7 +137,11 @@ export function sanitizePricingConfig(raw: any): PricingConfig {
       textGeneration: toNonNegNumber(sc.textGeneration, DEFAULT_PRICING_CONFIG.scenarioAi.textGeneration),
       textGenerationV2: toNonNegNumber(sc.textGenerationV2, DEFAULT_PRICING_CONFIG.scenarioAi.textGenerationV2),
       imagePromptPerItem: toNonNegNumber(sc.imagePromptPerItem, DEFAULT_PRICING_CONFIG.scenarioAi.imagePromptPerItem),
-      richSplitAi: toNonNegNumber(sc.richSplitAi, DEFAULT_PRICING_CONFIG.scenarioAi.richSplitAi)
+      richSplitAi: toNonNegNumber(sc.richSplitAi, DEFAULT_PRICING_CONFIG.scenarioAi.richSplitAi),
+      aiRewritePrompt: toNonNegNumber(sc.aiRewritePrompt, DEFAULT_PRICING_CONFIG.scenarioAi.aiRewritePrompt),
+      aiRewriteStyleExtra: toNonNegNumber(sc.aiRewriteStyleExtra, DEFAULT_PRICING_CONFIG.scenarioAi.aiRewriteStyleExtra),
+      rssAiSelectBest: toNonNegNumber(sc.rssAiSelectBest, DEFAULT_PRICING_CONFIG.scenarioAi.rssAiSelectBest),
+      formatConvertAi: toNonNegNumber(sc.formatConvertAi, DEFAULT_PRICING_CONFIG.scenarioAi.formatConvertAi)
     },
     promoAndFolders: {
       folderJoin: toNonNegNumber(pr.folderJoin, DEFAULT_PRICING_CONFIG.promoAndFolders.folderJoin),
@@ -158,12 +176,25 @@ export function formatIirkyCount(n: number, caseForm: 'nom' | 'acc' = 'nom'): st
 }
 
 export function getImageModelCostFromPricing(cfg: PricingConfig, fnMode: string): number {
-  const clean = String(fnMode || 'func_621').trim();
-  if (clean === 'func_791' || clean === '791') return cfg.imageModels.func_791;
-  if (clean === 'func_784' || clean === '784' || clean === 'with_text') return cfg.imageModels.func_784;
-  if (clean === 'func_621' || clean === '621' || clean === 'no_text') return cfg.imageModels.func_621;
+  const clean = String(fnMode || 'func_829').trim().toLowerCase();
+  if (clean === 'func_829' || clean === '829' || clean === 'banana' || clean === 'nano-banana-3') {
+    return cfg.imageModels.func_829;
+  }
+  if (clean === 'func_818' || clean === '818' || clean === 'muse') return cfg.imageModels.func_818;
+  if (clean === 'func_791' || clean === '791' || clean === 'gpt') return cfg.imageModels.func_791;
+  if (
+    clean === 'func_826' ||
+    clean === '826' ||
+    clean === 'flux' ||
+    clean === 'func_784' ||
+    clean === '784' ||
+    clean === 'with_text'
+  ) {
+    return cfg.imageModels.func_826;
+  }
+  if (clean === 'func_621' || clean === '621' || clean === 'no_text' || clean === 'grok') return cfg.imageModels.func_621;
   if (clean === 'func_787' || clean === '787' || clean === 'free') return cfg.imageModels.func_787;
-  return cfg.imageModels.func_621;
+  return cfg.imageModels.func_829;
 }
 
 export function computeTopupIirkyAmount(amountRub: number, cfg: PricingConfig): number {

@@ -3,6 +3,7 @@ import { getBotTokenFromPg } from './db/postgres';
 import { InlineButton } from '../types';
 import { 
   buildReplyMarkup, 
+  extractEmbeddedMediaFromContent,
   getTelegramBotConfig, 
   resolvePublicMediaUrl,
   resolveAllPublicUrlsInText
@@ -18,14 +19,17 @@ import {
   buildRichMultipartFormData,
   compileRichInlineMediaAndBlocks,
   containsBotApi103Features,
+  convertFencedTgBlocksToRich,
   enforceRichMediaLimit,
   extractRichButtonsForV2Fallback,
   isRichCompanionNativeAttachment,
   MAX_RICH_MEDIA_ATTACHMENTS,
   normalizeBotApi103ButtonAttrs,
+  postRichMessageWithRateLimit,
   resolveRichPublicBaseUrl,
   toCanonicalRichMediaUrl,
   type InputRichMessageMediaItem,
+  type RichSourceMediaHint,
   type TelegramAttachmentKind
 } from './telegram/richMediaHelper';
 import {
@@ -35,6 +39,7 @@ import {
   finalizePublishDedup,
   isDefiniteClientFailure
 } from './telegram/publishDedupGuard';
+import { repairHyperlinksAndLinks } from '../utils/formatting/hyperlinkIntegrity';
 
 export interface TelegramRichSendResponse {
   ok: boolean;
@@ -42,51 +47,13 @@ export interface TelegramRichSendResponse {
   channel?: string;
   error?: string;
   simulated?: boolean;
+  duplicatePrevented?: boolean;
   fallbackNotice?: string;
   mode?: 'rich_message' | 'send_message';
 }
 
-/**
- * Подготовка текста для Telegram Rich Message:
- * RichMessage НЕ требует экранирования спецсимволов и поддерживает до 32 000 символов.
- * Поддерживает заголовки H1-4, медиа ![](url), <tg-slideshow>, <tg-collage>,
- * <tg-document>, <tg-button>, <tg-button-row>, <blockquote expandable>, <table compact>.
- */
 function normalizeProTalkRichMediaUrl(rawUrl: string): string {
   return toCanonicalRichMediaUrl(rawUrl);
-}
-
-async function postRichMessageWithRateLimit(
-  url: string,
-  channelKey: string,
-  buildInit: () => RequestInit,
-  timeoutMs: number
-): Promise<any> {
-  const { telegramSendSemaphore, telegramRateGuard, extractTelegramRetryAfterSec } = await import(
-    './scheduler/concurrencyPools'
-  );
-  return telegramSendSemaphore.run(async () => {
-    await telegramRateGuard.waitTurn(channelKey);
-    const res = await fetch(url, {
-      ...buildInit(),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    let data = await res.json().catch(() => null as any);
-    const retrySec =
-      res.status === 429 || data?.error_code === 429 ? extractTelegramRetryAfterSec(data) : null;
-    if (retrySec) {
-      telegramRateGuard.recordRetryAfter(channelKey, retrySec);
-      if (retrySec <= 15) {
-        await new Promise((r) => setTimeout(r, retrySec * 1000 + 300));
-        const retryRes = await fetch(url, {
-          ...buildInit(),
-          signal: AbortSignal.timeout(timeoutMs)
-        });
-        data = await retryRes.json().catch(() => null as any);
-      }
-    }
-    return data;
-  });
 }
 
 export function prepareRichMarkdownWithMedia(
@@ -98,6 +65,7 @@ export function prepareRichMarkdownWithMedia(
     preserveCompactSpacing?: boolean;
     audioTitle?: string;
     audioPerformer?: string;
+    mediaItems?: RichSourceMediaHint[];
   }
 ): { markdown: string; media: InputRichMessageMediaItem[] } {
   const effectiveAttachmentType: TelegramAttachmentKind =
@@ -115,7 +83,8 @@ export function prepareRichMarkdownWithMedia(
       attachmentUrls: options?.attachmentUrls,
       existingMarkdown: '',
       audioTitle: options?.audioTitle,
-      audioPerformer: options?.audioPerformer
+      audioPerformer: options?.audioPerformer,
+      sourceMediaHints: options?.mediaItems
     });
     return {
       markdown: attachmentOnly.markdownBlock,
@@ -123,7 +92,7 @@ export function prepareRichMarkdownWithMedia(
     };
   }
 
-  let md = value.trim();
+  let md = convertFencedTgBlocksToRich(value.trim());
 
   // Convert legacy invisible link preview [​](url) to native Rich image embed ![](url), protecting existing ![]
   md = md.replace(/(?<!\!)\[[\u200B\s]*\]\((https?:\/\/[^\s\)]+)\)/gi, '![]($1)');
@@ -150,6 +119,48 @@ export function prepareRichMarkdownWithMedia(
     /(<(?:tg-document|video|audio)\b[^>]*\bsrc=["'])\/([^"']+)(["'])/gi,
     `$1${publicBase}/$2$3`
   );
+
+  // Convert AI-generated <aside>...</aside> blocks into valid Rich Markdown blockquotes (keeps Telegram Rich valid!)
+  md = md.replace(/<aside(?:\s+[^>]*)?>([\s\S]*?)<\/aside>/gi, (_, inner) => {
+    const cleanedInner = String(inner || '')
+      .replace(/<\/?(?:p|div|section|header|footer)\b[^>]*>/gi, '\n')
+      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
+      .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
+      .replace(/<[^>]+>/g, '')
+      .trim();
+    const lines = cleanedInner
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.length > 0 ? `\n\n${lines.map((l) => `> ${l}`).join('\n')}\n\n` : '\n\n';
+  });
+
+  // Convert <details><summary>...</summary>...</details> into native Bot API <blockquote expandable>
+  md = md.replace(/<details(?:\s+[^>]*)?>([\s\S]*?)<\/details>/gi, (_, inner) => {
+    let summary = '';
+    const withoutSummary = String(inner || '').replace(
+      /<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary>/i,
+      (__, sInner) => {
+        summary = String(sInner || '').replace(/<[^>]+>/g, '').trim();
+        return '';
+      }
+    );
+    const body = withoutSummary
+      .replace(/<\/?(?:p|div|section|header|footer)\b[^>]*>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .trim();
+    const parts = [summary ? `**${summary}**` : '', body].filter(Boolean).join('\n\n');
+    return parts ? `\n\n<blockquote expandable>\n${parts}\n</blockquote>\n\n` : '\n\n';
+  });
+
+  // Clean raw "Источник: https://..." into readable Rich hyperlink "[Источник](url)" when standalone
+  md = md.replace(/(^|\n)(?:Источник|Ссылка|Подробнее):\s*(https?:\/\/[^\s<>()"'\]]+)/gi, '$1[Источник]($2)');
+
+  // Repair malformed Markdown links ([Источник]https://..., [label](url without close paren, <a href>...)
+  md = repairHyperlinksAndLinks(md, md, 'rich');
+
+  // Strip stray non-Telegram HTML section wrappers while keeping their text
+  md = md.replace(/<\/?(?:section|article|main|header|footer|div|span|figure|figcaption|aside|details|summary)\b[^>]*>/gi, '\n');
 
   // Protect stray unclosed <tg-slideshow> / <tg-collage> mentions in prose that lack a closing tag
   md = md.replace(/<tg-(slideshow|collage)>(?![\s\S]*?<\/tg-\1>)/gi, '`tg-$1`');
@@ -195,7 +206,9 @@ export function prepareRichMarkdownWithMedia(
     attachmentUrls: options?.attachmentUrls,
     existingMarkdown: md,
     audioTitle: options?.audioTitle,
-    audioPerformer: options?.audioPerformer
+    audioPerformer: options?.audioPerformer,
+    sourceMediaHints: options?.mediaItems,
+    existingMediaItems: compiledInline.media
   });
   if (attachmentResult.markdownBlock) {
     md = md ? `${attachmentResult.markdownBlock}\n\n${md}` : attachmentResult.markdownBlock;
@@ -286,12 +299,14 @@ export async function sendRichTelegramMessage(
     protectContent?: boolean;
     attachmentUrl?: string;
     attachmentUrls?: string[];
+    mediaItems?: RichSourceMediaHint[];
     inlineButtons?: InlineButton[][] | InlineButton[];
     buttons?: string;
     channels?: string[];
     telegramId?: number | string;
     dedupKey?: string;
     isTest?: boolean;
+    allowAfterAmbiguousTimeout?: boolean;
     __internalDedupClaimed?: boolean;
     botTokenOverride?: string;
     botApiBaseOverride?: string;
@@ -309,12 +324,27 @@ export async function sendRichTelegramMessage(
     : Array.isArray(dayRequest.attachmentUrls)
     ? dayRequest.attachmentUrls
     : [];
+  const rawMediaItemsOption: RichSourceMediaHint[] = Array.isArray(mergedOptions.mediaItems)
+    ? mergedOptions.mediaItems
+    : Array.isArray((dayRequest as any)?.mediaItems)
+    ? (dayRequest as any).mediaItems
+    : Array.isArray((dayRequest as any)?.styleMeta?.mediaItems)
+    ? (dayRequest as any).styleMeta.mediaItems
+    : [];
 
   if (rawAttachmentUrlOption) {
     mergedOptions.attachmentUrl = await resolvePublicMediaUrl(rawAttachmentUrlOption);
   }
   if (rawAttachmentUrlsOption.length > 0) {
     mergedOptions.attachmentUrls = await Promise.all(rawAttachmentUrlsOption.map(u => resolvePublicMediaUrl(u)));
+  }
+  if (rawMediaItemsOption.length > 0) {
+    mergedOptions.mediaItems = await Promise.all(
+      rawMediaItemsOption.map(async (item) => ({
+        ...item,
+        url: item?.url ? await resolvePublicMediaUrl(item.url) : item?.url
+      }))
+    );
   }
 
   const effectiveAttachmentUrls = (mergedOptions.attachmentUrls || [])
@@ -400,7 +430,8 @@ export async function sendRichTelegramMessage(
     attachmentUrl: needsCompanionNativeAttachment ? undefined : effectiveImageUrl,
     attachmentUrls: needsCompanionNativeAttachment ? undefined : effectiveAttachmentUrls,
     audioTitle: mergedOptions.audioTitle ?? (dayRequest as any)?.audioTitle,
-    audioPerformer: mergedOptions.audioPerformer ?? (dayRequest as any)?.audioPerformer
+    audioPerformer: mergedOptions.audioPerformer ?? (dayRequest as any)?.audioPerformer,
+    mediaItems: mergedOptions.mediaItems
   });
   const postText = prepared.markdown;
   const richMediaItems = prepared.media;
@@ -417,6 +448,7 @@ export async function sendRichTelegramMessage(
   const duplicateChannels: string[] = [];
   const errors: string[] = [];
   let lastMessageId = '1';
+  let anyV2Fallback = false;
 
   for (const rawCh of targetChannels) {
     let channel = rawCh;
@@ -490,7 +522,8 @@ export async function sendRichTelegramMessage(
           slotKey,
           entityType: options?.isTest ? 'direct' : 'post',
           entityId: String(dayRequest?.id || 'rich'),
-          channelKey: canonChan
+          channelKey: canonChan,
+          allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
         });
         if (!slotClaim.claimed) {
           console.warn(`[AntiSpam Protection] Rich entity slot blocked for ${canonChan} (${slotClaim.reason})`);
@@ -510,7 +543,8 @@ export async function sendRichTelegramMessage(
         inlineButtons,
         entityType: options?.isTest ? 'direct' : 'post',
         entityId: String(dayRequest?.id || ''),
-        isTest: options?.isTest
+        isTest: options?.isTest,
+        allowAfterAmbiguousTimeout: options?.allowAfterAmbiguousTimeout
       });
       if (!contentClaim.claimed) {
         if (claimedDedupKeys.length > 0) {
@@ -630,7 +664,7 @@ export async function sendRichTelegramMessage(
       // чтобы исключить дубликат поста на канале.
       for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
         const epBase = endpointsToTry[epIdx];
-        const attemptTimeout = endpointsToTry.length === 1 ? 45000 : (epIdx < endpointsToTry.length - 1 ? 30000 : 45000);
+        const attemptTimeout = 90000;
         try {
           resultData = await postRichMessageWithRateLimit(
             `${epBase}/bot${token}/sendRichMessage`,
@@ -662,12 +696,16 @@ export async function sendRichTelegramMessage(
         !hadTransportTimeout &&
         !resultData?.ok &&
         (/failed to get HTTP URL content/i.test(rawDesc) ||
+          /wrong file identifier\/HTTP URL specified|WEBPAGE_MEDIA_EMPTY|MEDIA_EMPTY/i.test(rawDesc) ||
+          /IMAGE_PROCESS_FAILED|PHOTO_INVALID_DIMENSIONS|WEBP/i.test(rawDesc) ||
           /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_NO_MEDIA_FOUND/i.test(rawDesc) ||
           /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_URL_INVALID/i.test(rawDesc));
 
       if (isMediaFetchFailure) {
         const includeInlinePhotos =
-          /RICH_MESSAGE_(?:PHOTO|VIDEO)/i.test(rawDesc) || /!\[[^\]]*\]\(https?:\/\//i.test(postText);
+          /RICH_MESSAGE_(?:PHOTO|VIDEO)/i.test(rawDesc) ||
+          /IMAGE_PROCESS_FAILED|WEBP/i.test(rawDesc) ||
+          /!\[[^\]]*\]\(https?:\/\//i.test(postText);
         try {
           const mp = await buildRichMultipartFormData({
             chatId: String(channel).trim(),
@@ -680,7 +718,7 @@ export async function sendRichTelegramMessage(
           if (mp.attachedCount > 0) {
             for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
               const epBase = endpointsToTry[epIdx];
-              const attemptTimeout = endpointsToTry.length === 1 ? 45000 : (epIdx < endpointsToTry.length - 1 ? 30000 : 45000);
+              const attemptTimeout = 150000;
               try {
                 const mpJson = await postRichMessageWithRateLimit(
                   `${epBase}/bot${token}/sendRichMessage`,
@@ -719,7 +757,7 @@ export async function sendRichTelegramMessage(
         payload.reply_markup = fallbackMarkup;
         for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
           const epBase = endpointsToTry[epIdx];
-          const attemptTimeout = 30000;
+          const attemptTimeout = 60000;
           try {
             resultData = await postRichMessageWithRateLimit(
               `${epBase}/bot${token}/sendRichMessage`,
@@ -741,6 +779,46 @@ export async function sendRichTelegramMessage(
         }
       }
 
+      const isMarkupParseErr = (desc: string) =>
+        /parse|entity|entities|tag|markdown|html|unsupported|unexpected/i.test(desc || '') &&
+        !/button|HTTP URL|MEDIA_EMPTY/i.test(desc || '');
+
+      if (
+        !hadTransportTimeout &&
+        !resultData?.ok &&
+        isMarkupParseErr(String(resultData?.description || '')) &&
+        typeof payload?.rich_message?.markdown === 'string' &&
+        payload.rich_message.markdown.trim()
+      ) {
+        const currentMd = payload.rich_message.markdown;
+        const sanitizedRichMd = currentMd
+          .replace(
+            /<\/?(?:(?!(?:tg-slideshow|tg-collage|tg-button-row|tg-button|tg-document|tg-spoiler|tg-emoji|blockquote|strong|strike|code|pre|del|ins|em|video|audio|table|tr|th|td|b|i|u|s|a)\b))[a-zA-Z][a-zA-Z0-9-]*\b[^>]*>/gi,
+            ''
+          )
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        if (sanitizedRichMd && sanitizedRichMd !== currentMd) {
+          payload.rich_message.markdown = sanitizedRichMd;
+          for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
+            const epBase = endpointsToTry[epIdx];
+            try {
+              resultData = await postRichMessageWithRateLimit(
+                `${epBase}/bot${token}/sendRichMessage`,
+                String(channel),
+                () => ({
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload)
+                }),
+                60000
+              );
+              if (resultData?.ok) break;
+            } catch {}
+          }
+        }
+      }
+
       if (resultData && resultData.ok) {
         sendSuccess = true;
         channelMsgId = Array.isArray(resultData.result)
@@ -758,9 +836,10 @@ export async function sendRichTelegramMessage(
           errorDescRaw.includes('Forbidden') ||
           errorDescRaw.includes('not enough rights');
 
-        if (!hadTransportTimeout && !isMemberOrChatError && (effectiveAttachmentType !== 'none' || !/<tg-(?:slideshow|collage)>/i.test(postText))) {
+        if (!hadTransportTimeout && !isMemberOrChatError) {
           // Extract <tg-button-row> / <tg-button> into V2 inline_keyboard so buttons survive fallback cleanly
           const { cleanedText: buttonsExtractedText, extractedRows } = extractRichButtonsForV2Fallback(effectiveContent);
+          const embeddedFromBody = extractEmbeddedMediaFromContent(buttonsExtractedText);
           const existingRows: InlineButton[][] = Array.isArray(inlineButtons)
             ? (Array.isArray(inlineButtons[0])
                 ? (inlineButtons as InlineButton[][])
@@ -770,12 +849,25 @@ export async function sendRichTelegramMessage(
             (r) => Array.isArray(r) && r.length > 0
           );
 
-          // Fallback to native Bot API multipart upload preserving actual attachmentType & all URLs
-          const cleanedForV2 = buttonsExtractedText
-            .replace(/<(?:tg-slideshow|tg-collage)>[\s\S]*?<\/(?:tg-slideshow|tg-collage)>/gi, '')
-            .replace(/!\[[^\]]*\]\([^\)]+\)/g, '')
-            .replace(/<video[\s\S]*?(?:<\/video>|\/>)/gi, '')
-            .replace(/<audio[\s\S]*?(?:<\/audio>|\/>)/gi, '')
+          const fallbackUrls =
+            effectiveAttachmentUrls.length > 0
+              ? effectiveAttachmentUrls
+              : embeddedFromBody.attachmentUrls && embeddedFromBody.attachmentUrls.length > 0
+              ? embeddedFromBody.attachmentUrls
+              : embeddedFromBody.attachmentUrl
+              ? [embeddedFromBody.attachmentUrl]
+              : [];
+          const fallbackAttachmentType =
+            effectiveAttachmentType !== 'none'
+              ? effectiveAttachmentType
+              : embeddedFromBody.attachmentType;
+          const fallbackMediaItems =
+            mergedOptions.mediaItems && mergedOptions.mediaItems.length > 0
+              ? mergedOptions.mediaItems
+              : embeddedFromBody.mediaItems;
+
+          const cleanedForV2 = embeddedFromBody.cleanContent
+            .replace(/<tg-document[\s\S]*?(?:<\/tg-document>|\/>)/gi, '')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
           try {
@@ -783,13 +875,14 @@ export async function sendRichTelegramMessage(
               ...mergedOptions,
               channels: [channel],
               messageFormat: 'rich',
-              attachmentType: effectiveAttachmentType as any,
+              attachmentType: fallbackAttachmentType as any,
               audioFormat: effectiveAudioFormat,
               audioTitle: mergedOptions.audioTitle ?? (dayRequest as any)?.audioTitle,
               audioPerformer: mergedOptions.audioPerformer ?? (dayRequest as any)?.audioPerformer,
               protectContent: mergedOptions.protectContent ?? (dayRequest as any)?.protectContent,
-              attachmentUrl: effectiveImageUrl || undefined,
-              attachmentUrls: effectiveAttachmentUrls.length > 0 ? effectiveAttachmentUrls : undefined,
+              attachmentUrl: effectiveImageUrl || fallbackUrls[0] || undefined,
+              attachmentUrls: fallbackUrls.length > 0 ? fallbackUrls : undefined,
+              mediaItems: fallbackMediaItems,
               inlineButtons: combinedButtons.length > 0 ? combinedButtons : inlineButtons,
               __internalDedupClaimed: true
             });
@@ -817,7 +910,7 @@ export async function sendRichTelegramMessage(
         }
       }
       if (sendSuccess && usedV2Fallback) {
-        // fallback tracked
+        anyV2Fallback = true;
       }
     } catch (sendErr: any) {
       channelErrMsg = String(sendErr?.message || sendErr || '');
@@ -839,16 +932,21 @@ export async function sendRichTelegramMessage(
       ok: true,
       messageId: lastMessageId,
       channel: successChannels.join(', '),
-      mode: 'rich_message'
+      mode: anyV2Fallback ? 'send_message' : 'rich_message',
+      ...(anyV2Fallback
+        ? { fallbackNotice: 'Шлюз Rich не принял разметку — доставлено с автозапасным форматированием v2.' }
+        : {})
     };
   }
 
   if (duplicateChannels.length > 0 && errors.length === 0) {
     return {
-      ok: true,
+      ok: false,
+      duplicatePrevented: true,
       messageId: 'duplicate_prevented',
       channel: duplicateChannels.join(', '),
       simulated: false,
+      error: 'Дубликат публикации заблокирован защитой от повторной отправки.',
       fallbackNotice: 'Дубликат публикации заблокирован защитой от повторной отправки.'
     };
   }
@@ -860,11 +958,7 @@ export async function sendRichTelegramMessage(
   };
 }
 
-/**
- * Global direct helper for sending Telegram Rich Message
- * Matches Google Apps Script /sendRichMessage signature:
- * { chat_id, rich_message: { markdown }, reply_markup }
- */
+/** Global direct helper for sending Telegram Rich Message matching { chat_id, rich_message: { markdown }, reply_markup } */
 export async function sendTelegramRichMessage(params: {
   chatId: string | number;
   markdown: string;
@@ -881,26 +975,14 @@ export async function sendTelegramRichMessage(params: {
     title: 'Rich Message',
     messageFormat: 'rich'
   };
-
-  const res = await sendRichTelegramMessage(
-    'Rich Message',
-    params.markdown,
-    dummyReq,
-    {
-      channels: [String(params.chatId)],
-      telegramId: params.chatId,
-      messageFormat: 'rich',
-      buttons: params.buttons,
-      inlineButtons: params.replyMarkup?.inline_keyboard || params.reply_markup?.inline_keyboard,
-      botTokenOverride: params.botToken,
-      botApiBaseOverride: params.apiBaseUrl
-    }
-  );
-
-  return {
-    ok: res.ok,
-    messageId: res.messageId,
-    error: res.error
-  };
+  const res = await sendRichTelegramMessage('Rich Message', params.markdown, dummyReq, {
+    channels: [String(params.chatId)],
+    telegramId: params.chatId,
+    messageFormat: 'rich',
+    buttons: params.buttons,
+    inlineButtons: params.replyMarkup?.inline_keyboard || params.reply_markup?.inline_keyboard,
+    botTokenOverride: params.botToken,
+    botApiBaseOverride: params.apiBaseUrl
+  });
+  return { ok: res.ok, messageId: res.messageId, error: res.error };
 }
-

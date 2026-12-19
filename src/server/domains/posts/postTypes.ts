@@ -12,6 +12,7 @@ export interface Prompt {
   uppercaseHeader?: boolean;
   signature?: string;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   attachmentType?: 'none' | 'photo' | 'document' | 'video' | 'audio';
   attachmentUrl?: string;
@@ -39,6 +40,7 @@ export interface Publication {
   audioPerformer?: string;
   protectContent?: boolean;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   inlineButtons?: any;
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html';
@@ -95,6 +97,7 @@ export interface DayRequest {
   audioPerformer?: string;
   protectContent?: boolean;
   linkPreviewEnabled?: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   signature?: string;
   inlineButtons?: any[];
@@ -160,6 +163,7 @@ export function buildDayRequestSqlFields(resultReq: DayRequest): Record<string, 
     audio_performer: (resultReq as any).audioPerformer,
     protect_content: (resultReq as any).protectContent !== undefined ? ((resultReq as any).protectContent ? 1 : 0) : undefined,
     link_preview_enabled: resultReq.linkPreviewEnabled !== undefined ? (resultReq.linkPreviewEnabled === false ? 0 : 1) : undefined,
+    link_preview_above_text: resultReq.linkPreviewAboveText !== undefined ? (resultReq.linkPreviewAboveText ? 1 : 0) : undefined,
     include_title_in_post: resultReq.includeTitleInPost !== undefined ? (resultReq.includeTitleInPost === true ? 1 : 0) : undefined,
     inline_buttons_json: resultReq.inlineButtons ? JSON.stringify(resultReq.inlineButtons) : undefined,
     status: resultReq.status,

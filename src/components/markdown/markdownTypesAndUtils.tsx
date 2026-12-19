@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Code, Copy, Check, Clock, ExternalLink } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { Code, Copy, Check, Clock, ExternalLink, ZoomIn, ZoomOut, X } from 'lucide-react';
 import {
   RichButtonChip,
   parseTgButtonElement
@@ -7,6 +8,11 @@ import {
 import { CachedMediaImage } from '../CachedMediaImage';
 import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { repairMalformedInlineHtmlTags } from '../../utils/formatting/postTitleAndTagHelpers';
+
+export interface LightboxImageItem {
+  url: string;
+  alt?: string;
+}
 
 export interface MarkdownRendererProps {
   content: string;
@@ -19,6 +25,8 @@ export interface MarkdownRendererProps {
   inlineButtons?: Array<Array<{ text: string; url?: string; callback_data?: string; callbackData?: string; style?: string; color?: string; type?: string }>>;
   signature?: string;
   uppercaseHeader?: boolean;
+  enableImageZoom?: boolean;
+  onImageClick?: (url: string, alt?: string) => void;
 }
 
 export interface ParsedRichBlock {
@@ -172,7 +180,11 @@ function decodeSafeHtmlEntities(str: string): string {
   );
 }
 
-export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich'): React.ReactNode {
+export function formatTelegramInline(
+  text: string,
+  format: 'v2' | 'rich' = 'rich',
+  onImageClick?: (url: string, alt?: string) => void
+): React.ReactNode {
   if (!text) return null;
 
   let cleaned = text;
@@ -241,7 +253,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
             : part.slice(1, -1);
           return (
             <strong key={index} className="font-extrabold text-slate-950">
-              {formatTelegramInline(content, format)}
+              {formatTelegramInline(content, format, onImageClick)}
             </strong>
           );
         }
@@ -291,7 +303,7 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
           const content = italicHtmlM ? italicHtmlM[2] : part.slice(1, -1);
           return (
             <em key={index} className="italic text-slate-800 font-medium">
-              {formatTelegramInline(content, format)}
+              {formatTelegramInline(content, format, onImageClick)}
             </em>
           );
         }
@@ -350,18 +362,12 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
             const alt = imgMatch[2] ? (imgMatch[1] || '') : '';
             if (url && !url.startsWith('tg://emoji')) {
               return (
-                <div key={index} className="my-2 max-w-full rounded-2xl overflow-hidden bg-white/90 border border-pink-200 shadow-2xs p-1 text-center">
-                  <CachedMediaImage
-                    src={url}
-                    alt={alt || 'Изображение'}
-                    className="w-auto max-w-full max-h-80 sm:max-h-96 object-contain rounded-xl mx-auto shadow-2xs block"
-                  />
-                  {alt && alt.trim() && alt !== 'alt' && (
-                    <div className="text-center text-[14px] text-slate-700 font-medium py-1 px-3">
-                      {alt}
-                    </div>
-                  )}
-                </div>
+                <ZoomableMarkdownImage
+                  key={index}
+                  url={url}
+                  alt={alt}
+                  onImageClick={onImageClick}
+                />
               );
             }
           }
@@ -445,3 +451,161 @@ export function formatTelegramInline(text: string, format: 'v2' | 'rich' = 'rich
     </span>
   );
 }
+
+export const ZoomableMarkdownImage: React.FC<{
+  url: string;
+  alt?: string;
+  isCompact?: boolean;
+  onImageClick?: (url: string, alt?: string) => void;
+}> = ({ url, alt, isCompact = false, onImageClick }) => {
+  const cleanUrl = normalizeProTalkMediaUrl(url) || url;
+  const caption = alt && alt.trim() && alt !== 'alt' ? alt.trim() : '';
+  const clickable = Boolean(onImageClick);
+
+  const innerContent = (
+    <span className="block rounded-[14.5px] p-1.5 bg-gradient-to-br from-sky-50/75 via-pink-50/75 via-orange-50/75 via-pink-50/75 to-sky-50/75 backdrop-blur-xs">
+      <span className="relative flex justify-center items-center">
+        <CachedMediaImage
+          src={cleanUrl}
+          alt={caption || 'Изображение'}
+          className={
+            isCompact
+              ? 'w-auto h-auto max-w-full max-h-44 sm:max-h-56 object-contain rounded-xl mx-auto block'
+              : 'w-auto h-auto max-w-full max-h-[340px] sm:max-h-[420px] object-contain rounded-xl mx-auto block'
+          }
+        />
+        {clickable && (
+          <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-xl text-white text-[14px] font-bold shadow-md bg-gradient-to-r from-sky-400/95 via-pink-500/95 to-orange-400/95 flex items-center gap-1 pointer-events-none opacity-95 group-hover:opacity-100 transition-opacity">
+            <ZoomIn className="w-4 h-4 shrink-0" />
+            {!isCompact && <span className="hidden sm:inline">Увеличить</span>}
+          </span>
+        )}
+      </span>
+      {!isCompact && caption && (
+        <span className="block text-center text-[14px] text-slate-800 font-medium pt-1.5 pb-0.5 px-2 break-words">
+          {caption}
+        </span>
+      )}
+    </span>
+  );
+
+  if (clickable) {
+    return (
+      <span className="my-2.5 flex justify-center w-full max-w-full">
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            onImageClick?.(cleanUrl, caption || 'Изображение');
+          }}
+          title="Нажмите, чтобы открыть изображение в полном размере"
+          className="group w-fit max-w-full p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-xs hover:shadow-md transition-all cursor-zoom-in text-left block"
+        >
+          {innerContent}
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <span className="my-2.5 flex justify-center w-full max-w-full">
+      <span className="block w-fit max-w-full p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-2xs">
+        {innerContent}
+      </span>
+    </span>
+  );
+}
+
+export const ImageLightboxModal: React.FC<{
+  image: LightboxImageItem | null;
+  onClose: () => void;
+}> = ({ image, onClose }) => {
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    setZoomed(false);
+  }, [image?.url]);
+
+  useEffect(() => {
+    if (!image) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [image, onClose]);
+
+  if (!image || typeof document === 'undefined') return null;
+
+  const cleanUrl = normalizeProTalkMediaUrl(image.url) || image.url;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={image.alt || 'Просмотр изображения'}
+      onClick={onClose}
+      className="fixed inset-0 z-[320] flex items-center justify-center p-2.5 sm:p-6 bg-gradient-to-br from-sky-100/60 via-pink-100/60 via-orange-100/60 via-pink-100/60 to-sky-100/60 backdrop-blur-md"
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        className="w-fit max-w-[96vw] max-h-[92vh] flex flex-col p-[2px] rounded-3xl shadow-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400"
+      >
+        <div className="rounded-[22px] flex flex-col max-h-[91vh] overflow-hidden bg-gradient-to-br from-sky-50/90 via-pink-50/90 via-orange-50/90 via-pink-50/90 to-sky-50/90 backdrop-blur-xl">
+          <div className="px-3.5 py-2.5 sm:px-5 sm:py-3 border-b border-pink-300/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0 flex-1 text-[14px] sm:text-[15px] font-bold text-slate-900 truncate pr-2">
+              {image.alt?.trim() || 'Просмотр изображения'}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
+              <button
+                type="button"
+                onClick={() => setZoomed(prev => !prev)}
+                className="px-3 py-1.5 rounded-xl text-white font-bold text-[14px] shadow-xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1.5 bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400"
+                title={zoomed ? 'Уместить в экран' : 'Показать крупнее'}
+              >
+                {zoomed ? <ZoomOut className="w-4 h-4 shrink-0" /> : <ZoomIn className="w-4 h-4 shrink-0" />}
+                <span>{zoomed ? 'По экрану' : 'Крупнее'}</span>
+              </button>
+
+              <a
+                href={cleanUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex px-3 py-1.5 rounded-xl text-white font-bold text-[14px] shadow-xs hover:opacity-95 transition-all items-center gap-1.5 no-underline bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400"
+                title="Открыть оригинал в новой вкладке"
+              >
+                <ExternalLink className="w-4 h-4 shrink-0" />
+                <span>Оригинал</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 rounded-xl text-white font-bold text-[14px] shadow-xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1 bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400"
+                title="Закрыть просмотр"
+              >
+                <X className="w-4 h-4 shrink-0" />
+                <span>Закрыть</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto p-2.5 sm:p-4 flex items-center justify-center">
+            <CachedMediaImage
+              src={cleanUrl}
+              alt={image.alt || 'Изображение'}
+              className={
+                zoomed
+                  ? 'w-auto h-auto max-w-none min-w-[min(1150px,155vw)] sm:min-w-[1150px] rounded-2xl shadow-sm block cursor-zoom-out'
+                  : 'w-auto h-auto max-w-[90vw] max-h-[75vh] object-contain rounded-2xl shadow-sm block mx-auto cursor-zoom-in'
+              }
+              onClick={() => setZoomed(prev => !prev)}
+            />
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+};

@@ -18,6 +18,7 @@ import {
   Globe,
   Mic
 } from 'lucide-react';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export type FeatureSimulatorType =
   | 'posts_v2'
@@ -258,7 +259,7 @@ export const InteractiveFeatureSimulator: React.FC<InteractiveFeatureSimulatorPr
                 <div className={GRADIENT_HEADING_CLASS}>1. Бесплатная и продвинутая генерация</div>
                 <div className="flex items-center gap-3 min-w-0">
                   <img
-                    src={AI_SHOWCASE_IMAGE_URL}
+                    src={toBrowserMediaProxyUrl(AI_SHOWCASE_IMAGE_URL) || AI_SHOWCASE_IMAGE_URL}
                     alt="Пример ИИ-картинки"
                     className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-pink-300 shrink-0 shadow-xs"
                   />
@@ -285,7 +286,7 @@ export const InteractiveFeatureSimulator: React.FC<InteractiveFeatureSimulatorPr
                 <div className={GRADIENT_HEADING_CLASS}>2. Готовая нейро-иллюстрация высокой четкости</div>
                 <div className="rounded-2xl overflow-hidden border border-pink-300 bg-white/60 shadow-xs">
                   <img
-                    src={AI_SHOWCASE_IMAGE_URL}
+                    src={toBrowserMediaProxyUrl(AI_SHOWCASE_IMAGE_URL) || AI_SHOWCASE_IMAGE_URL}
                     alt="Сгенерированная ИИ-картинка"
                     className="w-full h-36 sm:h-40 object-cover block"
                   />
@@ -308,7 +309,7 @@ export const InteractiveFeatureSimulator: React.FC<InteractiveFeatureSimulatorPr
                 <div className={GRADIENT_HEADING_CLASS}>3. Бесплатная облачная галерея и вставка</div>
                 <div className="flex items-center gap-3 min-w-0">
                   <img
-                    src={AI_SHOWCASE_IMAGE_URL}
+                    src={toBrowserMediaProxyUrl(AI_SHOWCASE_IMAGE_URL) || AI_SHOWCASE_IMAGE_URL}
                     alt="ИИ-картинка в галерее"
                     className="w-16 h-16 rounded-2xl object-cover border border-pink-300 shrink-0 shadow-xs"
                   />

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom';
 import { X, Image as ImageIcon, Check, Loader2, Search, Video as VideoIcon, FileText } from 'lucide-react';
 import { formatAbsoluteUrl, isVideoMediaUrl } from '../utils/urlUtils';
 import { ResponsiveActionBtn } from './ui-kit/ResponsiveActionBtn';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export type GalleryMediaFilter = 'images' | 'images_and_videos' | 'all';
 
@@ -187,9 +188,9 @@ export const GallerySelectModal: React.FC<GallerySelectModalProps> = ({
               {selectedUrls.map((url, sIdx) => (
                 <div key={`${url}-${sIdx}`} className="relative w-12 h-12 rounded-xl overflow-hidden border border-pink-300 shrink-0 group bg-white/80">
                   {isVideoMediaUrl(url) ? (
-                    <video src={url} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                    <video src={toBrowserMediaProxyUrl(url)} muted playsInline preload="metadata" className="w-full h-full object-cover" />
                   ) : (
-                    <img src={url} alt="" className="w-full h-full object-cover" />
+                    <img src={toBrowserMediaProxyUrl(url)} alt="" className="w-full h-full object-cover" />
                   )}
                   <button
                     type="button"
@@ -260,7 +261,7 @@ export const GallerySelectModal: React.FC<GallerySelectModalProps> = ({
                     {isVideo ? (
                       <>
                         <video
-                          src={url}
+                          src={toBrowserMediaProxyUrl(url)}
                           muted
                           playsInline
                           preload="metadata"
@@ -273,7 +274,7 @@ export const GallerySelectModal: React.FC<GallerySelectModalProps> = ({
                       </>
                     ) : isImage ? (
                       <img
-                        src={url}
+                        src={toBrowserMediaProxyUrl(url)}
                         alt={file.name || 'Картинка из галереи'}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                         loading="lazy"

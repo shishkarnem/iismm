@@ -4,7 +4,7 @@ import { UserAccount } from '../types';
 import NeuralSphere from './NeuralSphere';
 import { ImageBuilderModal } from './image-builder';
 import { getNormalizedTariffName, hasRainbowHeart } from '../utils/tariff/tariffUtils';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 interface ProfileAvatarBlockProps {
   user: UserAccount;
@@ -89,7 +89,7 @@ export default function ProfileAvatarBlock({
         <img 
           key={imageSrc}
           referrerPolicy="no-referrer"
-          src={imageSrc} 
+          src={toBrowserMediaProxyUrl(imageSrc) || imageSrc} 
           alt={user.name || user.firstName || 'Аватар'} 
           onClick={handleSocialClick}
           onLoadStart={() => {
@@ -183,7 +183,7 @@ export default function ProfileAvatarBlock({
       {showRainbowHeart && (
         <div className="absolute -top-3 -right-3 z-30 bg-transparent p-0 border-none shadow-none backdrop-blur-none cursor-pointer" title={`Значок радужного сердца — тариф ${tariffName}`}>
           <img 
-            src={BRAND_ASSETS.heartAvatar} 
+            src={toBrowserMediaProxyUrl(BRAND_ASSETS.heartAvatar) || BRAND_ASSETS.heartAvatar} 
             alt="Радужное сердце" 
             className="w-9 h-9 sm:w-10 sm:h-10 animate-pulse drop-shadow-md object-contain"
           />
@@ -197,7 +197,7 @@ export default function ProfileAvatarBlock({
           title="Генерация картинки"
           allowMultiple={false}
           initialAspectRatio="1:1"
-          initialMode="func_621"
+          initialMode="func_829"
           initialPrompt={`Стильный современный портрет-аватар для профиля «${user.name || user.firstName || 'Автор'}», выразительное мягкое освещение, высокое качество`}
           userId={String(user.id || user.telegramId || '16926299042')}
           userBalance={Number(user.balance ?? user.pointsBalance ?? 0)}

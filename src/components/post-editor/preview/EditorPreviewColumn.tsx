@@ -23,6 +23,7 @@ import { RichAudioPreview, RichDocumentPreview, RichVideoPreview } from './RichB
 import { CachedMediaImage } from '../../CachedMediaImage';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../../ui-kit/ResponsiveActionBtn';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { hasTitleOrHeadingInBody } from '../../../utils/formatting/postTitleAndTagHelpers';
 import {
   AttachmentKind,
@@ -53,6 +54,7 @@ interface EditorPreviewColumnProps {
   messageFormat: 'rich' | 'markdown_v2' | 'html';
   selectedChannels: string[];
   linkPreviewEnabled: boolean;
+  linkPreviewAboveText?: boolean;
   includeTitleInPost?: boolean;
   onDisableLinkPreview: () => void;
   attachmentType: 'none' | 'photo' | 'album' | 'video' | 'video_note' | 'audio' | 'voice' | 'document';
@@ -72,6 +74,7 @@ interface EditorPreviewColumnProps {
   isScheduledOrAutopost?: boolean;
   onOverLimitAttempt?: () => void;
   onSaveDraft: () => void;
+  onEnqueueChannelSlot?: () => void;
   onTestSendDm: () => void;
   onPublishNow: () => void;
   onRequestDeleteDraft?: () => void;
@@ -84,6 +87,7 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   messageFormat,
   selectedChannels,
   linkPreviewEnabled,
+  linkPreviewAboveText = false,
   includeTitleInPost = false,
   onDisableLinkPreview,
   attachmentType,
@@ -103,6 +107,7 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
   isScheduledOrAutopost = false,
   onOverLimitAttempt,
   onSaveDraft,
+  onEnqueueChannelSlot,
   onTestSendDm,
   onPublishNow,
   onRequestDeleteDraft,
@@ -235,7 +240,7 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
                         isVideoMediaUrl(url) ? (
                           <video
                             key={`${url}_${idx}`}
-                            src={url}
+                            src={toBrowserMediaProxyUrl(url)}
                             controls
                             muted
                             playsInline
@@ -254,13 +259,13 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
                     </div>
                   )}
                   {effectivePreviewAttachmentType === 'video' && effectivePrimaryUrl && (
-                    <video src={effectivePrimaryUrl} controls className="w-full max-h-64 object-contain" />
+                    <video src={toBrowserMediaProxyUrl(effectivePrimaryUrl)} controls className="w-full max-h-64 object-contain" />
                   )}
                   {effectivePreviewAttachmentType === 'video_note' && (
                     <div className="p-4 flex flex-col items-center justify-center gap-2">
                       {effectivePrimaryUrl ? (
                         <video
-                          src={effectivePrimaryUrl}
+                          src={toBrowserMediaProxyUrl(effectivePrimaryUrl)}
                           controls
                           className="w-44 h-44 rounded-full object-cover border-2 border-pink-400 shadow-md"
                         />
@@ -280,7 +285,7 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
                         <Music size={18} className="text-pink-600 shrink-0" />
                       )}
                       {effectivePrimaryUrl ? (
-                        <audio src={effectivePrimaryUrl} controls className="w-full" />
+                        <audio src={toBrowserMediaProxyUrl(effectivePrimaryUrl)} controls className="w-full" />
                       ) : (
                         <span className="text-[14px] text-slate-700">
                           {effectivePreviewAttachmentType === 'voice' ? 'Голосовое сообщение' : 'Аудиофайл'}
@@ -305,11 +310,16 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
               </div>
             )}
 
+            {/* Link Preview Card (above text when show_above_text = true) */}
+            {extractedUrl && linkPreviewAboveText && (
+              <TelegramLinkPreviewMockup info={extractedUrl} onDisable={onDisableLinkPreview} />
+            )}
+
             {/* Post Body */}
             <RichPreviewRenderer content={previewPostText} isRich={isRich} />
 
-            {/* Link Preview Card */}
-            {extractedUrl && (
+            {/* Link Preview Card (below text when show_above_text = false) */}
+            {extractedUrl && !linkPreviewAboveText && (
               <TelegramLinkPreviewMockup info={extractedUrl} onDisable={onDisableLinkPreview} />
             )}
 
@@ -318,8 +328,8 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
             </div>
           </div>
 
-          {/* Inline Buttons Preview */}
-          {inlineButtons.length > 0 && (
+          {/* Inline Buttons Preview (disabled for V2 album per Telegram sendMediaGroup spec) */}
+          {inlineButtons.length > 0 && (isRich || effectivePreviewAttachmentType !== 'album') && (
             <div className="space-y-1.5">
               {inlineButtons.map((row) => (
                 <div
@@ -484,6 +494,22 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
               disabled={isTestingSend}
               className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
             />
+
+            {onEnqueueChannelSlot && (
+              <ResponsiveActionBtn
+                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <CalendarClock size={17} />}
+                label="В очередь канала"
+                title={
+                  isOverLimit
+                    ? 'Превышен лимит символов Telegram — сократите текст перед постановкой в очередь'
+                    : 'Автоматически поставить пост в ближайшее свободное окно очереди выбранного канала'
+                }
+                variant="outline"
+                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onEnqueueChannelSlot}
+                disabled={isSaving}
+                className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
+              />
+            )}
 
             {!isScheduledOrAutopost && (
               <ResponsiveActionBtn

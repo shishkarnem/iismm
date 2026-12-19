@@ -14,10 +14,8 @@ import {
   Square
 } from 'lucide-react';
 import { Channel } from '../../types';
-import {
-  SCENARIO_STARTER_TEMPLATES,
-  createDefaultWorkflow
-} from '../scenarios/views/scenarioTemplates';
+import { createDefaultWorkflow } from '../scenarios/views/scenarioTemplates';
+import { useTemplatesCatalog } from '../templates/useTemplatesCatalog';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { OnboardingTelegramPreviewCard } from './OnboardingTelegramPreviewCard';
 import { OnboardingFormattedTextField } from './OnboardingFormattedTextField';
@@ -79,7 +77,11 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   onContinueToFinal
 }) => {
   const { pricing } = usePricingConfig(userId);
-  const [scenarioTplId, setScenarioTplId] = useState<string>(SCENARIO_STARTER_TEMPLATES[0].id);
+  const { items: dbScenarioTemplates } = useTemplatesCatalog(
+    ['scenario_v2', 'scenario_rich'],
+    userId
+  );
+  const [scenarioTplId, setScenarioTplId] = useState<string>('none');
   const [scenarioName, setScenarioName] = useState<string>('Мой автосценарий контента');
   const [scenarioTopicCategory, setScenarioTopicCategory] = useState<string>(
     'Полезные разборы, кейсы и новости сферы'
@@ -87,10 +89,8 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   const [scenarioCustomTextTemplate, setScenarioCustomTextTemplate] = useState<string>(
     'Напиши структурированный пост по теме «{{topic}}» с разделением на абзацы, живыми акцентами и практическими выводами.'
   );
-  const [activeFormatOverride, setActiveFormatOverride] = useState<'v2' | 'rich'>(
-    SCENARIO_STARTER_TEMPLATES[0].format
-  );
-  const [v2LayoutPreset, setV2LayoutPreset] = useState<string>('magazine_v2');
+  const [activeFormatOverride, setActiveFormatOverride] = useState<'v2' | 'rich'>('v2');
+  const [v2LayoutPreset, setV2LayoutPreset] = useState<string>('none');
   const [beautyExampleTemplate, setBeautyExampleTemplate] = useState<string>('');
   const [showBeautyOptions, setShowBeautyOptions] = useState<boolean>(false);
 
@@ -120,8 +120,11 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
 
   const buildConfiguredScenario = () => {
     const tpl =
-      SCENARIO_STARTER_TEMPLATES.find((t) => t.id === scenarioTplId) ||
-      SCENARIO_STARTER_TEMPLATES[0];
+      scenarioTplId === 'none'
+        ? null
+        : dbScenarioTemplates.find((t) => t.id === scenarioTplId) || null;
+    const tplFormat: 'v2' | 'rich' =
+      tpl?.category === 'scenario_rich' || tpl?.configJson?.format === 'rich' ? 'rich' : 'v2';
 
     const cleanDmId = parseInt(String(dmTelegramId || '').replace(/\D/g, ''), 10);
     let effectiveChannels: string[] = [];
@@ -138,13 +141,12 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       publishTimingMode = 'draft_only';
     }
 
-    const effectiveFormat = activeFormatOverride || tpl.format;
-    const matchedTemplateId =
-      tpl.format === effectiveFormat
-        ? tpl.id
-        : effectiveFormat === 'rich'
-        ? 'rich_classic_longread'
-        : 'v2_fast_autopost';
+    const effectiveFormat = activeFormatOverride || (tpl ? tplFormat : 'v2');
+    const matchedTemplateId = !tpl
+      ? 'none'
+      : tplFormat === effectiveFormat
+      ? tpl.id
+      : 'none';
 
     const built = createDefaultWorkflow(
       scenarioName.trim() || 'Мой первый автосценарий',
@@ -152,7 +154,8 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       channels,
       effectiveFormat,
       matchedTemplateId,
-      effectiveChannels
+      effectiveChannels,
+      tpl
     );
 
     if (savedScenarioId) {
@@ -232,7 +235,7 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
       }
       return n;
     });
-    built.messageFormat = activeFormatOverride || tpl.format;
+    built.messageFormat = activeFormatOverride || (tpl ? tplFormat : 'v2');
 
     return { built, cleanDmId: !isNaN(cleanDmId) ? cleanDmId : undefined };
   };
@@ -518,33 +521,44 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
               Создайте и сразу протестируйте автоматический сценарий в действии
             </h4>
             <p className="text-[14px] text-slate-700 font-medium break-words">
-              При создании сценария по шаблону он моментально запустится прямо сейчас: сгенерирует тему, напишет и оформит пост (в v2 сначала генерируется текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)}, а если настроено красивое оформление или шаблон — блок строго дожидается 2-го ответа ИИ для оформления и правки длины за +{formatIirkyCount(pricing.scenarioAi.textGeneration)} = {formatIirkyCount(pricing.scenarioAi.textGenerationV2)}, иначе отправляет сразу после 1-го шага; в Rich — текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)} и отдельная нейро-верстка за {formatIirkyCount(pricing.textAi.beautyPostAi)}; иллюстрации через модели 621, 784 или 791) и покажет готовый результат!
+              При создании сценария по шаблону он моментально запустится прямо сейчас: сгенерирует тему, напишет и оформит пост (в v2 сначала генерируется текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)}, а если настроено красивое оформление или шаблон — блок строго дожидается 2-го ответа ИИ для оформления и правки длины за +{formatIirkyCount(pricing.scenarioAi.textGeneration)} = {formatIirkyCount(pricing.scenarioAi.textGenerationV2)}, иначе отправляет сразу после 1-го шага; в Rich — текст за {formatIirkyCount(pricing.scenarioAi.textGeneration)} и отдельная нейро-верстка за {formatIirkyCount(pricing.textAi.beautyPostAi)}; иллюстрации через 829 🍌🍌🍌, 787 Free, 621 Grok, 826 Flux, 818 Muse или 791 GPT) и покажет готовый результат!
             </p>
           </div>
         </div>
 
         <GradientSelect
-          label="Выберите готовый шаблон цепочки сценария (v2 или Rich)"
+          label="Шаблон стиля и цепочки сценария из базы данных (v2 или Rich, необязательно)"
           value={scenarioTplId}
           onChange={(nextId) => {
             setScenarioTplId(nextId);
-            const foundTpl = SCENARIO_STARTER_TEMPLATES.find((t) => t.id === nextId);
-            if (foundTpl) {
-              setActiveFormatOverride(foundTpl.format);
-            }
-            if (nextId === 'v2_light_no_beauty') {
+            if (nextId === 'none') {
               setV2LayoutPreset('none');
-            } else if (nextId === 'v2_deep_history') {
-              setV2LayoutPreset('expert_cards_v2');
-            } else if (nextId === 'v2_fast_autopost') {
-              setV2LayoutPreset('magazine_v2');
+              return;
+            }
+            const foundTpl = dbScenarioTemplates.find((t) => t.id === nextId);
+            if (foundTpl) {
+              const fmt: 'v2' | 'rich' =
+                foundTpl.category === 'scenario_rich' || foundTpl.configJson?.format === 'rich'
+                  ? 'rich'
+                  : 'v2';
+              setActiveFormatOverride(fmt);
+              setV2LayoutPreset(
+                fmt === 'v2' ? String(foundTpl.configJson?.v2LayoutPreset || 'none') : 'none'
+              );
             }
           }}
-          options={SCENARIO_STARTER_TEMPLATES.map((t) => ({
-            value: t.id,
-            label: t.title,
-            hint: t.description
-          }))}
+          options={[
+            {
+              value: 'none',
+              label: 'Без шаблона стиля (свободный сценарий)',
+              hint: 'Нейросеть пишет свободно по вашему заданию без привязки к шаблону стиля'
+            },
+            ...dbScenarioTemplates.map((t) => ({
+              value: t.id,
+              label: t.title,
+              hint: t.description
+            }))
+          ]}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">

@@ -11,13 +11,23 @@ import {
   NormalizedImageFunctionMode,
   ImageTargetMode,
   ImageBuilderSyncedConfig,
+  Function829Config,
   Function787Config,
+  Function826Config,
   Function791Config,
+  Function818Config,
+  ASPECT_RATIO_OPTIONS_829,
+  ASPECT_RATIO_OPTIONS_826,
   ASPECT_RATIO_OPTIONS_791,
-  ASPECT_RATIO_OPTIONS_BASIC,
+  ASPECT_RATIO_OPTIONS_818,
   normalizeImageFunctionMode
 } from '../types';
-import { ReferenceImageSelector } from '../ReferenceImageSelector';
+import {
+  Banana829QuickPresetsBar,
+  Banana829SettingsPanel
+} from '../banana829/Banana829SettingsPanel';
+import { buildImageModelTiles } from '../banana829/banana829Presets';
+import { LegacyModelSettingsBlocks } from './LegacyModelSettingsBlocks';
 import {
   ImageBuilderResultBlock,
   ImageBuilderWaitingModal,
@@ -54,8 +64,11 @@ export interface UnifiedImageGeneratorPanelProps {
   initialMode?: string;
   initialAspectRatio?: string;
   initialReferenceUrl?: string;
+  initialFunc829Config?: Partial<Function829Config>;
   initialFunc787Config?: Partial<Function787Config>;
+  initialFunc826Config?: Partial<Function826Config>;
   initialFunc791Config?: Partial<Function791Config>;
+  initialFunc818Config?: Partial<Function818Config>;
 
   onApplyResult?: (urls: string[], targetMode: ImageTargetMode, synced: ImageBuilderSyncedConfig) => void;
   onSaveConfigOnly?: (synced: ImageBuilderSyncedConfig) => void;
@@ -66,19 +79,6 @@ export interface UnifiedImageGeneratorPanelProps {
   userBalance?: number;
   onRefreshUser?: () => void;
 }
-
-const SIZE_787_OPTIONS = [
-  { value: '1024x1024', label: '1024x1024 · Квадрат (1:1)' },
-  { value: '1536x1024', label: '1536x1024 · Горизонтальный (3:2)' },
-  { value: '1024x1536', label: '1024x1536 · Вертикальный (2:3)' },
-  { value: 'auto', label: 'auto · Авторазмер' }
-];
-
-const FORMAT_787_OPTIONS = [
-  { value: 'png', label: 'png · Четкие детали' },
-  { value: 'jpeg', label: 'jpeg · Компактный вес' },
-  { value: 'webp', label: 'webp · Современный формат' }
-];
 
 export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProps> = ({
   isScenarioMode = false,
@@ -91,11 +91,14 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
   allowMultiple = true,
   initialCount,
   initialPrompt = '',
-  initialMode = 'func_621',
-  initialAspectRatio = '16:9',
+  initialMode = 'func_829',
+  initialAspectRatio = 'auto',
   initialReferenceUrl = '',
+  initialFunc829Config,
   initialFunc787Config,
+  initialFunc826Config,
   initialFunc791Config,
+  initialFunc818Config,
   onApplyResult,
   onSaveConfigOnly,
   saveConfigButtonLabel,
@@ -105,18 +108,39 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
   onRefreshUser
 }) => {
   const { pricing: dynamicPricing } = usePricingConfig(userId);
+  const [cost829, setCost829] = useState(dynamicPricing.imageModels.func_829 ?? 8);
   const [cost787, setCost787] = useState(dynamicPricing.imageModels.func_787);
   const [cost621, setCost621] = useState(dynamicPricing.imageModels.func_621);
-  const [cost784, setCost784] = useState(dynamicPricing.imageModels.func_784);
+  const [cost826, setCost826] = useState(dynamicPricing.imageModels.func_826);
+  const [cost818, setCost818] = useState(dynamicPricing.imageModels.func_818);
   const [cost791, setCost791] = useState(dynamicPricing.imageModels.func_791);
 
   const [mode, setMode] = useState<NormalizedImageFunctionMode>(() => normalizeImageFunctionMode(initialMode));
+  const [aspectRatio829, setAspectRatio829] = useState<string>(
+    initialFunc829Config?.aspect_ratio ||
+      (ASPECT_RATIO_OPTIONS_829.some(o => o.value === initialAspectRatio) ? initialAspectRatio : 'auto')
+  );
+  const [background829, setBackground829] = useState<'opaque' | 'auto' | 'transparent'>(
+    initialFunc829Config?.background === 'transparent'
+      ? 'transparent'
+      : initialFunc829Config?.background === 'auto'
+      ? 'auto'
+      : 'opaque'
+  );
   const [aspectRatioBasic, setAspectRatioBasic] = useState<'16:9' | '9:16' | '1:1'>(() =>
     initialAspectRatio === '9:16' || initialAspectRatio === '1:1' ? initialAspectRatio : '16:9'
+  );
+  const [aspectRatio826, setAspectRatio826] = useState<string>(
+    initialFunc826Config?.aspect_ratio ||
+      (ASPECT_RATIO_OPTIONS_826.some(o => o.value === initialAspectRatio) ? initialAspectRatio : 'auto')
   );
   const [aspectRatio791, setAspectRatio791] = useState<string>(
     initialFunc791Config?.aspect_ratio ||
       (ASPECT_RATIO_OPTIONS_791.some(o => o.value === initialAspectRatio) ? initialAspectRatio : 'auto')
+  );
+  const [aspectRatio818, setAspectRatio818] = useState<string>(
+    initialFunc818Config?.aspect_ratio ||
+      (ASPECT_RATIO_OPTIONS_818.some(o => o.value === initialAspectRatio) ? initialAspectRatio : 'auto')
   );
   const [prompt, setPrompt] = useState(initialPrompt || '');
   const [selectedImageStyleId, setSelectedImageStyleId] = useState<string>('none');
@@ -126,17 +150,28 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
     return 1;
   });
 
-  // Reference URLs per function (787 always uses empty references by default)
-  const [referenceUrl784, setReferenceUrl784] = useState(initialReferenceUrl || '');
+  // Reference URLs per function (787 Free always uses empty references by default)
+  const [imagesUrls829, setImagesUrls829] = useState(
+    initialFunc829Config?.images_urls || initialReferenceUrl || ''
+  );
+  const [filesUrl826, setFilesUrl826] = useState(
+    initialFunc826Config?.filesUrl || initialReferenceUrl || ''
+  );
   const [imagesUrls791, setImagesUrls791] = useState(
     initialFunc791Config?.images_urls || initialReferenceUrl || ''
+  );
+  const [imagesUrls818, setImagesUrls818] = useState(
+    initialFunc818Config?.images_urls || initialReferenceUrl || ''
   );
 
   // Function 787 parameters (quality=auto, background=auto, response_format=url, mode=sync, debug=false fixed)
   const aiModel787 = 'am/flux.2-klein-4b';
   const [size787, setSize787] = useState(initialFunc787Config?.size || '1024x1024');
   const [outputFormat787, setOutputFormat787] = useState(initialFunc787Config?.output_format || 'png');
+  const [debug829, setDebug829] = useState(Boolean(initialFunc829Config?.debug));
+  const [debug826, setDebug826] = useState(Boolean(initialFunc826Config?.debug));
   const [debug791, setDebug791] = useState(Boolean(initialFunc791Config?.debug));
+  const [debug818, setDebug818] = useState(Boolean(initialFunc818Config?.debug));
   const didMountSyncRef = useRef(false);
 
   // Live generation states
@@ -152,24 +187,32 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
   const [isFullscreenPreview, setIsFullscreenPreview] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const handleSharedRefsChange = (nextVal: string) => {
+    setImagesUrls829(nextVal);
+    setImagesUrls818(nextVal);
+    setImagesUrls791(nextVal);
+    setFilesUrl826(nextVal);
+  };
+  const lastExtRefProp = useRef(initialReferenceUrl);
   useEffect(() => {
+    if (initialReferenceUrl !== lastExtRefProp.current) {
+      lastExtRefProp.current = initialReferenceUrl;
+      handleSharedRefsChange(initialReferenceUrl || '');
+    }
+  }, [initialReferenceUrl]);
+  useEffect(() => {
+    setCost829(dynamicPricing.imageModels.func_829 ?? 8);
     setCost787(dynamicPricing.imageModels.func_787);
     setCost621(dynamicPricing.imageModels.func_621);
-    setCost784(dynamicPricing.imageModels.func_784);
+    setCost826(dynamicPricing.imageModels.func_826);
+    setCost818(dynamicPricing.imageModels.func_818);
     setCost791(dynamicPricing.imageModels.func_791);
   }, [dynamicPricing]);
-
   useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | null = null;
-    if (isGenerating) {
-      setGenerationSeconds(0);
-      timer = setInterval(() => setGenerationSeconds(prev => prev + 1), 1000);
-    } else {
-      setGenerationSeconds(0);
-    }
-    return () => {
-      if (timer) clearInterval(timer);
-    };
+    if (!isGenerating) { setGenerationSeconds(0); return; }
+    setGenerationSeconds(0);
+    const timer = setInterval(() => setGenerationSeconds(prev => prev + 1), 1000);
+    return () => clearInterval(timer);
   }, [isGenerating]);
 
   const buildSyncedConfig = (
@@ -186,13 +229,26 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         ? 'slideshow'
         : 'album';
 
-    const activeAspect = mode === 'func_791' ? aspectRatio791 : aspectRatioBasic;
+    const activeAspect =
+      mode === 'func_829'
+        ? aspectRatio829
+        : mode === 'func_818'
+        ? aspectRatio818
+        : mode === 'func_791'
+        ? aspectRatio791
+        : mode === 'func_826'
+        ? aspectRatio826
+        : aspectRatioBasic;
     const activeRef =
-      mode === 'func_791'
+      mode === 'func_829'
+        ? imagesUrls829.trim()
+        : mode === 'func_818'
+        ? imagesUrls818.trim()
+        : mode === 'func_791'
         ? imagesUrls791.trim()
-        : mode === 'func_787'
-        ? ''
-        : referenceUrl784.trim();
+        : mode === 'func_826'
+        ? filesUrl826.trim()
+        : '';
 
     return {
       mode,
@@ -202,6 +258,13 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
       imageCount: resolvedCount,
       targetMode: overrideTargetMode || fallbackTarget,
       referenceUrl: activeRef,
+      func829: {
+        aspect_ratio: aspectRatio829,
+        background: background829,
+        images_urls: imagesUrls829.trim(),
+        resolution: '1K',
+        debug: debug829
+      },
       func787: {
         ai_model: aiModel787,
         size: size787,
@@ -214,10 +277,20 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         mode: 'sync',
         debug: false
       },
+      func826: {
+        aspect_ratio: aspectRatio826,
+        filesUrl: filesUrl826.trim(),
+        debug: debug826
+      },
       func791: {
         aspect_ratio: aspectRatio791,
         images_urls: imagesUrls791.trim(),
         debug: debug791
+      },
+      func818: {
+        aspect_ratio: aspectRatio818,
+        images_urls: imagesUrls818.trim(),
+        debug: debug818
       }
     };
   };
@@ -236,52 +309,42 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
     mode,
     prompt,
     promptMode,
+    aspectRatio829,
+    background829,
     aspectRatioBasic,
+    aspectRatio826,
     aspectRatio791,
+    aspectRatio818,
     imageCount,
-    referenceUrl784,
+    imagesUrls829,
+    filesUrl826,
     imagesUrls791,
+    imagesUrls818,
     size787,
     outputFormat787,
-    debug791
+    debug829,
+    debug826,
+    debug791,
+    debug818
   ]);
 
   const getUnitCost = () => {
+    if (mode === 'func_829') return cost829;
     if (mode === 'func_787') return cost787;
     if (mode === 'func_621') return cost621;
-    if (mode === 'func_784') return cost784;
+    if (mode === 'func_826') return cost826;
+    if (mode === 'func_818') return cost818;
     return cost791;
   };
 
   const getFunctionLabel = () => {
-    if (mode === 'func_787') return '787 · Без текста';
-    if (mode === 'func_621') return '621 · Иллюстрация';
-    if (mode === 'func_784') return '784 · Заголовок на обложке';
-    return '791 · Инфографика и кириллица';
+    if (mode === 'func_829') return '829 🍌🍌🍌';
+    if (mode === 'func_787') return '787 Free';
+    if (mode === 'func_621') return '621 Grok';
+    if (mode === 'func_826') return '826 Flux';
+    if (mode === 'func_818') return '818 Muse';
+    return '791 GPT';
   };
-
-  const functionOptions = [
-    {
-      value: 'func_787',
-      label: `787 · Быстрый визуал без текста · ${cost787 === 0 ? 'Бесплатно' : `${cost787} Иирок`}`,
-      hint: 'Чистая атмосфера, фото и арт без надписей'
-    },
-    {
-      value: 'func_621',
-      label: `621 · Детальная иллюстрация · ${cost621} Иирок`,
-      hint: 'Сочная композиция с выбором пропорций 16:9, 9:16 или 1:1'
-    },
-    {
-      value: 'func_784',
-      label: `784 · Обложка с коротким заголовком · ${cost784} Иирок`,
-      hint: 'Крупная надпись на обложке и 1 картинка-референс'
-    },
-    {
-      value: 'func_791',
-      label: `791 · Инфографика и любой текст на кириллице · ${cost791} Иирок`,
-      hint: 'Умеет всё: диалоги, карточки, инфографику на кириллице без ограничений и до 16 референсов'
-    }
-  ];
 
   const batchCountOptions = Array.from(
     { length: defaultTargetMode === 'slideshow' || defaultTargetMode === 'collage' ? 9 : 10 },
@@ -296,26 +359,43 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
     }
   );
 
-  const maxPromptChars = mode === 'func_791' ? 5000 : 1500;
+  const maxPromptChars =
+    mode === 'func_829'
+      ? 20000
+      : mode === 'func_791' || mode === 'func_818' || mode === 'func_826'
+      ? 5000
+      : 1500;
 
   const refCountActive =
-    mode === 'func_791'
+    mode === 'func_829'
+      ? imagesUrls829.split(/[\n,]+/).filter(s => s.trim()).length
+      : mode === 'func_818'
+      ? imagesUrls818.split(/[\n,]+/).filter(s => s.trim()).length
+      : mode === 'func_791'
       ? imagesUrls791.split(/[\n,]+/).filter(s => s.trim()).length
-      : mode === 'func_784'
-      ? referenceUrl784.trim()
-        ? 1
-        : 0
+      : mode === 'func_826'
+      ? filesUrl826.split(/[\n,]+/).filter(s => s.trim()).length
       : 0;
 
   const paramsSummary =
-    mode === 'func_791'
-      ? `${aspectRatio791} · 1k${refCountActive ? ` · Референсов: ${refCountActive}` : ''}${
+    mode === 'func_829'
+      ? `${aspectRatio829} · 1к · ${background829}${refCountActive ? ` · Референсов: ${refCountActive}` : ''}${
+          debug829 ? ' · Отладка' : ''
+        }`
+      : mode === 'func_818'
+      ? `${aspectRatio818} · WebP ~2.5 Мп${refCountActive ? ` · Референсов: ${refCountActive}` : ''}${
+          debug818 ? ' · Отладка' : ''
+        }`
+      : mode === 'func_791'
+      ? `${aspectRatio791} · 1к${refCountActive ? ` · Референсов: ${refCountActive}` : ''}${
           debug791 ? ' · Отладка' : ''
+        }`
+      : mode === 'func_826'
+      ? `${aspectRatio826} · 1к · low · png${refCountActive ? ` · Референсов: ${refCountActive}` : ''}${
+          debug826 ? ' · Отладка' : ''
         }`
       : mode === 'func_787'
       ? `${size787} · ${outputFormat787}`
-      : mode === 'func_784'
-      ? `${aspectRatioBasic} · 1k${refCountActive ? ' · Референс: 1' : ''}`
       : `${aspectRatioBasic}`;
 
   const handleStopGeneration = () => {
@@ -371,17 +451,32 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
             : {})
         };
 
-        if (mode === 'func_791') {
+        if (mode === 'func_829') {
+          payload.aspectRatio = aspectRatio829;
+          payload.resolution = '1K';
+          payload.ai_model = 'nano-banana-3';
+          payload.background = background829;
+          payload.debug = debug829;
+          if (imagesUrls829.trim()) payload.images_urls = imagesUrls829.trim();
+        } else if (mode === 'func_818') {
+          payload.aspectRatio = aspectRatio818;
+          payload.ai_model = 'muse-image';
+          payload.debug = debug818;
+          if (imagesUrls818.trim()) payload.images_urls = imagesUrls818.trim();
+        } else if (mode === 'func_791') {
           payload.aspectRatio = aspectRatio791;
           payload.resolution = '1K';
           payload.debug = debug791;
           if (imagesUrls791.trim()) payload.images_urls = imagesUrls791.trim();
         } else if (mode === 'func_621') {
           payload.aspectRatio = aspectRatioBasic;
-        } else if (mode === 'func_784') {
-          payload.aspectRatio = aspectRatioBasic;
-          payload.resolution = '1K';
-          if (referenceUrl784.trim()) payload.referenceUrl = referenceUrl784.trim();
+        } else if (mode === 'func_826') {
+          payload.aspectRatio = aspectRatio826;
+          payload.debug = debug826;
+          if (filesUrl826.trim()) {
+            payload.filesUrl = filesUrl826.trim();
+            payload.referenceUrl = filesUrl826.trim();
+          }
         } else {
           payload.ai_model = aiModel787;
           payload.size = size787;
@@ -450,33 +545,15 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         <div className="text-[14px] font-bold text-slate-900 px-0.5">
           Тип генерации изображения
         </div>
-        <div className="grid grid-cols-2 gap-2.5 min-w-0">
-          {[
-            {
-              id: 'func_787' as NormalizedImageFunctionMode,
-              title: '787 · Без текста',
-              costLabel: cost787 === 0 ? 'Бесплатно' : `${cost787} Иирок`,
-              desc: 'Чистый атмосферный визуал и иллюстрация'
-            },
-            {
-              id: 'func_621' as NormalizedImageFunctionMode,
-              title: '621 · Иллюстрация',
-              costLabel: `${cost621} Иирок`,
-              desc: 'Художественный кадр с выбором пропорций'
-            },
-            {
-              id: 'func_784' as NormalizedImageFunctionMode,
-              title: '784 · С заголовком',
-              costLabel: `${cost784} Иирок`,
-              desc: 'Обложка с короткой крупной фразой, 1 референс'
-            },
-            {
-              id: 'func_791' as NormalizedImageFunctionMode,
-              title: '791 · Инфографика и кириллица',
-              costLabel: `${cost791} Иирок`,
-              desc: 'Любые тексты, комиксы, схемы и до 16 референсов'
-            }
-          ].map((tile) => {
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+          {buildImageModelTiles({
+            cost829,
+            cost787,
+            cost621,
+            cost826,
+            cost818,
+            cost791
+          }).map((tile) => {
             const isSelected = mode === tile.id;
             return (
               <button
@@ -484,6 +561,8 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
                 type="button"
                 onClick={() => setMode(tile.id)}
                 className={`text-left p-[1.5px] rounded-2xl transition-all cursor-pointer min-w-0 ${
+                  tile.fullSpan ? 'sm:col-span-2' : ''
+                } ${
                   isSelected
                     ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 shadow-sm'
                     : 'bg-pink-300/80 hover:bg-gradient-to-r hover:from-sky-400 hover:via-pink-400 hover:to-orange-400'
@@ -603,6 +682,22 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         }}
       />
 
+      {mode === 'func_829' && (
+        <Banana829QuickPresetsBar
+          onApplyStylePreset={(preset) => {
+            if (preset.aspectRatio) setAspectRatio829(preset.aspectRatio);
+            setPrompt((prev) => {
+              const base =
+                appliedStylePromptRef && prev.includes(appliedStylePromptRef)
+                  ? prev.replace(appliedStylePromptRef, '').trim()
+                  : prev.trim();
+              return base ? `${base}\n\n${preset.promptSnippet}` : preset.promptSnippet;
+            });
+            setAppliedStylePromptRef(preset.promptSnippet);
+          }}
+        />
+      )}
+
       <div className="space-y-1.5 min-w-0">
         <AutoGrowVoiceTextarea
           label={
@@ -628,10 +723,14 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
           placeholder={
             isScenarioMode && promptMode === 'auto'
               ? 'Например: минимализм, пастельные тона, студийное мягкое освещение...'
+              : mode === 'func_829'
+              ? 'Опишите картинку, обложку и точный текст на русском без капслока (829 🍌🍌🍌, до 20000 символов, до 14 референсов)...'
+              : mode === 'func_818'
+              ? 'Опишите комикс, сцену, надписи на русском языке или правки для загруженных фото (до 5000 символов)...'
               : mode === 'func_791'
               ? 'Опишите сцену, стиль, структуру инфографики или точный текст на кириллице (до 5000 символов, без ограничений)...'
-              : mode === 'func_784'
-              ? 'Опишите сцену и укажите короткую фразу в кавычках для обложки...'
+              : mode === 'func_826'
+              ? 'Опишите картинку на русском языке с нужными деталями, небольшим текстом и опорой на референсы (до 5000 символов)...'
               : 'Опишите композицию, освещение, стиль и детали без текста на картинке...'
           }
         />
@@ -648,82 +747,46 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
         summary={paramsSummary}
         defaultOpen={false}
       >
-        {mode === 'func_791' && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-              <GradientSelect
-                label="Соотношение сторон (aspect_ratio)"
-                value={aspectRatio791}
-                onChange={setAspectRatio791}
-                options={ASPECT_RATIO_OPTIONS_791}
-                searchable
-              />
-              <div className="p-2.5 rounded-2xl bg-gradient-to-r from-sky-50/80 via-pink-50/80 via-orange-50/80 via-pink-50/80 to-sky-50/80 border border-pink-300 flex items-center justify-between gap-2 min-h-[42px]">
-                <span className="text-[14px] text-slate-800 font-medium">
-                  Разрешение: 1K · Отладка (debug)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={debug791}
-                  onChange={(e) => setDebug791(e.target.checked)}
-                  className="w-5 h-5 accent-pink-600 cursor-pointer shrink-0"
-                />
-              </div>
-            </div>
-
-            <ReferenceImageSelector
-              referenceUrl={imagesUrls791}
-              onReferenceUrlChange={setImagesUrls791}
-              userId={userId}
-              title="Референсы для редактирования (images_urls)"
-              maxCount={16}
-            />
-          </div>
-        )}
-
-        {mode === 'func_784' && (
-          <div className="space-y-3">
-            <GradientSelect
-              label="Соотношение сторон"
-              value={aspectRatioBasic}
-              onChange={(val) => setAspectRatioBasic(val as '16:9' | '9:16' | '1:1')}
-              options={ASPECT_RATIO_OPTIONS_BASIC}
-            />
-            <ReferenceImageSelector
-              referenceUrl={referenceUrl784}
-              onReferenceUrlChange={setReferenceUrl784}
-              userId={userId}
-              title="Картинка-референс"
-              maxCount={1}
-            />
-          </div>
-        )}
-
-        {mode === 'func_621' && (
-          <GradientSelect
-            label="Соотношение сторон"
-            value={aspectRatioBasic}
-            onChange={(val) => setAspectRatioBasic(val as '16:9' | '9:16' | '1:1')}
-            options={ASPECT_RATIO_OPTIONS_BASIC}
+        {mode === 'func_829' && (
+          <Banana829SettingsPanel
+            aspectRatio={aspectRatio829}
+            onAspectRatioChange={setAspectRatio829}
+            background={background829}
+            onBackgroundChange={setBackground829}
+            imagesUrls={imagesUrls829}
+            onImagesUrlsChange={handleSharedRefsChange}
+            debug={debug829}
+            onDebugChange={setDebug829}
+            cost829={cost829}
+            userId={userId}
           />
         )}
-
-        {mode === 'func_787' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <GradientSelect
-              label="Размер кадра"
-              value={size787}
-              onChange={setSize787}
-              options={SIZE_787_OPTIONS}
-            />
-            <GradientSelect
-              label="Формат файла"
-              value={outputFormat787}
-              onChange={setOutputFormat787}
-              options={FORMAT_787_OPTIONS}
-            />
-          </div>
-        )}
+        <LegacyModelSettingsBlocks
+          mode={mode}
+          userId={userId}
+          aspectRatio818={aspectRatio818}
+          onAspectRatio818Change={setAspectRatio818}
+          debug818={debug818}
+          onDebug818Change={setDebug818}
+          imagesUrls818={imagesUrls818}
+          aspectRatio791={aspectRatio791}
+          onAspectRatio791Change={setAspectRatio791}
+          debug791={debug791}
+          onDebug791Change={setDebug791}
+          imagesUrls791={imagesUrls791}
+          aspectRatio826={aspectRatio826}
+          onAspectRatio826Change={setAspectRatio826}
+          debug826={debug826}
+          onDebug826Change={setDebug826}
+          filesUrl826={filesUrl826}
+          aspectRatioBasic={aspectRatioBasic}
+          onAspectRatioBasicChange={setAspectRatioBasic}
+          size787={size787}
+          onSize787Change={setSize787}
+          outputFormat787={outputFormat787}
+          onOutputFormat787Change={setOutputFormat787}
+          onSharedRefsChange={handleSharedRefsChange}
+        />
       </CollapsibleSection>
 
       {errorMessage && (

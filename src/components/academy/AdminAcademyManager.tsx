@@ -17,7 +17,12 @@ import {
 } from 'lucide-react';
 import { InlineButton, UserAccount } from '../../types';
 import { TelegramPostTextEditor } from '../TelegramPostTextEditor';
-import { MarkdownRenderer } from '../MarkdownRenderer';
+import {
+  MarkdownRenderer,
+  ZoomableMarkdownImage,
+  ImageLightboxModal,
+  LightboxImageItem
+} from '../MarkdownRenderer';
 import { InlineButtonsBuilder } from '../InlineButtonsBuilder';
 import { FileUpload } from '../FileUpload';
 import {
@@ -53,6 +58,7 @@ export const AdminAcademyManager: React.FC<AdminAcademyManagerProps> = ({ curren
   const [formInlineButtons, setFormInlineButtons] = useState<InlineButton[][]>([]);
   const [formIsPublished, setFormIsPublished] = useState<boolean>(true);
   const [showPreviewPane, setShowPreviewPane] = useState<boolean>(true);
+  const [previewLightboxImage, setPreviewLightboxImage] = useState<LightboxImageItem | null>(null);
 
   const [saving, setSaving] = useState<boolean>(false);
   const [deletingTarget, setDeletingTarget] = useState<AcademyArticleItem | null>(null);
@@ -325,7 +331,7 @@ export const AdminAcademyManager: React.FC<AdminAcademyManagerProps> = ({ curren
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5 min-w-0">
                 <label className="block text-[14px] font-bold text-slate-900">
-                  Раздел обучения (1 из 7)
+                  Раздел обучения (1 из {sections.length})
                 </label>
                 <select
                   value={formSectionSlug}
@@ -407,6 +413,21 @@ export const AdminAcademyManager: React.FC<AdminAcademyManagerProps> = ({ curren
             {/* Platform Rich Markdown Editor + Live Preview */}
             <div className={`grid grid-cols-1 ${showPreviewPane ? 'xl:grid-cols-2' : ''} gap-5 items-start`}>
               <div className="min-w-0 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90 border border-pink-300">
+                  <div className="text-[14px] font-bold text-slate-900">
+                    Объём текста: <span className="text-pink-700">{formContent.length}</span> симв. (цель ~5000)
+                  </div>
+                  <FileUpload
+                    accept="image/*"
+                    buttonLabel="Вставить скриншот в текст"
+                    onUploaded={(_key, url) => {
+                      if (!url) return;
+                      const snippet = `\n\n![Скриншот интерфейса](${url})\n\n`;
+                      setFormContent(prev => `${prev.trimEnd()}${snippet}`);
+                    }}
+                  />
+                </div>
+
                 <TelegramPostTextEditor
                   text={formContent}
                   onChange={setFormContent}
@@ -446,10 +467,10 @@ export const AdminAcademyManager: React.FC<AdminAcademyManagerProps> = ({ curren
                         </p>
                       )}
                       {formAttachmentUrl && (
-                        <img
-                          src={formAttachmentUrl}
-                          alt=""
-                          className="w-full max-h-60 object-cover rounded-2xl"
+                        <ZoomableMarkdownImage
+                          url={formAttachmentUrl}
+                          alt={formTitle || 'Обложка статьи'}
+                          onImageClick={(url, alt) => setPreviewLightboxImage({ url, alt })}
                         />
                       )}
                       <div className="text-[15px] text-slate-900 leading-relaxed min-w-0 break-words pt-2 border-t border-pink-300/60">
@@ -457,8 +478,13 @@ export const AdminAcademyManager: React.FC<AdminAcademyManagerProps> = ({ curren
                           content={formContent}
                           format={formFormatMode}
                           inlineButtons={formInlineButtons as any}
+                          onImageClick={(url, alt) => setPreviewLightboxImage({ url, alt })}
                         />
                       </div>
+                      <ImageLightboxModal
+                        image={previewLightboxImage}
+                        onClose={() => setPreviewLightboxImage(null)}
+                      />
                     </div>
                   </div>
                 </div>

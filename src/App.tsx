@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { BRAND_ASSETS } from './constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from './constants/proTalkStorage';
 import { UserAccount } from './types';
 import Sidebar from './components/Sidebar';
 import BottomNavbar from './components/BottomNavbar';
@@ -8,6 +8,7 @@ import { CabinetLoginPreloader } from './components/CabinetLoginPreloader';
 import AuthModal from './components/AuthModal';
 import LiquidGlassBackground from './components/LiquidGlassBackground';
 import { useAppVersion } from './components/footer/useAppVersion';
+import { EcosystemProductsBar } from './components/footer/EcosystemProductsBar';
 import { Globe, HelpCircle } from 'lucide-react';
 import { motion } from 'motion/react';
 import { NeurosphereLoader } from './components/loaders/NeurosphereLoader';
@@ -22,6 +23,7 @@ import {
 } from './hooks/useAppRouting';
 import { useAppWorkspaceData } from './hooks/useAppWorkspaceData';
 import { useDocumentTitle } from './hooks/useDocumentTitle';
+import { clearPersistentSession, detectIsPwaLaunch, hasPersistentSession, savePersistentSession } from './hooks/pwa/usePWAInstall';
 
 const SocialPage = lazy(() => import('./pages/SocialPage'));
 const MarketPage = lazy(() => import('./pages/MarketPage'));
@@ -76,17 +78,20 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
     try {
       const initialPath = typeof window !== 'undefined' ? window.location.pathname : '';
+      const isPwa = detectIsPwaLaunch();
+      if (isPwa && hasPersistentSession()) return true;
       if (initialPath === '/' || initialPath === '' || initialPath === '/main' || initialPath === '/chat') {
-        sessionStorage.removeItem('iismm_session_auth');
-        localStorage.removeItem('iismm_session_auth');
-        return false;
+        if (!isPwa) {
+          clearPersistentSession();
+          return false;
+        }
+        return hasPersistentSession();
       }
-      return sessionStorage.getItem('iismm_session_auth') === 'true';
+      return sessionStorage.getItem('iismm_session_auth') === 'true' || hasPersistentSession();
     } catch {
       return false;
     }
   });
-
   const [isCabinetPreloading, setIsCabinetPreloading] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isOnboardingTourOpen, setIsOnboardingTourOpen] = useState(false);
@@ -95,8 +100,15 @@ export default function App() {
   const pendingAuthRedirectRef = useRef<string>('/profile');
   const isLoggedInRef = useRef<boolean>(isLoggedIn);
   isLoggedInRef.current = isLoggedIn;
-
-  const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
+  const [currentPath, setCurrentPath] = useState(() => {
+    if (typeof window === 'undefined') return '/';
+    const p = window.location.pathname;
+    if (detectIsPwaLaunch() && (p === '/' || p === '' || p === '/main') && hasPersistentSession()) {
+      window.history.replaceState(null, '', '/profile');
+      return '/profile';
+    }
+    return p;
+  });
   const mainContentRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -181,15 +193,23 @@ export default function App() {
       const path = window.location.pathname;
 
       if (path === '/' || path === '' || path === '/main' || path === '/chat') {
-        try {
-          sessionStorage.removeItem('iismm_session_auth');
-          localStorage.removeItem('iismm_session_auth');
-        } catch {}
+        if (detectIsPwaLaunch()) {
+          if (isLoggedInRef.current || hasPersistentSession()) {
+            setIsLoggedIn(true);
+            isLoggedInRef.current = true;
+            window.history.replaceState(null, '', '/profile');
+            setCurrentPath('/profile');
+            return;
+          }
+          pendingAuthRedirectRef.current = '/profile';
+          setCurrentPath(path === '/main' ? '/main' : '/');
+          setIsAuthModalOpen(true);
+          return;
+        }
+        clearPersistentSession();
         setIsLoggedIn(false);
         isLoggedInRef.current = false;
-        if (path === '/chat') {
-          window.history.replaceState(null, '', '/');
-        }
+        if (path === '/chat') window.history.replaceState(null, '', '/');
         setCurrentPath(path === '/main' ? '/main' : '/');
         return;
       }
@@ -310,8 +330,7 @@ export default function App() {
 
   const handleLogout = () => {
     try {
-      localStorage.removeItem('iismm_session_auth');
-      sessionStorage.removeItem('iismm_session_auth');
+      clearPersistentSession();
       localStorage.clear();
       sessionStorage.clear();
     } catch (e) {
@@ -320,23 +339,16 @@ export default function App() {
     setIsLoggedIn(false);
     changeRoute('/');
   };
-
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     if (document.documentElement) document.documentElement.scrollTop = 0;
     if (document.body) document.body.scrollTop = 0;
     if (mainContentRef.current) mainContentRef.current.scrollTop = 0;
   }, [currentPath]);
-
   const handleGlobalAuthSuccess = (authedUser: Partial<UserAccount>) => {
-    setUser((prev) => ({
-      ...prev,
-      ...authedUser
-    }));
-    try {
-      sessionStorage.setItem('iismm_session_auth', 'true');
-      localStorage.setItem('iismm_session_auth', 'true');
-    } catch {}
+    const mergedUser = { ...user, ...authedUser };
+    setUser((prev) => ({ ...prev, ...authedUser }));
+    savePersistentSession(mergedUser as Record<string, any>);
     setIsLoggedIn(true);
     isLoggedInRef.current = true;
     setIsAuthModalOpen(false);
@@ -470,9 +482,7 @@ export default function App() {
         currentUser={user}
         onUpdateUser={setUser}
         onComplete={() => {
-          try {
-            sessionStorage.setItem('iismm_session_auth', 'true');
-          } catch {}
+          savePersistentSession(user as Record<string, any>);
           setIsCabinetPreloading(false);
           setIsLoggedIn(true);
           isLoggedInRef.current = true;
@@ -521,7 +531,7 @@ export default function App() {
             } flex items-center justify-between gap-2`}
           >
             <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => changeRoute('/')}>
-              <img src={BRAND_ASSETS.logo} alt="ИИSMM" className="h-7 w-auto object-contain" />
+              <img src={toBrowserMediaProxyUrl(BRAND_ASSETS.logo)} alt="ИИSMM" className="h-7 w-auto object-contain" />
               <span className="text-[15px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 to-orange-600 bg-clip-text text-transparent hidden sm:inline">
                 Публикации и блог
               </span>
@@ -597,9 +607,10 @@ export default function App() {
         <footer
           className={`${
             postSubSlug ? 'max-w-5xl mx-auto px-4' : 'w-full px-4 md:px-[5%]'
-          } py-6 text-center text-[14px] font-medium text-slate-700`}
+          } py-6 space-y-5 text-center text-[14px] font-medium text-slate-700`}
         >
-          © 2026 ИИSMM {appVersion} · ООО «РентРоп» (ИНН 7726477438)
+          <EcosystemProductsBar />
+          <div>© 2026 ИИSMM {appVersion} · ООО «РентРоп» (ИНН 7726477438)</div>
         </footer>
 
         {globalAuthModal}
@@ -688,7 +699,7 @@ export default function App() {
               title="Профиль"
             >
               <img
-                src={user.userAvatar || user.photoUrl || user.avatarUrl || BRAND_ASSETS.heartAvatar}
+                src={toBrowserMediaProxyUrl(user.userAvatar || user.photoUrl || user.avatarUrl || BRAND_ASSETS.heartAvatar, { fallbackUrl: BRAND_ASSETS.heartAvatar })}
                 alt="Профиль"
                 className="w-10 h-10 rounded-full object-cover border-2 border-pink-400 p-0.5 shadow-xs bg-white/80"
                 referrerPolicy="no-referrer"
@@ -700,7 +711,7 @@ export default function App() {
               title="ИИSMM"
             >
               <img
-                src={BRAND_ASSETS.logo}
+                src={toBrowserMediaProxyUrl(BRAND_ASSETS.logo)}
                 alt="ИИSMM"
                 className="h-7 w-auto object-contain max-w-[120px]"
               />
@@ -744,7 +755,7 @@ export default function App() {
               title="ИИSMM"
             >
               <img
-                src={BRAND_ASSETS.logo}
+                src={toBrowserMediaProxyUrl(BRAND_ASSETS.logo)}
                 alt="ИИSMM"
                 className="h-7 w-auto object-contain max-w-[120px]"
               />

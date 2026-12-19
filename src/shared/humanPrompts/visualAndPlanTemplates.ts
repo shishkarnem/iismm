@@ -16,7 +16,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Живая комичная ситуация с абсурдным бытовым или рабочим выражением эмоций, готовая под мем.',
     prompt:
       'Смешной жизненный кадр на обычный телефон без глянца: нелепая бытовая или рабочая ситуация, выразительная мимика, смешная деталь на заднем плане, естественное освещение комнаты или офиса, ощущается как реальный вирусный мем из ленты.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 1,
@@ -30,7 +30,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Эстетичный кадр, от которого невозможно отвести взгляд: глубина света, воздух и магия момента.',
     prompt:
       'Завораживающая атмосферная фотография с кинематографичным светом: мягкие блики солнца сквозь туман или стекло, глубокие природные оттенки, тонкие детали текстур, лёгкое ощущение спокойствия и красоты момента без искусственного глянца.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 2,
@@ -44,7 +44,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Тёплая уютная сцена, вызывающая улыбку: пушистые детали, мягкий пастельный свет и доброта.',
     prompt:
       'Очень тёплая, нежная и уютная живая сцена в мягких пастельных оттенках: утренний солнечный зайчик, милый зверёк или тёплая домашняя деталь (кружка какао, мягкий плед, цветы), естественная глубина резкости, без пластиковой обработки.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 3,
@@ -58,7 +58,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Мистическая, тревожная и затягивающая сцена в духе странной истории или городской легенды.',
     prompt:
       'Странная, слегка пугающая и интригующая сцена как кадр из мистической истории: тусклый свет одинокого фонаря в тумане, необычная тревожная деталь в привычном месте, ощущение недосказанности и загадки, натуральные тени без перерисованного хоррора.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 4,
@@ -72,7 +72,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Максимально правдоподобный кадр «снято с руки» для искренних личных постов.',
     prompt:
       'Живая естественная фотография будто снята на обычный смартфон: слегка неидеальная композиция, реальный беспорядок или детали жизни на столе, мягкий дневной свет из окна, никакой студийной стерильности.',
-    configJson: { functionMode: 'func_621', aspectRatio: '4:5' },
+    configJson: { functionMode: 'func_829', aspectRatio: '4:5' },
     isPublic: true,
     isSystem: true,
     sortOrder: 5
@@ -80,11 +80,11 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
   {
     id: 'img_cover_bold_cyrillic',
     category: 'image_style',
-    title: 'Обложка с живым крупным заголовком',
-    description: 'Контрастный постер 784/791 с крупной читаемой кириллицей и чистой композицией.',
+    title: 'Обложка с русским заголовком (829 🍌🍌🍌)',
+    description: 'Контрастная обложка 829 🍌🍌🍌 (1к, плотный jpg) с чёткой читаемой кириллицей без капслока и чистой композицией.',
     prompt:
-      'Чистая выразительная обложка для Telegram с крупным читаемым русским заголовком в верхней части, свободным пространством вокруг текста, мягким объёмным светом и ярким смысловым объектом в нижней зоне.',
-    configJson: { functionMode: 'func_784', aspectRatio: '16:9' },
+      'Чистая выразительная обложка для Telegram с крупным читаемым русским заголовком без капслока в верхней части, свободным пространством вокруг текста, мягким объёмным светом и ярким смысловым объектом в нижней зоне.',
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 6
@@ -108,7 +108,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Тёплое домашнее утро, заметки, свет из окна и спокойное настроение.',
     prompt:
       'Тёплый утренний кадр у окна: чашка свежего кофе с лёгким паром, открытый блокнот, мягкие солнечные тени на деревянном столе, живая атмосфера спокойного начала дня.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 8
@@ -120,7 +120,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Ностальгический кадр с зерном плёнки, мягкой вспышкой и живыми воспоминаниями.',
     prompt:
       'Реалистичное фото на 35-мм плёнку с лёгким мягким зерном, тёплыми натуральными оттенками и атмосферой старого семейного альбома или поездки, живые искренние детали.',
-    configJson: { functionMode: 'func_621', aspectRatio: '3:2' },
+    configJson: { functionMode: 'func_829', aspectRatio: '3:2' },
     isPublic: true,
     isSystem: true,
     sortOrder: 9
@@ -132,7 +132,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Случайный момент на улице большого города: свет витрин, люди, движение.',
     prompt:
       'Атмосферная уличная фотография живого города: тёплый свет витрин или вечернего неба, отражения в лужах, силуэты прохожих в движении, ощущение реальной жизни.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 10
@@ -144,7 +144,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Неожиданное смешное столкновение обычных вещей, которое хочется рассмотреть.',
     prompt:
       'Реалистичная фотография неожиданной комичной сцены в обычной квартире или офисе: привычные предметы в абсурдной ситуации, естественный свет, высокая детализация, смотрится смешно с первого взгляда.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 11
@@ -156,7 +156,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Красивая предметная раскладка или фото в руках с живым естественным фоном.',
     prompt:
       'Живой предметный кадр как в личной подборке «зацени что нашла»: главный предмет крупно в руках или на красивой фактурной поверхности, мягкий дневной свет, приятные детали вокруг.',
-    configJson: { functionMode: 'func_621', aspectRatio: '4:5' },
+    configJson: { functionMode: 'func_829', aspectRatio: '4:5' },
     isPublic: true,
     isSystem: true,
     sortOrder: 12
@@ -164,7 +164,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
   {
     id: 'img_infographic_clear',
     category: 'image_style',
-    title: 'Понятная инфографика без перегруза (791)',
+    title: 'Понятная инфографика без перегруза (791 GPT)',
     description: 'Наглядная схема с читаемой кириллицей, стрелками и крупными цифрами для Rich и гайдов.',
     prompt:
       'Аккуратная понятная схема-инфографика на светлом воздушном фоне: 3–4 крупных блока с читаемым русским текстом, простые иконки, чёткие стрелки связей, много воздуха и никакого мелкого визуального шума.',
@@ -180,7 +180,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Душевный набросок маркерами или карандашом в блокноте, как личная пометка.',
     prompt:
       'Тёплый рисунок от руки цветными маркерами и тонким линером на слегка фактурной бумаге блокнота, живая неидеальная линия, понятный сюжет и лёгкие пометки.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 14
@@ -192,7 +192,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Мокрый асфальт, огни вечернего окна или дороги, настроение «вангую / мысли в ночи».',
     prompt:
       'Спокойная ночная сцена за окном машины или квартиры: тёплые огни далёких окон, мягкий дождь на стекле, глубокие контрасты без кислотного пересвета, атмосфера ночных мыслей.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 15
@@ -204,7 +204,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Капля росы, фактура ткани, кристаллы или живая природа в невероятном приближении.',
     prompt:
       'Потрясающий макро-кадр природной детали в естественном свете: микро-капли, тончайшие волокна, мягкое размытие фона и эффект присутствия внутри маленького мира.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 16
@@ -216,7 +216,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Драматичная мизансцена с историей, эмоцией героя и глубоким светом.',
     prompt:
       'Широкий атмосферный кадр будто из современного авторского кино: человек в естественной эмоциональной паузе, глубокая перспектива помещения или улицы, тёпло-холодный баланс света.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 17
@@ -228,7 +228,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Один сильный смысловой объект на чистом фоне — моментально цепляет взгляд в ленте.',
     prompt:
       'Лаконичная визуальная метафора: один неожиданный предмет в центре чистой спокойной композиции, мягкая тень, выразительная идея с первого взгляда без лишних деталей.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 18
@@ -240,7 +240,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Живые улыбки, разговор за столом или на прогулке, ощущение близости.',
     prompt:
       'Искренний живой кадр встречи друзей за уютным столом или на вечерней прогулке: естественный смех, тёплый свет гирлянд или лампы, непостановочные живые позы.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 19
@@ -252,7 +252,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Красивый фантазийный образ для постов про будущее, сны и смелые идеи.',
     prompt:
       'Элегантный сюрреалистичный образ в реалистичных текстурах: неожиданное сказочное сочетание привычных вещей, светлый воздух, мягкий золотистый свет и ощущение сбывшейся фантазии.',
-    configJson: { functionMode: 'func_621', aspectRatio: '1:1' },
+    configJson: { functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 20
@@ -264,7 +264,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     description: 'Маленький силуэт на фоне огромных гор, океана или неба — мощный визуальный акцент.',
     prompt:
       'Грандиозный пейзаж с маленькой фигурой путешественника на фоне огромных скал, волн или бесконечного неба: чувство простора, тишины и переосмысления.',
-    configJson: { functionMode: 'func_621', aspectRatio: '16:9' },
+    configJson: { functionMode: 'func_829', aspectRatio: '16:9' },
     isPublic: true,
     isSystem: true,
     sortOrder: 21
@@ -272,7 +272,7 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
   {
     id: 'img_flux_quick_clean',
     category: 'image_style',
-    title: 'Быстрая чистая сцена (Flux 787)',
+    title: 'Быстрая чистая сцена (787 Free)',
     description: 'Чёткий лёгкий визуал без текста под моментальную бесплатную генерацию.',
     prompt:
       'Чистая выразительная иллюстрация с главным объектом в центре, гармоничным мягким фоном и тёплым светом, без текста и мелких деталей.',
@@ -280,6 +280,30 @@ const RAW_HUMAN_IMAGE_STYLES: GenerationTemplateItem[] = [
     isPublic: true,
     isSystem: true,
     sortOrder: 22
+  },
+  {
+    id: 'img_muse_comic_text',
+    category: 'image_style',
+    title: 'Комикс и работа с текстом (Muse 818)',
+    description: 'Детализированный комикс на 3 экрана или постер с точными русскими фразами и до 10 референсов (~2.5 Мп).',
+    prompt:
+      'Современный выразительный комикс из нескольких экранов или детальная открытка с чёткими баблами речи на русском языке (без капслока): живые эмоции героев, продуманный задний план, аккуратная верстка текста внутри кадра.',
+    configJson: { functionMode: 'func_818', aspectRatio: '9:16' },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 23
+  },
+  {
+    id: 'img_muse_photo_edit',
+    category: 'image_style',
+    title: 'Редактирование и сборка по фото (Muse 818)',
+    description: 'Бережно переносит героев, товары или стиль с 1–10 референсов в новую детальную сцену.',
+    prompt:
+      'Бережно используй переданные фото-референсы: сохрани узнаваемые черты персонажей и предметов, перенеси их в живую новую сцену с мягким объёмным светом, глубокими деталями (~2.5 Мп) и естественными текстурами.',
+    configJson: { functionMode: 'func_818', aspectRatio: 'auto' },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 24
   }
 ];
 
@@ -405,7 +429,7 @@ const RAW_HUMAN_CAROUSEL_TEMPLATES: GenerationTemplateItem[] = [
     description: 'Узнаваемые жизненные переписки и реакции героев в виде карточек.',
     prompt:
       'Серия карточек-сцен с живым диалогом двух персонажей, где каждая реплика меняет выражение лица и атмосферу кадра до смешной развязки.',
-    configJson: { slideCount: 4, functionMode: 'func_784', aspectRatio: '1:1' },
+    configJson: { slideCount: 4, functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 10
@@ -441,7 +465,7 @@ const RAW_HUMAN_CAROUSEL_TEMPLATES: GenerationTemplateItem[] = [
     description: 'Тёплые, красивые карточки с заботливыми лайфхаками на каждый день.',
     prompt:
       'Нежная уютная серия карточек в единых пастельных оттенках: понятный жизненный совет на каждом слайде, тёплая атмосфера заботы.',
-    configJson: { slideCount: 4, functionMode: 'func_784', aspectRatio: '4:5' },
+    configJson: { slideCount: 4, functionMode: 'func_829', aspectRatio: '4:5' },
     isPublic: true,
     isSystem: true,
     sortOrder: 13
@@ -477,7 +501,7 @@ const RAW_HUMAN_CAROUSEL_TEMPLATES: GenerationTemplateItem[] = [
     description: 'Разрушение популярных заблуждений простыми и наглядными картинками.',
     prompt:
       'Чёткая серия «Как принято думать» vs «Как работает в жизни» в едином визуальном стиле и палитре.',
-    configJson: { slideCount: 4, functionMode: 'func_784', aspectRatio: '1:1' },
+    configJson: { slideCount: 4, functionMode: 'func_829', aspectRatio: '1:1' },
     isPublic: true,
     isSystem: true,
     sortOrder: 16
@@ -525,10 +549,22 @@ const RAW_HUMAN_CAROUSEL_TEMPLATES: GenerationTemplateItem[] = [
     description: 'Практичная памятка без лишней теории с крупной кириллицей.',
     prompt:
       'Чистая визуальная шпаргалка на светлом фоне: каждый слайд — одна ясная подсказка с читаемым русским текстом и простой иллюстрацией.',
-    configJson: { slideCount: 4, functionMode: 'func_784', aspectRatio: '4:5' },
+    configJson: { slideCount: 4, functionMode: 'func_829', aspectRatio: '4:5' },
     isPublic: true,
     isSystem: true,
     sortOrder: 20
+  },
+  {
+    id: 'car_muse_comic_dialogue',
+    category: 'carousel_template',
+    title: 'Сюжетный комикс и диалоги (Muse 818)',
+    description: 'Серия кадров или карусель от Muse 818 с чёткими русскими репликами и единым героем с референсов.',
+    prompt:
+      'Детализированная серия слайдов 4:5 в едином стиле Muse 818: перенеси одного героя с референса через 4 связанные сцены с баблами диалогов на русском языке, выразительной мимикой и яркой развязкой.',
+    configJson: { slideCount: 4, functionMode: 'func_818', aspectRatio: '4:5' },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 21
   }
 ];
 
@@ -772,6 +808,18 @@ const RAW_HUMAN_ALBUM_TEMPLATES: GenerationTemplateItem[] = [
     isPublic: true,
     isSystem: true,
     sortOrder: 20
+  },
+  {
+    id: 'alb_muse_10_batch',
+    category: 'album_template',
+    title: 'Детальный альбом до 10 кадров (Muse 818)',
+    description: 'Серия кадров высокого качества (~2.5 Мп) для альбома или карусели с поддержкой текста и до 10 референсов.',
+    prompt:
+      'Связная серия из нескольких высокодетализированных кадров в стиле Muse 818: единый герой или продукт, чистые композиции, чёткие короткие акценты на русском языке без капслока.',
+    configJson: { imageCount: 4, mediaType: 'album', functionMode: 'func_818', aspectRatio: '4:5' },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 21
   }
 ];
 

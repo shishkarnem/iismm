@@ -14,6 +14,7 @@ import {
   isAmbiguousNetworkTimeout,
   isPromoSlotCompletedOrTerminal,
   recordPromoRetryFailure,
+  resetPromoReminderInPg,
   sendDeduplicatedAlert,
   sentPromoReminderKeys
 } from './promoDeliveryLock';
@@ -63,7 +64,8 @@ async function notifySelectionError(db: any, sel: any, ch: any, targetChan: stri
       title: 'Ошибка отправки подборки на канал',
       message: `Не удалось отправить подборку «${sel.title}» на канал ${ch.channel_name || targetChan}. Причина: ${errMsg}`,
       type: 'publish',
-      link: `/folders?tab=selections&selectionId=${sel.id}`
+      link: `/folders?tab=selections&selectionId=${sel.id}`,
+      dedupKey: `sel_err_bell:${sel.id}:${ch.id}`
     });
   }
 }
@@ -134,20 +136,38 @@ export async function processPromoSelections(db: any, now: Date, nowIso: string)
             } catch {}
           }
 
+          let attemptedCount = 0;
+          let deliveredCount = 0;
           for (const [tgId, grp] of userGroups.entries()) {
             const userRemKey = `sel_rem_user_${sel.id}_${sel.scheduled_at || ''}_${tgId}`;
             if (sentPromoReminderKeys.has(userRemKey)) continue;
             sentPromoReminderKeys.add(userRemKey);
+            attemptedCount++;
 
             const channelsLabel = grp.channelNames.map((n) => `«${n}»`).join(', ');
             const customNote =
               grp.customTimes.length > 0 ? `\n⏱ Индивидуальное время выхода: ${grp.customTimes.join('; ')}` : '';
-            sendPrivateTelegramNotification(
+            const ok = await sendPrivateTelegramNotification(
               tgId,
               `🔔 <b>Напоминание о выходе подборки «${sel.title}»</b>\n\nОбщее время публикации: ${dateReadable}.${customNote}\n\nПожалуйста, убедитесь, что бот назначен администратором ${grp.channelNames.length > 1 ? 'ваших каналов' : 'вашего канала'} ${channelsLabel}.`,
               undefined,
-              { category: 'folders', title: `Напоминание о подборке «${sel.title}»` }
-            ).catch(() => {});
+              {
+                category: 'folders',
+                title: `Напоминание о подборке «${sel.title}»`,
+                dedupKey: userRemKey
+              }
+            ).catch(() => false);
+            if (ok) {
+              deliveredCount++;
+            } else {
+              sentPromoReminderKeys.delete(userRemKey);
+            }
+          }
+
+          if (attemptedCount > 0 && deliveredCount === 0) {
+            sentPromoReminderKeys.delete(selRemKey);
+            sel.reminder_sent = 0;
+            await resetPromoReminderInPg('promo_selections', String(sel.id), db);
           }
         }
       }

@@ -1,3 +1,12 @@
+export interface PostStyleMetaMediaItem {
+  type: 'photo' | 'video' | 'animation' | 'document' | 'audio' | 'voice';
+  url?: string;
+  posterUrl?: string;
+  fileName?: string;
+  mimeType?: string;
+  caption?: string;
+}
+
 export interface PostStyleMetaPayload {
   styleId?: string;
   styleTitle?: string;
@@ -8,6 +17,38 @@ export interface PostStyleMetaPayload {
   messageFormat?: 'v2' | 'rich';
   postPromptHint?: string;
   imagePromptHint?: string;
+  parsedFromWebhook?: boolean;
+  sourceChannel?: string;
+  publishToRss?: boolean;
+  suppressRawFromRss?: boolean;
+  markdownContent?: string;
+  coverImageUrl?: string;
+  mediaItems?: PostStyleMetaMediaItem[];
+}
+
+function normalizeStyleMediaItems(raw: any): PostStyleMetaMediaItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: PostStyleMetaMediaItem[] = [];
+  for (const it of raw.slice(0, 50)) {
+    if (!it || typeof it !== 'object') continue;
+    const t = String(it.type || '').toLowerCase();
+    const type: PostStyleMetaMediaItem['type'] =
+      t === 'video' || t === 'animation' || t === 'document' || t === 'audio' || t === 'voice'
+        ? t
+        : 'photo';
+    const url = cleanStr(it.url);
+    const posterUrl = cleanStr(it.posterUrl);
+    if (!url && !posterUrl) continue;
+    items.push({
+      type,
+      ...(url ? { url } : {}),
+      ...(posterUrl ? { posterUrl } : {}),
+      ...(cleanStr(it.fileName) ? { fileName: cleanStr(it.fileName) } : {}),
+      ...(cleanStr(it.mimeType) ? { mimeType: cleanStr(it.mimeType) } : {}),
+      ...(cleanStr(it.caption) ? { caption: cleanStr(it.caption) } : {})
+    });
+  }
+  return items.length > 0 ? items : undefined;
 }
 
 export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | undefined {
@@ -22,6 +63,13 @@ export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | un
     }
   }
   const nested = src.styleMeta && typeof src.styleMeta === 'object' ? src.styleMeta : {};
+  const rawPubRss = nested.publishToRss ?? src.publishToRss ?? parsedJson.publishToRss;
+  const rawSuppressRss = nested.suppressRawFromRss ?? src.suppressRawFromRss ?? parsedJson.suppressRawFromRss;
+  const rawParsedWh = nested.parsedFromWebhook ?? src.parsedFromWebhook ?? parsedJson.parsedFromWebhook;
+  const mdContent = cleanStr(nested.markdownContent ?? src.markdownContent ?? parsedJson.markdownContent);
+  const coverUrl = cleanStr(nested.coverImageUrl ?? src.coverImageUrl ?? parsedJson.coverImageUrl);
+  const mediaItems = normalizeStyleMediaItems(nested.mediaItems ?? src.mediaItems ?? parsedJson.mediaItems);
+
   const merged: PostStyleMetaPayload = {
     styleId: cleanStr(nested.styleId ?? src.styleId ?? src.style_id ?? src.postStyle ?? parsedJson.styleId),
     styleTitle: cleanStr(nested.styleTitle ?? src.styleTitle ?? src.style_title ?? parsedJson.styleTitle),
@@ -36,7 +84,16 @@ export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | un
         ? 'v2'
         : undefined,
     postPromptHint: cleanStr(nested.postPromptHint ?? parsedJson.postPromptHint),
-    imagePromptHint: cleanStr(nested.imagePromptHint ?? parsedJson.imagePromptHint)
+    imagePromptHint: cleanStr(nested.imagePromptHint ?? parsedJson.imagePromptHint),
+    ...(rawParsedWh !== undefined ? { parsedFromWebhook: Boolean(rawParsedWh) } : {}),
+    ...(cleanStr(nested.sourceChannel ?? src.sourceChannel ?? parsedJson.sourceChannel)
+      ? { sourceChannel: cleanStr(nested.sourceChannel ?? src.sourceChannel ?? parsedJson.sourceChannel) }
+      : {}),
+    ...(rawPubRss !== undefined ? { publishToRss: Boolean(rawPubRss) } : {}),
+    ...(rawSuppressRss !== undefined ? { suppressRawFromRss: Boolean(rawSuppressRss) } : {}),
+    ...(mdContent ? { markdownContent: mdContent } : {}),
+    ...(coverUrl ? { coverImageUrl: coverUrl } : {}),
+    ...(mediaItems ? { mediaItems } : {})
   };
 
   if (
@@ -44,7 +101,14 @@ export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | un
     !merged.styleTitle &&
     !merged.structureId &&
     !merged.scenarioId &&
-    !merged.imageStyleId
+    !merged.imageStyleId &&
+    !merged.parsedFromWebhook &&
+    !merged.sourceChannel &&
+    !merged.markdownContent &&
+    !merged.coverImageUrl &&
+    !merged.mediaItems &&
+    merged.publishToRss === undefined &&
+    merged.suppressRawFromRss === undefined
   ) {
     return undefined;
   }

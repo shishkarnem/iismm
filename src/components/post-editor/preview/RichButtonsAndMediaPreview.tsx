@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download, ExternalLink, FileText, Mic, Music, Play, Video } from 'lucide-react';
+import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 export interface ParsedRichButton {
   text: string;
@@ -198,7 +199,7 @@ export const RichDocumentPreview: React.FC<{
         </div>
       </div>
       <a
-        href={url}
+        href={toBrowserMediaProxyUrl(url, { silent: false })}
         target="_blank"
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 hover:bg-white border border-pink-300 text-pink-700 font-bold text-[14px] no-underline shrink-0 shadow-2xs"
@@ -219,7 +220,7 @@ export const RichVideoPreview: React.FC<{
       <Video size={16} className="text-pink-600 shrink-0" />
       <span className="truncate">{caption?.trim() || 'Видеоролик в статье'}</span>
     </div>
-    <video src={url} controls className="w-full max-h-72 object-contain bg-sky-50/70" />
+    <video src={toBrowserMediaProxyUrl(url)} controls className="w-full max-h-72 object-contain bg-sky-50/70" />
   </figure>
 );
 
@@ -238,6 +239,6 @@ export const RichAudioPreview: React.FC<{
       </span>
       <Play size={14} className="text-pink-600 ml-auto shrink-0" />
     </div>
-    <audio src={url} controls className="w-full h-9" />
+    <audio src={toBrowserMediaProxyUrl(url)} controls className="w-full h-9" />
   </div>
 );

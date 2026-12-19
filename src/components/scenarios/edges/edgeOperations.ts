@@ -10,6 +10,12 @@ import {
   NodeTypeDefinition,
   getScenarioActiveFormat
 } from '../scenarioDefinitions';
+import { pickRandomMorningTimeMsk } from '../../../utils/schedule/morningTimeRandomizer';
+import { isVideoMediaUrl } from '../../../utils/urlUtils';
+import {
+  findNonOverlappingPosition,
+  toFiniteCoord
+} from '../../../shared/scenarios/scenarioGraphLayoutRepair';
 
 export type ScenarioEdgeFocusPart = 'line' | 'start' | 'end';
 
@@ -55,25 +61,30 @@ export function computeScenarioEdgeGeometry(
   const outIdx = Math.max(0, siblingsOut.findIndex((e) => e.id === edge.id));
   const inIdx = Math.max(0, siblingsIn.findIndex((e) => e.id === edge.id));
 
-  let startX = src.x + CANVAS_CARD_WIDTH / 2;
+  const srcX = toFiniteCoord(src.x, 0);
+  const srcY = toFiniteCoord(src.y, 0);
+  const dstX = toFiniteCoord(dst.x, 0);
+  const dstY = toFiniteCoord(dst.y, 0);
+
+  let startX = srcX + CANVAS_CARD_WIDTH / 2;
   if (src.type === 'logic_filter') {
     startX =
       edge.branch === 'no'
-        ? src.x + CANVAS_CARD_WIDTH * 0.72
-        : src.x + CANVAS_CARD_WIDTH * 0.28;
+        ? srcX + CANVAS_CARD_WIDTH * 0.72
+        : srcX + CANVAS_CARD_WIDTH * 0.28;
   } else if (siblingsOut.length > 1) {
     const spread = Math.min(36, 120 / siblingsOut.length);
     startX += (outIdx - (siblingsOut.length - 1) / 2) * spread;
   }
 
-  let endX = dst.x + CANVAS_CARD_WIDTH / 2;
+  let endX = dstX + CANVAS_CARD_WIDTH / 2;
   if (siblingsIn.length > 1) {
     const spread = Math.min(34, 110 / siblingsIn.length);
     endX += (inIdx - (siblingsIn.length - 1) / 2) * spread;
   }
 
-  const startY = src.y + CANVAS_CARD_HEIGHT;
-  const endY = dst.y;
+  const startY = srcY + CANVAS_CARD_HEIGHT;
+  const endY = dstY;
   const deltaY = endY - startY;
   const curveOffset = Math.max(46, Math.abs(deltaY) * 0.45);
   const c1x = startX;
@@ -108,6 +119,9 @@ export function computeScenarioEdgeGeometry(
 function buildFreshNodeConfig(def: NodeTypeDefinition, scenario: Scenario): Record<string, any> {
   const activeFmt = getScenarioActiveFormat(scenario);
   const freshConfig = JSON.parse(JSON.stringify(def.defaultConfig || {}));
+  if (def.type === 'trigger_schedule') {
+    freshConfig.cronTime = pickRandomMorningTimeMsk();
+  }
   if (def.type === 'ai_generate_text') {
     freshConfig.messageFormat = activeFmt;
     freshConfig.maxChars = activeFmt === 'rich' ? 8000 : 2500;
@@ -156,26 +170,34 @@ export function insertNodeOnEdge(params: {
   const dst = nodes.find((n) => n.id === targetEdge.targetNodeId);
   if (!src || !dst) return null;
 
+  const srcX = toFiniteCoord(src.x, 320);
+  const srcY = toFiniteCoord(src.y, 40);
+  const dstX = toFiniteCoord(dst.x, 320);
+  const dstY = toFiniteCoord(dst.y, srcY + 185);
+
   const nowTag = `${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
   const newNodeId = `node_${nowTag}`;
-  const midX = Math.max(30, Math.round((src.x + dst.x) / 2));
-  const desiredY = src.y + 185;
-  const shiftDown = dst.y < desiredY + 165 ? desiredY + 185 - dst.y : 0;
+  const midX = Math.max(40, Math.round((srcX + dstX) / 2));
+  const desiredY = srcY + 185;
+  const shiftDown = dstY < desiredY + 165 ? desiredY + 185 - dstY : 0;
 
   const updatedNodes = nodes.map((n) => {
-    if (shiftDown > 0 && n.id !== src.id && n.y >= dst.y) {
-      return { ...n, y: n.y + shiftDown };
+    const ny = toFiniteCoord(n.y, 0);
+    if (shiftDown > 0 && n.id !== src.id && ny >= dstY) {
+      return { ...n, y: ny + shiftDown };
     }
     return n;
   });
+
+  const safeInsertPos = findNonOverlappingPosition(midX, desiredY, updatedNodes);
 
   const insertedNode: WorkflowNode = {
     id: newNodeId,
     type: def.type,
     title: def.title,
     subtitle: def.categoryTitle,
-    x: midX,
-    y: desiredY,
+    x: safeInsertPos.x,
+    y: safeInsertPos.y,
     enabled: true,
     isUnderDevelopment: Boolean(def.isUnderDevelopment),
     cost: def.cost,
@@ -229,7 +251,13 @@ export function reconnectEdgeEndpoint(params: {
   }
 
   const targetNode = nodes.find((n) => n.id === nextTarget);
-  if (targetNode && (targetNode.type === 'trigger_schedule' || targetNode.type === 'trigger_manual')) {
+  if (
+    targetNode &&
+    (targetNode.type === 'trigger_schedule' ||
+      targetNode.type === 'trigger_manual' ||
+      targetNode.type === 'trigger_telegram_webhook' ||
+      targetNode.type === 'trigger_rss_feed')
+  ) {
     return { edges, error: 'Стартовый триггер не может принимать входящую линию' };
   }
 
@@ -274,7 +302,13 @@ export function addParallelEdgeToExisting(params: {
     return { edges, error: 'Выберите другой целевой блок для параллельной линии' };
   }
   const targetNode = nodes.find((n) => n.id === targetNodeId);
-  if (targetNode && (targetNode.type === 'trigger_schedule' || targetNode.type === 'trigger_manual')) {
+  if (
+    targetNode &&
+    (targetNode.type === 'trigger_schedule' ||
+      targetNode.type === 'trigger_manual' ||
+      targetNode.type === 'trigger_telegram_webhook' ||
+      targetNode.type === 'trigger_rss_feed')
+  ) {
     return { edges, error: 'Нельзя вести параллельную линию в стартовый триггер' };
   }
   const exists = edges.some(
@@ -316,12 +350,16 @@ export function addParallelNodeAndEdge(params: {
     .map((e) => nodes.find((n) => n.id === e.targetNodeId))
     .filter(Boolean) as WorkflowNode[];
 
-  const targetY = existingTargets.length > 0 ? existingTargets[0].y : src.y + 185;
+  const srcX = toFiniteCoord(src.x, 320);
+  const srcY = toFiniteCoord(src.y, 40);
+  const targetY =
+    existingTargets.length > 0 ? toFiniteCoord(existingTargets[0].y, srcY + 185) : srcY + 185;
   const maxExistingX =
     existingTargets.length > 0
-      ? Math.max(...existingTargets.map((t) => t.x))
-      : src.x;
-  const parallelX = existingTargets.length > 0 ? maxExistingX + 305 : src.x + 305;
+      ? Math.max(...existingTargets.map((t) => toFiniteCoord(t.x, srcX)))
+      : srcX;
+  const desiredParallelX = existingTargets.length > 0 ? maxExistingX + 310 : srcX + 310;
+  const safeParallelPos = findNonOverlappingPosition(desiredParallelX, targetY, nodes);
 
   const nowTag = `${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
   const createdNode: WorkflowNode = {
@@ -329,8 +367,8 @@ export function addParallelNodeAndEdge(params: {
     type: def.type,
     title: def.title,
     subtitle: def.categoryTitle,
-    x: parallelX,
-    y: targetY,
+    x: safeParallelPos.x,
+    y: safeParallelPos.y,
     enabled: true,
     isUnderDevelopment: Boolean(def.isUnderDevelopment),
     cost: def.cost,
@@ -360,6 +398,8 @@ export interface LiveStepPreviewSummary {
   snippet: string;
   imageUrl?: string;
   imageCount: number;
+  isVideo?: boolean;
+  mediaLabel?: string;
 }
 
 /**
@@ -371,11 +411,31 @@ export function summarizeStepLivePreview(
 ): LiveStepPreviewSummary | null {
   if (!record) return null;
   const out: any = record.output || {};
-  const imgs: string[] = Array.isArray(out.imageUrls)
-    ? out.imageUrls.filter(Boolean)
-    : out.imageUrl
-    ? [out.imageUrl]
-    : [];
+  const mediaArr: any[] = Array.isArray(out.mediaItems) ? out.mediaItems : [];
+  const imgs: string[] = Array.from(
+    new Set(
+      [
+        ...mediaArr.map((m) => String(m?.url || '').trim()),
+        ...(Array.isArray(out.imageUrls) ? out.imageUrls : []),
+        ...(Array.isArray(out.attachmentUrls) ? out.attachmentUrls : []),
+        ...(out.imageUrl ? [out.imageUrl] : [])
+      ].filter(Boolean)
+    )
+  );
+  const firstItem = mediaArr[0];
+  const firstUrl = imgs[0] || '';
+  const firstType = String(firstItem?.type || out.attachmentType || out.attachmentKind || '').toLowerCase();
+  const isFirstVideo =
+    Boolean(firstUrl) &&
+    (firstType === 'video' || firstType === 'animation' || isVideoMediaUrl(firstUrl));
+  const mediaLabel =
+    imgs.length > 1
+      ? `Альбом (${imgs.length})`
+      : isFirstVideo
+      ? 'Видео'
+      : imgs.length === 1
+      ? 'Фото'
+      : '';
 
   const cleanStrip = (raw: string) =>
     String(raw || '')
@@ -385,7 +445,7 @@ export function summarizeStepLivePreview(
       .trim();
 
   const rawTopic = cleanStrip(out.topic || out.title || '');
-  const rawText = cleanStrip(out.text || out.imagePrompt || out.message || out.summary || '');
+  const rawText = cleanStrip(out.text || out.parsedText || out.imagePrompt || out.message || out.summary || '');
 
   let headline = rawTopic;
   let snippet = rawText;
@@ -403,7 +463,7 @@ export function summarizeStepLivePreview(
   }
 
   if (!headline && imgs.length > 0) {
-    headline = `Сгенерировано медиа: ${imgs.length} шт.`;
+    headline = `Медиа: ${mediaLabel || `${imgs.length} шт.`}`;
   }
   if (!headline && out.message) {
     headline = cleanStrip(out.message).slice(0, 90);
@@ -413,8 +473,10 @@ export function summarizeStepLivePreview(
   return {
     headline,
     snippet,
-    imageUrl: imgs[0],
-    imageCount: imgs.length
+    imageUrl: firstUrl || undefined,
+    imageCount: imgs.length,
+    isVideo: isFirstVideo,
+    mediaLabel
   };
 }
 

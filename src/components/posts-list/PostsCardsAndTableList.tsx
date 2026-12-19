@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
   Clock,
   Copy,
   Edit3,
@@ -181,6 +182,30 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
   isDeleting,
   onConfirmDelete
 }) => {
+  const batchSize = viewMode === 'cards' ? 9 : 12;
+  const [visibleCount, setVisibleCount] = useState<number>(batchSize);
+  const listSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(batchSize);
+  }, [batchSize, searchQuery, selectedTopic, formatFilter, scheduleFilter, statusFilter, sortBy, processedPosts.length]);
+
+  useEffect(() => {
+    if (visibleCount >= processedPosts.length || !listSentinelRef.current) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + batchSize, processedPosts.length));
+        }
+      },
+      { rootMargin: '220px' }
+    );
+    obs.observe(listSentinelRef.current);
+    return () => obs.disconnect();
+  }, [visibleCount, processedPosts.length, batchSize]);
+
+  const visiblePosts = processedPosts.slice(0, visibleCount);
+  const hasMorePosts = visibleCount < processedPosts.length;
   const activeFilterSummary = [
     selectedTopic ? `#${selectedTopic}` : 'Все темы',
     formatFilter === 'all' ? 'Все форматы' : formatFilter === 'rich' ? 'Формат Rich' : 'Формат V2',
@@ -366,8 +391,9 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
           </div>
         </div>
       ) : viewMode === 'cards' ? (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 min-w-0">
-          {processedPosts.map((post, idx) => {
+          {visiblePosts.map((post, idx) => {
             const postChannels =
               post.channels && post.channels.length > 0
                 ? post.channels
@@ -376,9 +402,9 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
             return (
               <motion.div
                 key={post.id}
-                initial={{ opacity: 0, y: 14 }}
+                initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2, delay: Math.min(idx * 0.03, 0.3) }}
+                transition={{ duration: 0.18, delay: Math.min((idx % batchSize) * 0.025, 0.2) }}
                 className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-sm min-w-0"
               >
                 <div className="h-full rounded-[22.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md p-4 sm:p-5 flex flex-col justify-between space-y-4 min-w-0">
@@ -459,6 +485,7 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
             );
           })}
         </div>
+        </div>
       ) : (
         <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 overflow-hidden shadow-sm">
           <div className="rounded-[22.5px] bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md overflow-x-auto">
@@ -473,7 +500,7 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-pink-200/70">
-                {processedPosts.map((post) => {
+                {visiblePosts.map((post) => {
                   const postChannels =
                     post.channels && post.channels.length > 0
                       ? post.channels
@@ -552,6 +579,24 @@ export const PostsCardsAndTableList: React.FC<PostsCardsAndTableListProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {hasMorePosts && (
+        <div
+          ref={listSentinelRef}
+          className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 backdrop-blur-md border border-pink-300 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="text-[14px] font-semibold text-slate-800">
+            Показано {visiblePosts.length} из {processedPosts.length} публикаций
+          </span>
+          <ResponsiveActionBtn
+            icon={<ChevronDown size={16} />}
+            label="Показать еще"
+            onClick={() => setVisibleCount((prev) => Math.min(prev + batchSize, processedPosts.length))}
+            variant="vivid"
+            alwaysShowLabel={true}
+          />
         </div>
       )}
 

@@ -118,8 +118,12 @@ export class DB {
     UserDomain.addUser(user, options);
   }
 
-  static updateUser(id: string, updated: Partial<User>): User {
-    return UserDomain.updateUser(id, updated);
+  static updateUser(
+    id: string,
+    updated: Partial<User>,
+    options?: { skipPgSync?: boolean }
+  ): User {
+    return UserDomain.updateUser(id, updated, options);
   }
 
   static deleteUser(id: string): void {

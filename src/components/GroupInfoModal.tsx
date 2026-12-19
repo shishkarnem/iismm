@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { 
   X, 
   Users, 
@@ -383,7 +383,7 @@ export default function GroupInfoModal({
                   {/* Avatar with Camera Overlay */}
                   <div className="relative group shrink-0">
                     <img
-                      src={normalizeProTalkMediaUrl(editAvatarUrl || group.avatarUrl) || BRAND_ASSETS.logo}
+                      src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(editAvatarUrl || group.avatarUrl) || BRAND_ASSETS.logo) || (normalizeProTalkMediaUrl(editAvatarUrl || group.avatarUrl) || BRAND_ASSETS.logo)}
                       alt="Group Avatar"
                       className="w-20 h-20 rounded-2xl object-cover border-2 border-pink-300 shadow-xs bg-white"
                     />
@@ -511,7 +511,7 @@ export default function GroupInfoModal({
                       <div key={member.id} className="py-2.5 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <img
-                            src={normalizeProTalkMediaUrl(member.avatar) || BRAND_ASSETS.logo}
+                            src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(member.avatar) || BRAND_ASSETS.logo) || (normalizeProTalkMediaUrl(member.avatar) || BRAND_ASSETS.logo)}
                             alt={member.name}
                             className="w-9 h-9 rounded-xl object-cover border border-pink-200 shrink-0 bg-white"
                           />
@@ -653,7 +653,7 @@ export default function GroupInfoModal({
                       >
                         <div className="flex items-center gap-3">
                           <img
-                            src={normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.logo}
+                            src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.logo) || (normalizeProTalkMediaUrl(sub.targetAvatar) || BRAND_ASSETS.logo)}
                             alt={sub.targetName}
                             className="w-9 h-9 rounded-xl object-cover border border-pink-200 bg-white"
                           />

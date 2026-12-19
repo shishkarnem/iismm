@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BRAND_ASSETS, GALLERY_AVATAR_POOL } from '../constants/proTalkStorage';
+import { BRAND_ASSETS, GALLERY_AVATAR_POOL, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 import { NeurosphereLoader } from './loaders/NeurosphereLoader';
 
 interface SitePreloaderProps {
@@ -64,10 +64,15 @@ export const SitePreloader: React.FC<SitePreloaderProps> = ({ onComplete, minDur
 
     // Preload all critical images asynchronously into browser memory cache
     CRITICAL_LANDING_IMAGES.forEach(url => {
+      const proxied = toBrowserMediaProxyUrl(url);
+      if (!proxied) {
+        updateImageProgress();
+        return;
+      }
       const img = new Image();
       img.onload = updateImageProgress;
       img.onerror = updateImageProgress;
-      img.src = url;
+      img.src = proxied;
     });
 
     // Smooth progress increment ticker to ensure visually pleasing ramp-up

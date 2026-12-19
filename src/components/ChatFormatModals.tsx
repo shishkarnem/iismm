@@ -22,7 +22,7 @@ import { formatAbsoluteUrl, isVideoMediaUrl } from '../utils/urlUtils';
 import { ImageBuilderModal } from './image-builder';
 import { GradientSelect } from './ui-kit/GradientDropdown';
 import { CascadingCarouselPanel } from './post-editor/modals/rich-constructors/CascadingCarouselPanel';
-import { GALLERY_STOCK_IMAGES } from '../constants/proTalkStorage';
+import { GALLERY_STOCK_IMAGES, toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export type ChatModalType = 'link' | 'quote' | 'table' | 'formula' | 'emoji_time' | 'anchors' | 'media' | 'carousel' | 'collage' | 'buttons' | null;
 
@@ -660,7 +660,7 @@ export const ChatMediaModal: React.FC<ChatMediaModalProps> = ({
             {modalMediaType === 'photo' && (
               <div className="rounded-2xl overflow-hidden bg-white border border-pink-300 p-2 text-center">
                 <img
-                  src={modalMediaUrls[0] || GALLERY_STOCK_IMAGES[0]}
+                  src={toBrowserMediaProxyUrl(modalMediaUrls[0] || GALLERY_STOCK_IMAGES[0]) || (modalMediaUrls[0] || GALLERY_STOCK_IMAGES[0])}
                   alt="preview"
                   className="w-auto max-w-full max-h-60 object-contain rounded-xl mx-auto shadow-2xs block"
                 />
@@ -687,9 +687,9 @@ export const ChatMediaModal: React.FC<ChatMediaModalProps> = ({
                     {displayUrls.map((url, i) => (
                       <div key={i} className="aspect-video bg-white/90 overflow-hidden relative rounded-xl border border-pink-200">
                         {isVideoMediaUrl(url) ? (
-                          <video src={url} controls muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                          <video src={toBrowserMediaProxyUrl(url) || url} controls muted playsInline preload="metadata" className="w-full h-full object-cover" />
                         ) : (
-                          <img src={url} alt={`collage-${i}`} className="w-full h-full object-cover" />
+                          <img src={toBrowserMediaProxyUrl(url) || url} alt={`collage-${i}`} className="w-full h-full object-cover" />
                         )}
                       </div>
                     ))}
@@ -715,9 +715,9 @@ export const ChatMediaModal: React.FC<ChatMediaModalProps> = ({
                   </div>
                   <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-100 flex items-center justify-center border border-pink-200">
                     {isVideoMediaUrl(displayUrls[activeIdx]) ? (
-                      <video src={displayUrls[activeIdx]} controls muted playsInline className="w-full h-full object-contain" />
+                      <video src={toBrowserMediaProxyUrl(displayUrls[activeIdx]) || displayUrls[activeIdx]} controls muted playsInline className="w-full h-full object-contain" />
                     ) : (
-                      <img src={displayUrls[activeIdx]} alt="slide" className="w-full h-full object-contain" />
+                      <img src={toBrowserMediaProxyUrl(displayUrls[activeIdx]) || displayUrls[activeIdx]} alt="slide" className="w-full h-full object-contain" />
                     )}
                     {displayUrls.length > 1 && (
                       <>

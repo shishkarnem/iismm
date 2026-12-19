@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { DB } from '../../db';
-import { getPgDB, savePgDB } from '../../db/postgres';
+import { flushPendingPgWrites, getPgDB, normalizeUserId, savePgDB } from '../../db/postgres';
 import { addTransactionWithBalanceUpdate } from '../../db/transactionsTable';
 import { getUserByIdFromDb } from '../../db/usersTable';
 import {
@@ -10,12 +10,18 @@ import {
   ScenarioNodeTestRecord
 } from '../../db/sceneriesTable';
 import {
+  formatScenarioBalanceLine,
   reserveIirkyHold,
   settleIirkyHold,
   releaseIirkyHold,
+  withUserBillingLock,
   ReserveHoldResult
 } from '../../billing/atomicIirkyLedger';
+import type { SyncedUserBalanceSnapshot } from '../../billing/billingSyncHelper';
+import { escapeTgHtml, resolveUserTelegramId } from '../../billing/balanceTelegramNotify';
 import { sendPrivateTelegramNotification } from '../../telegram';
+import { createNotificationInDb } from '../../db/notificationsTable';
+import { buildActionDedupHash, buildTelegramCabinetButtons } from '../../notifications/hourlyDedupGuard';
 import { computeSingleNodeExecutionCost } from '../scenarioGraphHelpers';
 import { executeSingleScenarioNode } from '../scenarioGraphRunner';
 import { startSmoothStepTicker } from '../live/liveScenarioRoutes';
@@ -34,7 +40,13 @@ export async function runFullScenarioGraphExecution(
   userId?: string,
   telegramId?: number,
   onEvent?: (evt: Record<string, any>) => void,
-  cronMeta?: { scheduledSlotKey?: string; nextRunIsoAfter?: string | null; runId?: string; jobId?: string },
+  cronMeta?: {
+    scheduledSlotKey?: string;
+    nextRunIsoAfter?: string | null;
+    runId?: string;
+    jobId?: string;
+    initialContext?: Record<string, any>;
+  },
   signal?: AbortSignal
 ) {
   throwIfAborted(signal);
@@ -47,7 +59,8 @@ export async function runFullScenarioGraphExecution(
   }
 
   const runStartedAt = new Date();
-  const cleanUserId = String(userId || scenario.userId || '16926299042');
+  const rawUserInput = userId || scenario.userId || '16926299042';
+  const cleanUserId = normalizeUserId(String(rawUserInput));
   const effectiveRunId =
     String(cronMeta?.runId || '').trim() ||
     `manual_${scenarioId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -56,10 +69,11 @@ export async function runFullScenarioGraphExecution(
   const edges: any[] = Array.isArray(scenario.edges) ? scenario.edges : [];
 
   const user =
-    DB.getUsers().find((u) => u.id === cleanUserId) ||
-    DB.getUsers().find((u) => u.role === 'admin');
+    DB.getUserById(cleanUserId) ||
+    DB.getUsers().find((u) => u.id === cleanUserId || (telegramId && u.telegramId === Number(telegramId))) ||
+    (!userId && !scenario.userId ? DB.getUsers().find((u) => u.role === 'admin') : undefined);
   const dbUser = getUserByIdFromDb(sqlDb, String(user?.id || cleanUserId));
-  const targetUid = String(dbUser?.id || user?.id || cleanUserId);
+  const targetUid = normalizeUserId(String(dbUser?.id || user?.id || cleanUserId));
   const localFallbackBalance = dbUser
     ? Math.max(
         0,
@@ -79,7 +93,7 @@ export async function runFullScenarioGraphExecution(
   const estimatedMaxCost = nodes
     .filter((n) => n.enabled !== false && !n.isUnderDevelopment)
     .reduce(
-      (sum, n) => sum + computeSingleNodeExecutionCost(n.type, n.config, settings, estimatedParts, scenarioFmt),
+      (sum, n) => sum + computeSingleNodeExecutionCost(n.type, n.config, settings, estimatedParts, scenarioFmt, nodes),
       0
     );
 
@@ -111,6 +125,7 @@ export async function runFullScenarioGraphExecution(
     DB.addScenarioLog({
       scenarioId: scenario.id,
       scenarioName: scenario.name,
+      userId: targetUid,
       status: 'failed',
       details: errorMsg,
       cost: 0
@@ -129,11 +144,31 @@ export async function runFullScenarioGraphExecution(
         lastRunAt: runStartedAt.toISOString()
       });
     } catch {}
-    const notifyTgId = telegramId || user?.telegramId;
+    try {
+      createNotificationInDb(sqlDb, {
+        userId: targetUid,
+        type: 'balance',
+        category: 'balance',
+        title: `Недостаточно Иирок для сценария «${scenario.name}»`,
+        message: errorMsg,
+        link: '/tarif',
+        dedupKey: `scen_bal_bell:${scenario.id}:${targetUid}`
+      });
+    } catch {}
+    const notifyTgId = resolveUserTelegramId(sqlDb, targetUid, telegramId || user?.telegramId);
     if (notifyTgId) {
       await sendPrivateTelegramNotification(
         notifyTgId,
-        `Ошибка запуска сценария «${scenario.name}»\n\n${errorMsg}`
+        `Ошибка запуска сценария «${escapeTgHtml(scenario.name)}»\n\n${escapeTgHtml(errorMsg)}`,
+        buildTelegramCabinetButtons({ includeScenarios: true, includeTarifs: true }),
+        {
+          userId: targetUid,
+          category: 'balance',
+          type: 'balance',
+          title: `Недостаточно Иирок для сценария «${scenario.name}»`,
+          link: '/scenarios',
+          dedupKey: `scen_bal_tg:${scenario.id}:${targetUid}`
+        }
       ).catch(() => null);
     }
     const err = new Error(errorMsg) as any;
@@ -196,7 +231,8 @@ export async function runFullScenarioGraphExecution(
     telegramId: telegramId || user?.telegramId,
     targetChannels: initialChannels,
     timezone: initialTimezone,
-    runStartedAt
+    runStartedAt,
+    ...(cronMeta?.initialContext || {})
   };
   const nodeOutputsMap: Record<string, Record<string, any>> = {};
   const patchResults: Record<string, ScenarioNodeTestRecord> = {};
@@ -326,14 +362,29 @@ export async function runFullScenarioGraphExecution(
     return stepRes;
   };
 
+  let triggerSkippedReason = '';
+
   try {
     if (validEdges.length === 0) {
       for (let idx = 0; idx < activeNodes.length; idx++) {
         throwIfAborted(signal);
         const node = activeNodes[idx];
         const stepRes = await runAndRecordNode(node, idx, []);
-        if (node.type === 'logic_filter' && stepRes.branchTaken === 'no') {
-          const skipMsg = 'Цепочка остановлена блоком условия (ветка «Нет»).';
+        if (
+          (node.type === 'logic_filter' ||
+            node.type === 'trigger_telegram_webhook' ||
+            node.type === 'trigger_rss_feed') &&
+          stepRes.branchTaken === 'no'
+        ) {
+          const skipMsg =
+            node.type === 'trigger_telegram_webhook'
+              ? `Цепочка остановлена фильтром парсера (${stepRes.output?.filterReason || 'не прошёл условия'}).`
+              : node.type === 'trigger_rss_feed'
+              ? `Новых записей в Rss-ленте пока нет — запуск пропущен без списания Иирок.`
+              : 'Цепочка остановлена блоком условия (ветка «Нет»).';
+          if (node.type !== 'logic_filter') {
+            triggerSkippedReason = skipMsg;
+          }
           logDetails.push(skipMsg);
           const skippedIds = activeNodes.slice(idx + 1).map((sn) => sn.id);
           if (skippedIds.length > 0) {
@@ -426,6 +477,27 @@ export async function runFullScenarioGraphExecution(
               propagateSkippedFrom(oe.id);
             }
           });
+        } else if (
+          (currentNode.type === 'trigger_telegram_webhook' ||
+            currentNode.type === 'trigger_rss_feed') &&
+          stepRes.branchTaken === 'no'
+        ) {
+          const skipMsg =
+            currentNode.type === 'trigger_rss_feed'
+              ? `Новых записей в Rss-ленте пока нет — запуск пропущен без списания Иирок.`
+              : `Цепочка остановлена фильтром парсера (${stepRes.output?.filterReason || 'не прошёл условия'}).`;
+          triggerSkippedReason = skipMsg;
+          logDetails.push(skipMsg);
+          const hasExplicitNoEdge = outEdges.some((oe) => oe.branch === 'no' || oe.sourceHandle === 'no');
+          outEdges.forEach((oe) => {
+            const isNoBranch = oe.branch === 'no' || oe.sourceHandle === 'no';
+            if (hasExplicitNoEdge && isNoBranch) {
+              edgeStatus.set(oe.id, 'active');
+            } else {
+              edgeStatus.set(oe.id, 'skipped');
+              propagateSkippedFrom(oe.id);
+            }
+          });
         } else {
           outEdges.forEach((oe) => edgeStatus.set(oe.id, 'active'));
         }
@@ -433,10 +505,22 @@ export async function runFullScenarioGraphExecution(
     }
   } catch (chainErr: any) {
     // Release any pre-reserved Iirky hold so failed or aborted runs never lose funds
+    let releasedErrSnapshot: SyncedUserBalanceSnapshot | undefined;
     if (holdRes?.holdId && !String(holdRes.holdId).startsWith('hold_zero_')) {
-      await releaseIirkyHold(holdRes.holdId, targetUid).catch((relErr) => {
-        console.warn(`[ScenarioRunner] Failed releasing hold ${holdRes?.holdId}:`, relErr);
-      });
+      releasedErrSnapshot = await withUserBillingLock(targetUid, () =>
+        releaseIirkyHold(holdRes!.holdId, targetUid).catch((relErr) => {
+          console.warn(`[ScenarioRunner] Failed releasing hold ${holdRes?.holdId}:`, relErr);
+          return undefined;
+        })
+      );
+    }
+    if (
+      Array.isArray(runningContext.rssSeenDedupKeysToReleaseOnFail) &&
+      runningContext.rssSeenDedupKeysToReleaseOnFail.length > 0
+    ) {
+      await import('../../rss/rssStateRepo')
+        .then((m) => m.releaseRssSeenKeys(runningContext.rssSeenDedupKeysToReleaseOnFail))
+        .catch(() => null);
     }
 
     const aborted = isScenarioAbortedError(chainErr) || Boolean(signal?.aborted);
@@ -447,6 +531,7 @@ export async function runFullScenarioGraphExecution(
     DB.addScenarioLog({
       scenarioId: scenario.id,
       scenarioName: scenario.name,
+      userId: targetUid,
       status: 'failed',
       details: `${logDetails.join('\n')}\nПрервано: ${reasonMsg}`.trim(),
       cost: 0
@@ -479,41 +564,40 @@ export async function runFullScenarioGraphExecution(
       throw stopErr;
     }
 
-    throw chainErr;
-  }
-
-  let newBalance = liveUserBalance;
-  if (holdRes && !holdRes.userNotFound) {
-    if (totalChargedCost > 0 || (holdRes.heldAmount || 0) > 0) {
-      const settleRes = await settleIirkyHold({
-        holdId: holdRes.holdId,
-        idempotencyKey: effectiveRunId,
+    const errHash = buildActionDedupHash([scenario.id, reasonMsg]);
+    try {
+      createNotificationInDb(sqlDb, {
         userId: targetUid,
-        actualCost: totalChargedCost,
-        description: `Запуск сценария «${scenario.name}»`,
-        comment: `Выполнено шагов: ${completedOrSkippedCount}`,
-        notify: true
+        type: 'publish',
+        category: 'publish',
+        title: `Ошибка сценария «${scenario.name}»`,
+        message: `Сбой выполнения: ${reasonMsg}. Иирки не списаны.`,
+        link: '/scenarios',
+        dedupKey: `scen_err_bell:${scenario.id}:${errHash}`
       });
-      if (settleRes.balances) {
-        newBalance = settleRes.balances.balance;
-      }
+    } catch {}
+
+    const errTgId = resolveUserTelegramId(sqlDb, targetUid, telegramId || user?.telegramId);
+    if (errTgId) {
+      await sendPrivateTelegramNotification(
+        Number(errTgId),
+        `<b>Ошибка выполнения сценария «${escapeTgHtml(scenario.name)}»</b>\n\n` +
+          `Причина ошибки: ${escapeTgHtml(reasonMsg)}\n` +
+          `Списание: 0 Иирок (резерв возвращён на баланс).` +
+          (releasedErrSnapshot ? `\n${escapeTgHtml(formatScenarioBalanceLine(releasedErrSnapshot))}` : ''),
+        buildTelegramCabinetButtons({ includeScenarios: true }),
+        {
+          userId: targetUid,
+          category: 'publish',
+          type: 'publish',
+          title: `Ошибка сценария «${scenario.name}»`,
+          link: '/scenarios',
+          dedupKey: `scen_err_tg:${scenario.id}:${errHash}`
+        }
+      ).catch(() => null);
     }
-  } else if ((dbUser || user) && totalChargedCost > 0) {
-    const txRes = addTransactionWithBalanceUpdate(sqlDb, {
-      userId: targetUid,
-      type: 'cost',
-      balanceType: 'iirky',
-      amount: totalChargedCost,
-      description: `Запуск сценария «${scenario.name}»`,
-      status: 'completed',
-      createdAt: new Date().toISOString(),
-      txId: `tx_scen_${effectiveRunId}`
-    });
-    newBalance = txRes.newBalances.balance;
-    savePgDB();
-    if (user) {
-      DB.updateUser(user.id, { balance: newBalance });
-    }
+
+    throw chainErr;
   }
 
   const publishRecord = Object.values(patchResults).find(
@@ -523,9 +607,20 @@ export async function runFullScenarioGraphExecution(
       r.nodeType === 'save_draft'
   );
   const pubOut = publishRecord?.output || {};
-  const isActuallyPublished = Boolean(pubOut.published);
+  const isDuplicateBlocked = Boolean(
+    pubOut.duplicatePrevented || pubOut.messageId === 'duplicate_prevented'
+  );
+  const isActuallyPublished = Boolean(pubOut.published && !isDuplicateBlocked);
   const isActuallyScheduled = Boolean(pubOut.scheduled);
   const isSavedDraftOnly = Boolean(pubOut.savedDraft || pubOut.publishTimingMode === 'draft_only');
+
+  let newBalance = liveUserBalance;
+  let balanceReportInfo: SyncedUserBalanceSnapshot | number | undefined = holdRes?.balances ?? liveUserBalance;
+  const chargeAbortedDueToDeliveryOrDup = Boolean(deliveryError || isDuplicateBlocked);
+  if (chargeAbortedDueToDeliveryOrDup) {
+    totalChargedCost = 0;
+  }
+
   const targetChanLabel =
     Array.isArray(pubOut.channels) && pubOut.channels.length > 0
       ? pubOut.channels.join(', ')
@@ -549,6 +644,10 @@ export async function runFullScenarioGraphExecution(
 
   const deliveryStatusText = deliveryError
     ? `ошибка доставки (${deliveryError})`
+    : triggerSkippedReason
+    ? `пропущено (${triggerSkippedReason})`
+    : isDuplicateBlocked
+    ? 'пропущено (дубликат публикации заблокирован защитой)'
     : isActuallyPublished
     ? `опубликовано в ${targetChanLabel || 'Telegram'}${pubOut.messageId ? ` (пост #${pubOut.messageId})` : ''}`
     : isActuallyScheduled
@@ -560,23 +659,117 @@ export async function runFullScenarioGraphExecution(
   const finalStatus: 'success' | 'failed' = deliveryError ? 'failed' : 'success';
   const notifyRan = Object.values(patchResults).some((r) => r.nodeType === 'notify_author');
   const notifyNode = activeNodes.find((n) => n.type === 'notify_author');
-  const targetTgId = notifyNode?.config?.telegramId || telegramId || user?.telegramId;
-  if (targetTgId && (notifyRan || activeNodes.length > 0)) {
-    await sendPrivateTelegramNotification(
-      Number(targetTgId),
-      `Отчет о выполнении сценария «${scenario.name}»\n\n` +
-        `Статус: ${deliveryStatusText}\n` +
-        `Тема: ${runningContext.title || runningContext.topic || scenario.name}\n` +
-        `Формат: ${runningContext.messageFormat === 'rich' ? 'Rich' : 'Markdown v2'}\n` +
-        `Списано: ${totalChargedCost} Иирок\n` +
-        `Остаток баланса: ${newBalance !== undefined ? newBalance : 'без изменений'} Иирок`
-    ).catch(() => null);
+  const targetTgId = resolveUserTelegramId(
+    sqlDb,
+    targetUid,
+    notifyNode?.config?.telegramId || telegramId || user?.telegramId
+  );
+  const resolvedDraftId = String(runningContext.draftId || pubOut.draftId || '').trim();
+  const reportButtons = buildTelegramCabinetButtons({
+    postId: resolvedDraftId,
+    includeHistoryFallback: Boolean(isActuallyPublished || isActuallyScheduled || isSavedDraftOnly),
+    includeScenarios: true
+  });
+  const reportLink = resolvedDraftId.startsWith('req_') ? `/posts/${resolvedDraftId}` : '/scenarios';
+
+  if (deliveryError) {
+    try {
+      createNotificationInDb(sqlDb, {
+        userId: targetUid,
+        type: 'publish',
+        category: 'publish',
+        title: `Ошибка доставки сценария «${scenario.name}»`,
+        message: `Сценарий выполнен, но отправка вернула ошибку: ${deliveryError}.`,
+        link: reportLink,
+        dedupKey: `scen_delivery_err_bell:${scenario.id}:${buildActionDedupHash([deliveryError])}`
+      });
+    } catch {}
   }
+
+  await withUserBillingLock(targetUid, async () => {
+    if (holdRes && !holdRes.userNotFound) {
+      if (chargeAbortedDueToDeliveryOrDup) {
+        if (holdRes.holdId && !String(holdRes.holdId).startsWith('hold_zero_')) {
+          const releasedSnap = await releaseIirkyHold(holdRes.holdId, targetUid).catch((relErr) => {
+            console.warn(`[ScenarioRunner] Failed releasing hold (${holdRes?.holdId}):`, relErr);
+            return undefined;
+          });
+          if (releasedSnap) {
+            balanceReportInfo = releasedSnap;
+            newBalance = releasedSnap.balance;
+          }
+        }
+      } else if (totalChargedCost > 0 || (holdRes.heldAmount || 0) > 0) {
+        const settleRes = await settleIirkyHold({
+          holdId: holdRes.holdId,
+          idempotencyKey: effectiveRunId,
+          userId: targetUid,
+          actualCost: totalChargedCost,
+          description: `Запуск сценария «${scenario.name}»`,
+          comment: `Выполнено шагов: ${completedOrSkippedCount}`,
+          notify: true,
+          telegramNotify: false
+        });
+        if (settleRes.balances) {
+          balanceReportInfo = settleRes.balances;
+          newBalance = settleRes.balances.balance;
+        }
+      }
+    } else if ((dbUser || user) && !chargeAbortedDueToDeliveryOrDup && totalChargedCost > 0) {
+      const txRes = addTransactionWithBalanceUpdate(sqlDb, {
+        userId: targetUid,
+        type: 'cost',
+        balanceType: 'iirky',
+        amount: totalChargedCost,
+        description: `Запуск сценария «${scenario.name}»`,
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+        txId: `tx_scen_${effectiveRunId}`,
+        skipTelegramNotify: true
+      });
+      newBalance = txRes.newBalances.balance;
+      balanceReportInfo = newBalance;
+      savePgDB();
+      await flushPendingPgWrites().catch(() => null);
+      if (user || targetUid) {
+        try {
+          DB.updateUser(targetUid, { balance: newBalance }, { skipPgSync: true });
+        } catch {}
+      }
+    }
+
+    if (targetTgId && !triggerSkippedReason && !isDuplicateBlocked && (notifyRan || activeNodes.length > 0)) {
+      const topicTitle = String(runningContext.title || runningContext.topic || scenario.name);
+      const reportDedupKey = deliveryError
+        ? `scen_delivery_err_tg:${scenario.id}:${buildActionDedupHash([deliveryError])}`
+        : `scen_report_tg:${scenario.id}:${buildActionDedupHash([deliveryStatusText, topicTitle])}`;
+
+      await sendPrivateTelegramNotification(
+        Number(targetTgId),
+        `<b>${deliveryError ? 'Ошибка доставки в сценарии' : 'Отчет о выполнении сценария'} «${escapeTgHtml(scenario.name)}»</b>\n\n` +
+          `Статус: ${escapeTgHtml(deliveryStatusText)}\n` +
+          `Тема: ${escapeTgHtml(topicTitle)}\n` +
+          `Формат: ${runningContext.messageFormat === 'rich' ? 'Rich' : 'Markdown v2'}\n` +
+          `Списано: ${deliveryError ? '0 Иирок (резерв возвращён на баланс)' : `${totalChargedCost} Иирок`}\n` +
+          `${escapeTgHtml(formatScenarioBalanceLine(balanceReportInfo))}`,
+        reportButtons,
+        {
+          userId: targetUid,
+          category: deliveryError ? 'publish' : 'balance',
+          type: deliveryError ? 'publish' : 'balance',
+          title: `Отчет о выполнении сценария «${scenario.name}»`,
+          link: reportLink,
+          dedupKey: reportDedupKey
+        }
+      ).catch(() => null);
+    }
+  });
 
   const finishedIso = new Date().toISOString();
   DB.addScenarioLog({
     scenarioId: scenario.id,
     scenarioName: scenario.name,
+    userId: targetUid,
     status: finalStatus,
     generatedText: runningContext.text || '',
     generatedImageUrl: runningContext.imageUrl || '',

@@ -373,7 +373,23 @@ export default function SystemAdmin({
 
       {activeSubTab === 'prompts' && <AdminPromptsTab triggerToast={triggerToast} />}
 
-      {activeSubTab === 'ecosystem' && <AdminEcosystemProductsTab triggerToast={triggerToast} />}
+      {activeSubTab === 'ecosystem' && (
+        <AdminEcosystemProductsTab
+          currentUser={
+            users.find(
+              (u) =>
+                String(u.email || '').toLowerCase() ===
+                String(currentUserEmail || '').toLowerCase()
+            ) ||
+            ({
+              id: '16926299042',
+              email: currentUserEmail || 'airoborent@gmail.com',
+              role: 'admin'
+            } as any)
+          }
+          triggerToast={triggerToast}
+        />
+      )}
 
       {activeSubTab === 'bot' && (
         <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-sm">

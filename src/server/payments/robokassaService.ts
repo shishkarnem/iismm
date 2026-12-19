@@ -12,6 +12,8 @@ import {
 import { normalizeUserId, savePgDB } from '../db/postgres';
 import { changeUserTariffInDb } from '../tariffs/tariffLifecycle';
 import { addTransactionWithBalanceUpdate } from '../db/transactionsTable';
+import { notifyBalanceChangeTelegram } from '../billing/balanceTelegramNotify';
+import { notifyAdminPaymentReceived } from '../billing/adminTelegramAlerts';
 import { DB } from '../db';
 import { getPricingConfigFromDb } from '../pricing/pricingService';
 import { computeTopupIirkyAmount } from '../../shared/pricingConfig';
@@ -497,8 +499,16 @@ export function processRobokassaResultCallback(db: Database, req: Request): {
     });
     if (tariffRes.success && tariffRes.tariff) {
       try {
-        DB.updateUser(userId, { tariff: tariffRes.tariff, balance: tariffRes.balance });
+        DB.updateUser(userId, { tariff: tariffRes.tariff, balance: tariffRes.balance }, { skipPgSync: true });
       } catch (e) {}
+      void notifyBalanceChangeTelegram(db, {
+        userId,
+        delta: Number(tariffRes.creditedTariffIirky || Math.round(numAmount)),
+        description: `Оплата тарифа «${tariffRes.tariff}» (${periodMonths} мес., ${numAmount} ₽, счёт #${invIdRaw})`,
+        newBalance: tariffRes.balance,
+        title: `Тариф «${tariffRes.tariff}» активирован`,
+        bypassPreferences: true
+      }).catch(() => null);
     } else {
       // Fallback: if user or custom tariff had an issue, never lose user's paid money — credit paid Iirky
       addTransactionWithBalanceUpdate(db, {
@@ -507,7 +517,8 @@ export function processRobokassaResultCallback(db: Database, req: Request): {
         balanceType: 'pay',
         amount: Math.round(numAmount),
         description: `Оплата через Робокассу #${invIdRaw} (+${Math.round(numAmount)} ИИрок)`,
-        createdAt: nowIso
+        createdAt: nowIso,
+        bypassTelegramPreferences: true
       });
     }
   } else {
@@ -518,10 +529,11 @@ export function processRobokassaResultCallback(db: Database, req: Request): {
       balanceType: 'pay',
       amount: iirkyCount,
       description: `Пополнение через Робокассу (${matchedCfg.domain}, счёт #${invIdRaw}): +${iirkyCount} ИИрок`,
-      createdAt: nowIso
+      createdAt: nowIso,
+      bypassTelegramPreferences: true
     });
     try {
-      DB.updateUser(userId, { balance: txRes.newBalances.balance });
+      DB.updateUser(userId, { balance: txRes.newBalances.balance }, { skipPgSync: true });
     } catch (e) {}
   }
 
@@ -555,6 +567,24 @@ export function processRobokassaResultCallback(db: Database, req: Request): {
   }
 
   savePgDB();
+
+  void notifyAdminPaymentReceived(db, {
+    paymentMethod: 'robokassa',
+    userId,
+    amountRub: numAmount,
+    iirkyAmount: targetTariff ? Math.round(numAmount) : (invoice?.iirky_quantity || Math.max(1, Math.round(numAmount))),
+    paymentType,
+    tariffName: targetTariff,
+    periodMonths,
+    invId: invIdRaw,
+    domain: matchedCfg.domain,
+    isRecurring: Boolean(invoice?.is_recurring),
+    description: targetTariff
+      ? `Оплата тарифа «${targetTariff}» (${periodMonths} мес.)`
+      : 'Пополнение баланса Иирок',
+    paidAt: nowIso
+  }).catch(() => null);
+
   return { ok: true, responseText: `OK${invIdRaw}`, statusCode: 200 };
 }
 

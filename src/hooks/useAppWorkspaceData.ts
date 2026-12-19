@@ -21,6 +21,12 @@ import {
   isUserTelegramPremium,
   setActiveUserTelegramPremium
 } from '../utils/telegram/telegramPremiumFlag';
+import {
+  clearPersistentSession,
+  detectIsPwaLaunch,
+  readPersistentSessionUser,
+  savePersistentSession
+} from './pwa/usePWAInstall';
 
 const INITIAL_AD_LISTINGS: AdListing[] = [
   {
@@ -141,24 +147,27 @@ const INITIAL_BUNDLES: PromoBundle[] = [
 ];
 
 export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: boolean) => void) {
+  const savedCache = readPersistentSessionUser();
   const [user, setUser] = useState<UserAccount>({
-    id: '16926299042',
-    telegramId: 169262990,
-    name: 'Тимошенко Денис',
-    firstName: 'Денис',
-    lastName: 'Тимошенко',
-    telegramUsername: '@shishkarnem',
-    email: 'shishkarnem@gmail.com',
-    tariff: 'start',
-    tokens: 0,
-    iirky: 0,
-    telegramStars: 9999,
-    avatarUrl: BRAND_ASSETS.ownerAvatar,
-    isPremium: getActiveUserTelegramPremium(),
-    is_premium: getActiveUserTelegramPremium() ? 1 : 0,
-    balanceRub: 100000,
-    earningsRub: 500000,
-    premiumUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('ru-RU')
+    id: savedCache?.id ? String(savedCache.id) : '16926299042',
+    telegramId: savedCache?.telegramId ? Number(savedCache.telegramId) : 169262990,
+    name: savedCache?.name || savedCache?.firstName || 'Тимошенко Денис',
+    firstName: savedCache?.firstName || 'Денис',
+    lastName: savedCache?.lastName || 'Тимошенко',
+    telegramUsername: savedCache?.telegramUsername || savedCache?.username || '@shishkarnem',
+    email: savedCache?.email || 'shishkarnem@gmail.com',
+    tariff: savedCache?.tariff || 'start',
+    tokens: Number(savedCache?.tokens || 0),
+    iirky: Number(savedCache?.iirky || savedCache?.balance || 0),
+    telegramStars: Number(savedCache?.telegramStars ?? 9999),
+    avatarUrl: savedCache?.avatarUrl || savedCache?.userAvatar || savedCache?.photoUrl || BRAND_ASSETS.ownerAvatar,
+    isPremium: savedCache?.isPremium ?? getActiveUserTelegramPremium(),
+    is_premium: savedCache?.is_premium ?? (getActiveUserTelegramPremium() ? 1 : 0),
+    balanceRub: Number(savedCache?.balanceRub ?? 100000),
+    earningsRub: Number(savedCache?.earningsRub ?? 500000),
+    premiumUntil:
+      savedCache?.premiumUntil ||
+      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('ru-RU')
   });
   const bgSyncCooldownRef = useRef<Record<string, number>>({});
 
@@ -262,11 +271,11 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
                   window.location.pathname === '/' ||
                   window.location.pathname === '' ||
                   window.location.pathname === '/main';
-                if (!isLanding) {
+                if (!isLanding || detectIsPwaLaunch()) {
+                  savePersistentSession(u);
                   setIsLoggedIn(true);
                 } else {
-                  sessionStorage.removeItem('iismm_session_auth');
-                  localStorage.removeItem('iismm_session_auth');
+                  clearPersistentSession();
                   setIsLoggedIn(false);
                 }
               }
@@ -293,11 +302,10 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             window.location.pathname === '/' ||
             window.location.pathname === '' ||
             window.location.pathname === '/main';
-          if (!isLanding) {
+          if (!isLanding || detectIsPwaLaunch()) {
             setIsLoggedIn(true);
           } else {
-            sessionStorage.removeItem('iismm_session_auth');
-            localStorage.removeItem('iismm_session_auth');
+            clearPersistentSession();
             setIsLoggedIn(false);
           }
         }
@@ -682,7 +690,7 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
       })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Ошибка публикации');
+    if (!res.ok || data?.success === false) throw new Error(data?.error || 'Ошибка публикации');
     await loadAllData();
     return data;
   };
@@ -717,9 +725,10 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
           name: ch.name,
           username: ch.username,
           isActive: ch.isActive !== false,
-          subscribersCount: ch.subscribersCount || 0,
+          subscribersCount: Number(ch.subscribersCount || 0),
           inviteLink: ch.inviteLink || '',
           description: ch.description || '',
+          photoUrl: ch.photoUrl || '',
           userId: user.id || '169262990'
         })
       });

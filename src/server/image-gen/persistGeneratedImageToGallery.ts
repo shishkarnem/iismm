@@ -12,8 +12,17 @@ import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 const DEFAULT_TGF_UPLOAD_TOKEN = DEFAULT_TOKEN;
 
 export function formatImageLogChatId(fnNumber: number | string, rawUserId?: string | number): string {
-  const cleanFn = Number(fnNumber) || 621;
+  const cleanFn = Number(fnNumber) || 829;
   const cleanUid = normalizeUserId(rawUserId || '16926299042');
+  if (cleanFn === 829) {
+    return `banana${cleanUid}`;
+  }
+  if (cleanFn === 818) {
+    return `muse${cleanUid}`;
+  }
+  if (cleanFn === 826) {
+    return `flux${cleanUid}`;
+  }
   return `img${cleanFn}_${cleanUid}`;
 }
 
@@ -87,7 +96,7 @@ export interface PersistGeneratedImageResult {
 }
 
 /**
- * Saves every AI-generated image (787, 621, 784, 791) to disk/TGF and registers it
+ * Saves every AI-generated image (787 Free, 621 Grok, 826 Flux, 791 GPT, 818 Muse) to disk/TGF and registers it
  * in the generating user's personal gallery (`file_storage` + `files` + folder «Картинки»).
  */
 export async function persistGeneratedImageToGallery(
@@ -135,7 +144,7 @@ export async function persistGeneratedImageToGallery(
         finalPublicUrl = normalizeProTalkMediaUrl(tgfUrl);
       }
     } else if (/^https?:\/\//i.test(rawImageUrl)) {
-      // Case 2: Remote HTTP(S) URL (functions 791, 784, 621, or 787 URL mode)
+      // Case 2: Remote HTTP(S) URL (functions 791, 826, 621, 818, or 787 URL mode)
       const { mimeType, ext } = resolveMimeAndExt(params.mimeTypeHint, rawImageUrl);
       detectedMime = mimeType;
       filename = `ai_${fnNum}_${stamp}_${rand}.${ext}`;

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Channel, Scenario } from '../../../../types';
 import { canUseOtryv } from '../../../../utils/tariff/tariffUtils';
+import { deduplicateChannels, getChannelCanonicalValue } from '../../../../utils/telegram/channelCanonicalizer';
 
 export const IIRKA_SCENARIO_COST = 5;
 
@@ -58,8 +59,8 @@ export function useIirkaAssistant({
   onRefreshScenarios,
   onStatusMessage
 }: UseIirkaAssistantParams) {
-  const defaultChannel =
-    (channels[0] as any)?.channel_id || channels[0]?.username || '@SAV_AI';
+  const dedupedCh = deduplicateChannels(channels || []);
+  const defaultChannel = dedupedCh[0] ? getChannelCanonicalValue(dedupedCh[0]) : '';
 
   const [isOpen, setIsOpen] = useState(false);
   const [isTariffGateOpen, setIsTariffGateOpen] = useState(false);
@@ -72,7 +73,7 @@ export function useIirkaAssistant({
   const [mode, setMode] = useState<'create' | 'edit'>('create');
   const [selectedEditId, setSelectedEditId] = useState<string>('');
   const [preferredFormat, setPreferredFormat] = useState<'auto' | 'v2' | 'rich'>('auto');
-  const [selectedChannels, setSelectedChannels] = useState<string[]>([defaultChannel]);
+  const [selectedChannels, setSelectedChannels] = useState<string[]>(defaultChannel ? [defaultChannel] : []);
 
   const [taskText, setTaskText] = useState('');
   const [audioUrl, setAudioUrl] = useState('');
@@ -103,9 +104,8 @@ export function useIirkaAssistant({
     }
     setMode('create');
     setPreferredFormat('auto');
-    const firstCh =
-      (channels[0] as any)?.channel_id || channels[0]?.username || '@SAV_AI';
-    setSelectedChannels([firstCh]);
+    const firstCh = dedupedCh[0] ? getChannelCanonicalValue(dedupedCh[0]) : '';
+    setSelectedChannels(firstCh ? [firstCh] : []);
     setTaskText('');
     setAudioUrl('');
     setPreviewResult(null);

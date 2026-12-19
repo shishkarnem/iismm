@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -33,46 +33,176 @@ interface AdminEcosystemProductsTabProps {
   triggerToast?: (type: 'success' | 'error', message: string) => void;
 }
 
+function validateEcosystemConfig(cfg: EcosystemProductsConfig): string | null {
+  for (let i = 0; i < cfg.products.length; i++) {
+    const item = cfg.products[i];
+    if (!item.label.trim()) {
+      return `Заполните название у кнопки №${i + 1}`;
+    }
+    if (!sanitizeHttpUrl(item.href)) {
+      return `Проверьте ссылку у кнопки «${item.label}» — нужен формат https://...`;
+    }
+  }
+  return null;
+}
+
 export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps> = ({
   currentUser,
   triggerToast
 }) => {
   const actorUserId = currentUser?.id || '16926299042';
+  const actorUserEmail = currentUser?.email || '';
 
   const [config, setConfig] = useState<EcosystemProductsConfig>(DEFAULT_ECOSYSTEM_CONFIG);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState<boolean>(false);
   const [newLabel, setNewLabel] = useState<string>('');
   const [newHref, setNewHref] = useState<string>('');
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
 
-  const notify = useCallback(
-    (kind: 'ok' | 'error', message: string) => {
-      setFeedback({ kind, message });
-      if (triggerToast) {
-        triggerToast(kind === 'ok' ? 'success' : 'error', message);
-      }
-    },
-    [triggerToast]
-  );
+  const triggerToastRef = useRef(triggerToast);
+  triggerToastRef.current = triggerToast;
+
+  const latestConfigRef = useRef<EcosystemProductsConfig>(config);
+  const configVersionRef = useRef<number>(0);
+  const savedVersionRef = useRef<number>(0);
+  const isSavingRef = useRef<boolean>(false);
+  const pendingSaveRef = useRef<{ version: number; showToast: boolean } | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const hasLoadedOnceRef = useRef<boolean>(false);
+
+  const notify = useCallback((kind: 'ok' | 'error', message: string, emitToast = true) => {
+    setFeedback({ kind, message });
+    if (emitToast && triggerToastRef.current) {
+      triggerToastRef.current(kind === 'ok' ? 'success' : 'error', message);
+    }
+  }, []);
 
   const loadConfig = useCallback(async () => {
     setIsLoading(true);
     try {
-      const res = await fetchAdminEcosystemProducts(actorUserId);
+      const res = await fetchAdminEcosystemProducts(actorUserId, actorUserEmail);
+      latestConfigRef.current = res.config;
+      configVersionRef.current += 1;
+      savedVersionRef.current = configVersionRef.current;
       setConfig(res.config);
       setUpdatedAt(res.updatedAt);
+      setHasUnsavedDraft(false);
     } catch (err: any) {
       notify('error', err?.message || 'Ошибка загрузки продуктов экосистемы из базы данных');
     } finally {
       setIsLoading(false);
     }
-  }, [actorUserId, notify]);
+  }, [actorUserId, actorUserEmail, notify]);
 
   useEffect(() => {
-    loadConfig();
+    if (hasLoadedOnceRef.current) return;
+    hasLoadedOnceRef.current = true;
+    void loadConfig();
   }, [loadConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const persistVersion = useCallback(
+    async (targetVersion: number, options?: { showToast?: boolean; strictValidation?: boolean }) => {
+      if (isSavingRef.current) {
+        pendingSaveRef.current = {
+          version: targetVersion,
+          showToast: Boolean(options?.showToast) || Boolean(pendingSaveRef.current?.showToast)
+        };
+        return;
+      }
+
+      const snapshot = latestConfigRef.current;
+      const validationError = validateEcosystemConfig(snapshot);
+      if (validationError) {
+        setHasUnsavedDraft(true);
+        if (options?.strictValidation) {
+          notify('error', validationError, true);
+        } else {
+          setFeedback({ kind: 'error', message: `${validationError} — автосохранение ждёт исправления` });
+        }
+        return;
+      }
+
+      isSavingRef.current = true;
+      setIsSaving(true);
+
+      try {
+        const res = await updateEcosystemProductsOnServer(snapshot, actorUserId, actorUserEmail);
+        savedVersionRef.current = Math.max(savedVersionRef.current, targetVersion);
+        setUpdatedAt(res.updatedAt);
+
+        // Apply sanitized server response only if no newer edits happened during the request
+        if (configVersionRef.current === targetVersion) {
+          latestConfigRef.current = res.config;
+          setConfig(res.config);
+          setHasUnsavedDraft(false);
+          notify(
+            'ok',
+            res.message || 'Изменения сохранены в базе данных и применены на сайте',
+            Boolean(options?.showToast)
+          );
+        }
+      } catch (err: any) {
+        setHasUnsavedDraft(true);
+        notify('error', err?.message || 'Не удалось сохранить изменения в базу данных', true);
+      } finally {
+        isSavingRef.current = false;
+        setIsSaving(false);
+
+        const nextPending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        if (nextPending || configVersionRef.current > savedVersionRef.current) {
+          const nextVer = configVersionRef.current;
+          void persistVersion(nextVer, {
+            showToast: Boolean(nextPending?.showToast),
+            strictValidation: false
+          });
+        }
+      }
+    },
+    [actorUserId, actorUserEmail, notify]
+  );
+
+  const commitConfigChange = useCallback(
+    (
+      updater: (prev: EcosystemProductsConfig) => EcosystemProductsConfig,
+      mode: 'immediate' | 'debounced',
+      toastOnSuccess = false
+    ) => {
+      const next = updater(latestConfigRef.current);
+      latestConfigRef.current = next;
+      const nextVersion = configVersionRef.current + 1;
+      configVersionRef.current = nextVersion;
+
+      setConfig(next);
+      setHasUnsavedDraft(true);
+
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+
+      const delayMs = mode === 'immediate' ? 80 : 550;
+      autoSaveTimerRef.current = window.setTimeout(() => {
+        autoSaveTimerRef.current = null;
+        void persistVersion(nextVersion, {
+          showToast: toastOnSuccess,
+          strictValidation: false
+        });
+      }, delayMs);
+    },
+    [persistVersion]
+  );
 
   const handleAddProduct = (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,40 +222,51 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
       id: `eco-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       label: cleanLabel.slice(0, 80),
       href: cleanHref,
-      order: config.products.length,
+      order: latestConfigRef.current.products.length,
       isActive: true
     };
 
-    setConfig((prev) => ({
-      ...prev,
-      products: [...prev.products, nextItem]
-    }));
     setNewLabel('');
     setNewHref('');
-    setFeedback({
-      kind: 'ok',
-      message: `Кнопка «${nextItem.label}» добавлена в список. Нажмите «Сохранить в базу данных», чтобы применить на сайте.`
-    });
+    commitConfigChange(
+      (prev) => ({
+        ...prev,
+        products: [...prev.products, nextItem]
+      }),
+      'immediate',
+      true
+    );
   };
 
-  const handleUpdateItem = (id: string, patch: Partial<EcosystemProductItem>) => {
-    setConfig((prev) => ({
-      ...prev,
-      products: prev.products.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    }));
+  const handleUpdateItem = (
+    id: string,
+    patch: Partial<EcosystemProductItem>,
+    mode: 'immediate' | 'debounced' = 'debounced'
+  ) => {
+    commitConfigChange(
+      (prev) => ({
+        ...prev,
+        products: prev.products.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      }),
+      mode
+    );
   };
 
   const handleDeleteItem = (id: string) => {
-    setConfig((prev) => ({
-      ...prev,
-      products: prev.products
-        .filter((item) => item.id !== id)
-        .map((item, idx) => ({ ...item, order: idx }))
-    }));
+    commitConfigChange(
+      (prev) => ({
+        ...prev,
+        products: prev.products
+          .filter((item) => item.id !== id)
+          .map((item, idx) => ({ ...item, order: idx }))
+      }),
+      'immediate',
+      true
+    );
   };
 
   const handleMoveItem = (index: number, direction: -1 | 1) => {
-    setConfig((prev) => {
+    commitConfigChange((prev) => {
       const targetIndex = index + direction;
       if (targetIndex < 0 || targetIndex >= prev.products.length) return prev;
       const nextList = [...prev.products];
@@ -135,48 +276,27 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
         ...prev,
         products: nextList.map((item, idx) => ({ ...item, order: idx }))
       };
-    });
+    }, 'immediate');
   };
 
   const handleResetDefaults = () => {
-    setConfig({
-      products: DEFAULT_ECOSYSTEM_CONFIG.products.map((p) => ({ ...p })),
-      layout: { ...DEFAULT_ECOSYSTEM_CONFIG.layout }
-    });
-    setFeedback({
-      kind: 'ok',
-      message: 'Загружены базовые 9 продуктов и стандартная компоновка. Нажмите «Сохранить в базу данных».'
-    });
+    commitConfigChange(
+      () => ({
+        products: DEFAULT_ECOSYSTEM_CONFIG.products.map((p) => ({ ...p })),
+        layout: { ...DEFAULT_ECOSYSTEM_CONFIG.layout }
+      }),
+      'immediate',
+      true
+    );
   };
 
   const handleSaveToDatabase = async () => {
-    for (let i = 0; i < config.products.length; i++) {
-      const item = config.products[i];
-      if (!item.label.trim()) {
-        notify('error', `Заполните название у кнопки №${i + 1}`);
-        return;
-      }
-      if (!sanitizeHttpUrl(item.href)) {
-        notify('error', `Проверьте ссылку у кнопки «${item.label}» — нужен формат https://...`);
-        return;
-      }
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
-
-    setIsSaving(true);
-    setFeedback(null);
-    try {
-      const res = await updateEcosystemProductsOnServer(config, actorUserId);
-      setConfig(res.config);
-      setUpdatedAt(res.updatedAt);
-      notify(
-        'ok',
-        res.message || 'Продукты экосистемы и настройки компоновки сохранены в PostgreSQL для всех пользователей'
-      );
-    } catch (err: any) {
-      notify('error', err?.message || 'Не удалось сохранить изменения в базу данных');
-    } finally {
-      setIsSaving(false);
-    }
+    const currentVer = configVersionRef.current;
+    await persistVersion(currentVer, { showToast: true, strictValidation: true });
   };
 
   if (isLoading) {
@@ -197,13 +317,17 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
                 Продукты экосистемы в подвале сайта
               </h2>
               <p className="text-[14px] text-slate-700 font-medium break-words">
-                Добавляйте любое количество кнопок-ссылок и управляйте их расположением. Истина хранится в базе данных.
+                Изменения автоматически сохраняются в базе данных и сразу применяются на сайте в реальном времени.
               </p>
-              {updatedAt && (
-                <p className="text-[14px] text-slate-600 font-medium mt-0.5 break-words">
-                  Последнее сохранение: {new Date(updatedAt).toLocaleString('ru-RU')}
-                </p>
-              )}
+              <p className="text-[14px] text-slate-700 font-medium mt-0.5 break-words">
+                {isSaving
+                  ? 'Синхронизация с базой данных...'
+                  : hasUnsavedDraft
+                    ? 'Ожидание сохранения изменений...'
+                    : updatedAt
+                      ? `Последнее сохранение: ${new Date(updatedAt).toLocaleString('ru-RU')}`
+                      : 'Синхронизировано с базой данных'}
+              </p>
             </div>
           </div>
 
@@ -331,6 +455,7 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
             <div className="space-y-3">
               {config.products.map((item, idx) => {
                 const urlValid = Boolean(sanitizeHttpUrl(item.href));
+                const labelValid = Boolean(item.label.trim());
                 return (
                   <div
                     key={item.id}
@@ -374,10 +499,14 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
                         <input
                           type="text"
                           value={item.label}
-                          onChange={(e) => handleUpdateItem(item.id, { label: e.target.value })}
+                          onChange={(e) => handleUpdateItem(item.id, { label: e.target.value }, 'debounced')}
                           maxLength={80}
                           placeholder="Название кнопки"
-                          className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white/95 border border-pink-300 text-[14px] font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-400"
+                          className={`w-full min-h-[44px] px-3 py-2 rounded-xl bg-white/95 border text-[14px] font-bold text-slate-900 focus:outline-none focus:ring-2 ${
+                            labelValid
+                              ? 'border-pink-300 focus:ring-pink-400'
+                              : 'border-rose-500 focus:ring-rose-400'
+                          }`}
                         />
                       </div>
 
@@ -388,7 +517,7 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
                         <input
                           type="text"
                           value={item.href}
-                          onChange={(e) => handleUpdateItem(item.id, { href: e.target.value })}
+                          onChange={(e) => handleUpdateItem(item.id, { href: e.target.value }, 'debounced')}
                           maxLength={500}
                           placeholder="https://..."
                           className={`w-full min-h-[44px] px-3 py-2 rounded-xl bg-white/95 border text-[14px] font-medium text-slate-900 focus:outline-none focus:ring-2 ${
@@ -402,7 +531,9 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
                       <div className="lg:col-span-3 flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => handleUpdateItem(item.id, { isActive: !item.isActive })}
+                          onClick={() =>
+                            handleUpdateItem(item.id, { isActive: !item.isActive }, 'immediate')
+                          }
                           className={`flex-1 min-h-[44px] px-3 py-2 rounded-xl text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                             item.isActive
                               ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white shadow-2xs'
@@ -433,6 +564,12 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
                       </div>
                     </div>
 
+                    {!labelValid && (
+                      <div className="text-[14px] font-semibold text-rose-700">
+                        Укажите название кнопки
+                      </div>
+                    )}
+
                     {!urlValid && (
                       <div className="text-[14px] font-semibold text-rose-700">
                         Укажите корректную внешнюю ссылку, начинающуюся с http:// или https://
@@ -449,25 +586,14 @@ export const AdminEcosystemProductsTab: React.FC<AdminEcosystemProductsTabProps>
       {/* Настройки компоновки и выравнивания */}
       <EcosystemLayoutControls
         layout={config.layout}
-        onChange={(nextLayout) => setConfig((prev) => ({ ...prev, layout: nextLayout }))}
+        onChange={(nextLayout) => {
+          const isTitleEdit = nextLayout.title !== latestConfigRef.current.layout.title;
+          commitConfigChange(
+            (prev) => ({ ...prev, layout: nextLayout }),
+            isTitleEdit ? 'debounced' : 'immediate'
+          );
+        }}
       />
-
-      {/* Нижняя кнопка сохранения для удобства */}
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={handleSaveToDatabase}
-          disabled={isSaving}
-          className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 text-white font-bold text-[15px] shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-opacity"
-        >
-          {isSaving ? (
-            <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
-          ) : (
-            <Save className="w-5 h-5 shrink-0" />
-          )}
-          <span>{isSaving ? 'Сохранение...' : 'Сохранить продукты и компоновку в базу данных'}</span>
-        </button>
-      </div>
     </div>
   );
 };

@@ -85,13 +85,13 @@ function buildSystemUpsertSql(overwriteSystem: boolean): string {
       title = EXCLUDED.title,
       description = EXCLUDED.description,
       prompt = EXCLUDED.prompt,
-      config_json = EXCLUDED.config_json,
+      config_json = COALESCE(generation_templates.config_json, EXCLUDED.config_json),
       is_public = 1,
-      example_text = COALESCE(EXCLUDED.example_text, generation_templates.example_text),
+      example_text = COALESCE(NULLIF(generation_templates.example_text, ''), EXCLUDED.example_text),
       example_media_urls = COALESCE(generation_templates.example_media_urls, EXCLUDED.example_media_urls),
-      example_needs_refresh = 0,
+      example_needs_refresh = generation_templates.example_needs_refresh,
       prompt_updated_at = EXCLUDED.prompt_updated_at,
-      example_updated_at = COALESCE(EXCLUDED.example_updated_at, generation_templates.example_updated_at),
+      example_updated_at = COALESCE(generation_templates.example_updated_at, EXCLUDED.example_updated_at),
       sort_order = EXCLUDED.sort_order,
       updated_at = EXCLUDED.updated_at
     WHERE generation_templates.is_system = 1`;
@@ -109,7 +109,7 @@ function buildTemplateArgs(tpl: GenerationTemplateItem, nowIso: string): any[] {
     tpl.exampleMediaUrls?.length ? JSON.stringify(tpl.exampleMediaUrls) : null,
     nowIso,
     tpl.exampleText ? nowIso : null,
-    tpl.sortOrder ?? 0
+    Math.round(Number(tpl.sortOrder ?? 0))
   ];
 }
 
@@ -159,13 +159,12 @@ export function syncSystemTemplatesToLocalMem(
           title = $3,
           description = $4,
           prompt = $5,
-          config_json = $6,
+          config_json = COALESCE(config_json, $6),
           is_public = 1,
-          example_text = COALESCE($7, example_text),
+          example_text = COALESCE(NULLIF(example_text, ''), $7),
           example_media_urls = COALESCE(example_media_urls, $8),
-          example_needs_refresh = 0,
           prompt_updated_at = $9,
-          example_updated_at = COALESCE($10, example_updated_at),
+          example_updated_at = COALESCE(example_updated_at, $10),
           sort_order = $11,
           updated_at = $9
         WHERE id = $1 AND is_system = 1`;

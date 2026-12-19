@@ -14,6 +14,7 @@ export interface AcademyHelpModalProps {
   isOpen: boolean;
   onClose: () => void;
   sectionSlug?: AcademySectionSlug | string;
+  articleId?: string;
   onNavigate?: (path: string) => void;
 }
 
@@ -21,6 +22,7 @@ export const AcademyHelpModal: React.FC<AcademyHelpModalProps> = ({
   isOpen,
   onClose,
   sectionSlug = 'profile-channels-teams',
+  articleId,
   onNavigate
 }) => {
   useEffect(() => {
@@ -103,6 +105,7 @@ export const AcademyHelpModal: React.FC<AcademyHelpModalProps> = ({
           <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 min-w-0">
             <AcademyContentViewer
               initialSectionSlug={sectionInfo.slug}
+              initialArticleId={articleId}
               compactMode={true}
               onNavigate={path => {
                 onClose();
@@ -124,6 +127,7 @@ export const AcademyHelpModal: React.FC<AcademyHelpModalProps> = ({
 
 export interface AcademyHelpButtonProps {
   sectionSlug: AcademySectionSlug;
+  articleId?: string;
   label?: string;
   showLabelOnDesktop?: boolean;
   onNavigate?: (path: string) => void;
@@ -132,6 +136,7 @@ export interface AcademyHelpButtonProps {
 
 export const AcademyHelpButton: React.FC<AcademyHelpButtonProps> = ({
   sectionSlug,
+  articleId,
   label = 'Справка',
   showLabelOnDesktop = false,
   onNavigate,
@@ -161,6 +166,7 @@ export const AcademyHelpButton: React.FC<AcademyHelpButtonProps> = ({
         isOpen={open}
         onClose={() => setOpen(false)}
         sectionSlug={sectionSlug}
+        articleId={articleId}
         onNavigate={onNavigate}
       />
     </>

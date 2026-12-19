@@ -34,6 +34,9 @@ import { uploadBufferToProTalkTgf } from "./src/server/pg/client/tgfUploadClient
 import { registerFileInStorage } from "./src/server/db/filesTable";
 import { registerStaticCdnFallbackRoutes } from "./src/server/seo/staticCdnFallback";
 import { normalizeProTalkMediaUrl } from "./src/constants/proTalkStorage";
+import { registerParserAndCrosspostRoutes } from "./src/server/parser/parserRoutes";
+import { startParserSyncTransport } from "./src/server/parser/sync/parserPollingAndWatchdog";
+import { registerPublicRssAndEmbedRoutes } from "./src/server/crosspost/rssAndEmbedRoutes";
 
 dotenv.config();
 
@@ -111,6 +114,10 @@ registerTelegramUsersBatchRoutes(app);
 // Admin Mailing Section (Telegram Rich & Email HTML + PostgreSQL SMTP config)
 registerAdminMailingRoutes(app);
 registerColdMailingRoutes(app);
+
+// Telegram Parser Bot (@iismmAI), Crossposting Rules, Channel Slot Queue & Public RSS/Embed Widgets
+registerParserAndCrosspostRoutes(app);
+registerPublicRssAndEmbedRoutes(app);
 
 // Ensure all /api data endpoints wait for Cloud PostgreSQL hydration if accessed during startup,
 // while /api/status and /health respond immediately for deployment health checks.
@@ -985,6 +992,9 @@ async function bootstrap() {
       await syncSmtpEnvSecretsToDb().catch((e) => console.warn("[SMTP DB] Env sync warning:", e));
       await normalizeStoredGalleryAvatarUrlsInDb();
       startCentralizedCronWorker(15000);
+      void startParserSyncTransport().catch((e) =>
+        console.warn("[ParserSync] Startup warning:", e)
+      );
     } catch (err) {
       console.error("[PostgreSQL ProTalk iismm2] Startup initialization error:", err);
     }

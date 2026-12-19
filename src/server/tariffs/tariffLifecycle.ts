@@ -220,7 +220,8 @@ export function changeUserTariffInDb(db: Database, params: ChangeTariffParams): 
       amount: finalTarifGrantAmount,
       description: `Начисление пакета ${creditedTariffIirky} ИИрок по тарифу «${targetTariff.name}» (${months} мес., оплата ${params.paidViaRobokassaRub} ₽)`,
       comment: `Оплата Робокасса: ${params.paidViaRobokassaRub} ₽`,
-      createdAt: nowIso
+      createdAt: nowIso,
+      skipTelegramNotify: true
     });
   } else if (totalCost > 0) {
     // Switching inside cabinet using paid ruble-backed balance (balance_pay + balance_admin)
@@ -251,7 +252,8 @@ export function changeUserTariffInDb(db: Database, params: ChangeTariffParams): 
         amount: -deductFromPay,
         description: `Оплата тарифа «${targetTariff.name}» на ${months} мес.${discountPercent > 0 ? ` (скидка ${discountPercent}%)` : ''}`,
         comment: `Подключение тарифа ${targetTariff.name} (${durationDays} дней)`,
-        createdAt: nowIso
+        createdAt: nowIso,
+        skipTelegramNotify: true
       });
     }
 
@@ -263,7 +265,8 @@ export function changeUserTariffInDb(db: Database, params: ChangeTariffParams): 
         amount: -deductFromAdmin,
         description: `Оплата тарифа «${targetTariff.name}» на ${months} мес. с бонусного счёта`,
         comment: `Подключение тарифа ${targetTariff.name} (${durationDays} дней)`,
-        createdAt: nowIso
+        createdAt: nowIso,
+        skipTelegramNotify: true
       });
     }
 
@@ -275,7 +278,8 @@ export function changeUserTariffInDb(db: Database, params: ChangeTariffParams): 
       amount: finalTarifGrantAmount,
       description: `Начисление пакета ${creditedTariffIirky.toLocaleString('ru-RU')} ИИрок по тарифу «${targetTariff.name}» (${months} мес.)`,
       comment: `Тарифный пакет ${targetTariff.name}`,
-      createdAt: new Date(Date.now() + 5).toISOString()
+      createdAt: new Date(Date.now() + 5).toISOString(),
+      skipTelegramNotify: true
     });
   }
 
@@ -415,7 +419,8 @@ export async function processTariffsCronLifecycle(
             category: 'balance',
             title: `Скоро завершится тариф «${tariffName}»`,
             message: msgText,
-            link: '/tarif'
+            link: '/tarif',
+            dedupKey: `tariff_warn_bell:${userId}:${expiresAt}`
           });
         } catch (e) {}
 
@@ -423,7 +428,7 @@ export async function processTariffsCronLifecycle(
           await sendTelegramMessage(
             String(tgId),
             `⏳ <b>Напоминание о тарифе, ${firstName}!</b>\n\n${msgText}`,
-            { userId, category: 'balance' }
+            { userId, category: 'balance', dedupKey: `tariff_warn_tg:${userId}:${expiresAt}` }
           ).catch(() => {});
         }
       }
@@ -433,6 +438,7 @@ export async function processTariffsCronLifecycle(
   }
 
   // 2. Expired tariffs: attempt auto-renewal or downgrade to 'Старт'
+  const dayKey = nowIso.slice(0, 10);
   try {
     const expRes = db.exec(
       `SELECT id, telegram_id, first_name, tariff, tariff_expires_at, auto_renew_tariff
@@ -467,7 +473,8 @@ export async function processTariffsCronLifecycle(
             if (tgId && sendTelegramMessage) {
               await sendTelegramMessage(
                 String(tgId),
-                `✨ <b>Автопродление тарифа «${target.name}»</b>\n\nЗдравствуйте, ${firstName}! Ваш тариф успешно продлён на 30 дней, начислено <b>${renewAttempt.creditedTariffIirky} ИИрок</b>.`
+                `✨ <b>Автопродление тарифа «${target.name}»</b>\n\nЗдравствуйте, ${firstName}! Ваш тариф успешно продлён на 30 дней, начислено <b>${renewAttempt.creditedTariffIirky} ИИрок</b>.`,
+                { userId, category: 'balance', dedupKey: `tariff_renew_tg:${userId}:${dayKey}` }
               ).catch(() => {});
             }
             continue;
@@ -491,7 +498,8 @@ export async function processTariffsCronLifecycle(
           balanceType: 'tarif',
           amount: 300,
           description: `Переход на тариф «Старт» после завершения «${oldTariff}»: +300 ИИрок`,
-          createdAt: nowIso
+          createdAt: nowIso,
+          skipTelegramNotify: true
         });
         downgraded++;
 
@@ -502,7 +510,8 @@ export async function processTariffsCronLifecycle(
             category: 'balance',
             title: `Тариф «${oldTariff}» завершён`,
             message: `Срок действия тарифа «${oldTariff}» истёк. Ваш аккаунт переведён на бесплатный тариф «Старт» (300 ИИрок каждый месяц). Вы можете снова подключить платный тариф в разделе «Тарифы».`,
-            link: '/tarif'
+            link: '/tarif',
+            dedupKey: `tariff_downgrade_bell:${userId}:${oldTariff}:${dayKey}`
           });
         } catch (e) {}
 
@@ -510,7 +519,7 @@ export async function processTariffsCronLifecycle(
           await sendTelegramMessage(
             String(tgId),
             `🔔 <b>Уведомление о тарифе</b>\n\nЗдравствуйте, ${firstName}! Срок действия вашего тарифа <b>«${oldTariff}»</b> завершён.\nАккаунт переведён на базовый бесплатный тариф <b>«Старт»</b> (+300 ИИрок).\n\nПродлить подписку можно в личном кабинете в разделе «Тарифы».`,
-            { userId, category: 'balance' }
+            { userId, category: 'balance', dedupKey: `tariff_downgrade_tg:${userId}:${oldTariff}:${dayKey}` }
           ).catch(() => {});
         }
       }

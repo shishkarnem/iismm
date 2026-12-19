@@ -19,6 +19,7 @@ import { ImageBuilderModal } from './image-builder';
 import { isVideoMediaUrl } from '../utils/urlUtils';
 import { usePricingConfig } from '../hooks/usePricingConfig';
 import { formatIirkyCount } from '../shared/pricingConfig';
+import { toBrowserMediaProxyUrl } from '../constants/proTalkStorage';
 
 export type V2MediaType = 'photo' | 'video' | 'audio' | 'document' | 'album';
 
@@ -467,9 +468,9 @@ export const V2MediaUploadModal: React.FC<V2MediaUploadModalProps> = ({
                 {albumUrls.map((url, idx) => (
                   <div key={idx} className="relative group rounded-xl overflow-hidden border border-pink-200 aspect-square bg-slate-100 flex items-center justify-center">
                     {isVideoMediaUrl(url) ? (
-                      <video src={url} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                      <video src={toBrowserMediaProxyUrl(url)} muted playsInline preload="metadata" className="w-full h-full object-cover" />
                     ) : (
-                      <img src={url} alt="Item" className="w-full h-full object-cover" />
+                      <img src={toBrowserMediaProxyUrl(url)} alt="Item" className="w-full h-full object-cover" />
                     )}
                     <button
                       type="button"

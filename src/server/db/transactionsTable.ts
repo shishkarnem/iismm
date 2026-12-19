@@ -1,6 +1,7 @@
 import type { PgCloudDatabase as Database } from '../pg/cache/pgMemAdapter';
 import { createNotificationInDb } from './notificationsTable';
 import { saveDatabaseToDisk } from './index';
+import { normalizeUserId } from '../repos/coreSettingsRepo';
 
 export type TransactionType = 'start' | 'start_tma' | 'start_email' | 'pay' | 'tarif' | 'ref' | 'admin' | 'cost';
 
@@ -81,6 +82,8 @@ export interface AddTransactionParams {
   status?: string;
   createdAt?: string;
   txId?: string;
+  skipTelegramNotify?: boolean;
+  bypassTelegramPreferences?: boolean;
 }
 
 export function addTransactionWithBalanceUpdate(
@@ -95,7 +98,7 @@ export function addTransactionWithBalanceUpdate(
   const description = params.description || 'Транзакция';
   const rawAmt = Number(params.amount) || 0;
   const amount = params.type === 'cost' ? (rawAmt === 0 ? 0 : -Math.abs(rawAmt)) : rawAmt;
-  const userId = params.userId;
+  const userId = normalizeUserId(params.userId);
 
   // 1. Insert into transactions
   db.run(
@@ -223,6 +226,28 @@ export function addTransactionWithBalanceUpdate(
       title: notifTitle,
       message: notifMsg
     });
+
+    if (
+      !params.skipTelegramNotify &&
+      amount !== 0 &&
+      params.type !== 'start' &&
+      params.type !== 'start_tma' &&
+      params.type !== 'start_email'
+    ) {
+      void import('../billing/balanceTelegramNotify')
+        .then((m) =>
+          m.notifyBalanceChangeTelegram(db, {
+            userId,
+            delta: amount,
+            description,
+            comment,
+            newBalance: balance,
+            title: notifTitle,
+            bypassPreferences: Boolean(params.bypassTelegramPreferences)
+          })
+        )
+        .catch(() => null);
+    }
   }
 
   const record: TransactionRecord = {

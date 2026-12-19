@@ -4,6 +4,7 @@ import { GradientSelect } from '../../../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from '../../../ui-kit/ResponsiveActionBtn';
 import { FileUpload } from '../../../FileUpload';
 import { formatAbsoluteUrl } from '../../../../utils/urlUtils';
+import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
 import { usePricingConfig } from '../../../../hooks/usePricingConfig';
 import { TemplateTilePicker } from '../../../templates/TemplateTilePicker';
 
@@ -29,8 +30,8 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(true);
   const [slideCount, setSlideCount] = useState<string>('4');
-  // Strictly ONLY models supporting reference images: func_791 (16 refs) and func_784 (4 refs)
-  const [functionMode, setFunctionMode] = useState<'func_791' | 'func_784'>('func_791');
+  // Models supporting reference images: func_829 (14 refs), func_791 (16 refs), func_818 (10 refs), func_826 (10 refs)
+  const [functionMode, setFunctionMode] = useState<'func_829' | 'func_791' | 'func_818' | 'func_826'>('func_829');
   const [aspectRatio, setAspectRatio] = useState<string>('1:1');
   const [referenceMode, setReferenceMode] = useState<'first_slide_anchor' | 'custom_ref'>('first_slide_anchor');
   const [referenceUrl, setReferenceUrl] = useState<string>('');
@@ -44,10 +45,19 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
 
   const { pricing } = usePricingConfig(userId);
+  const cost829 = pricing.imageModels.func_829 ?? 8;
   const cost791 = pricing.imageModels.func_791;
-  const cost784 = pricing.imageModels.func_784;
+  const cost818 = pricing.imageModels.func_818;
+  const cost826 = pricing.imageModels.func_826;
   const numericCount = Math.max(2, Math.min(10, Number(slideCount) || 4));
-  const costPerSlide = functionMode === 'func_791' ? cost791 : cost784;
+  const costPerSlide =
+    functionMode === 'func_829'
+      ? cost829
+      : functionMode === 'func_791'
+      ? cost791
+      : functionMode === 'func_818'
+      ? cost818
+      : cost826;
   const totalCostEstimate = costPerSlide * numericCount;
 
   const slideCountOptions = Array.from({ length: 9 }, (_, i) => {
@@ -58,25 +68,37 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
 
   const modelOptions = [
     {
+      value: 'func_829',
+      label: `829 🍌🍌🍌 (1к · jpg) · ${cost829} Иирок/кадр`,
+      sublabel: 'Основная модель: до 14 референсов, чёткие русские надписи без капслока и плотный фон jpg'
+    },
+    {
       value: 'func_791',
-      label: `Pro: gpt-image-2.5-sunburst · ${cost791} Иирок/кадр`,
+      label: `791 GPT · ${cost791} Иирок/кадр`,
       sublabel: 'До 16 референсов — максимальная цельность стиля и деталей'
     },
     {
-      value: 'func_784',
-      label: `С текстом: flux-3-image-klein · ${cost784} Иирок/кадр`,
-      sublabel: 'До 4 референсов — точный русский текст на карточках карусели'
+      value: 'func_818',
+      label: `818 Muse · ${cost818} Иирок/кадр`,
+      sublabel: 'До 10 референсов, WebP ~2.5 Мп — текст на кадрах, комиксы и серия правок'
+    },
+    {
+      value: 'func_826',
+      label: `826 Flux (1к · low · png) · ${cost826} Иирок/кадр`,
+      sublabel: 'До 10 референсов — картинки с небольшим текстом и точным промптом на русском'
     }
   ];
 
   const aspectOptions = [
-    ...(functionMode === 'func_791' ? [{ value: 'auto', label: 'Автоматический (auto)' }] : []),
+    { value: 'auto', label: 'Автоматический (auto)' },
     { value: '4:5', label: 'Вертикальная карусель (4:5)' },
     { value: '9:16', label: 'Вертикальный / Вебтун (9:16)' },
     { value: '2:3', label: 'Вертикальный книжный (2:3)' },
     { value: '3:4', label: 'Вертикальный 3:4' },
+    { value: '4:3', label: 'Альбомный (4:3)' },
     { value: '1:1', label: 'Квадрат (1:1)' },
-    { value: '16:9', label: 'Горизонтальный (16:9)' }
+    { value: '16:9', label: 'Горизонтальный (16:9)' },
+    { value: '21:9', label: 'Широкий киноформат (21:9)' }
   ];
 
   const referenceModeOptions = [
@@ -143,7 +165,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
           storyPrompt: storyPrompt.trim(),
           slideCount: numericCount,
           functionMode,
-          aspectRatio: functionMode === 'func_784' && aspectRatio === 'auto' ? '1:1' : aspectRatio,
+          aspectRatio,
           referenceMode,
           referenceUrl: referenceUrl.trim(),
           slidePrompts: slidePrompts.length > 0 ? slidePrompts : undefined,
@@ -236,7 +258,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
               Сюжетная каскадная генерация (2–10 слайдов в едином стиле)
             </div>
             <div className="text-[14px] text-slate-700 break-words">
-              Модели с референсами: Pro 791 и С текстом 784 · Оценка: {totalCostEstimate} Иирок
+              Модели с референсами: 829 🍌🍌🍌, 791 GPT, 818 Muse и 826 Flux · Оценка: {totalCostEstimate} Иирок
             </div>
           </div>
         </div>
@@ -270,10 +292,13 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
             label="Нейросеть с поддержкой референсов"
             value={functionMode}
             onChange={(val) => {
-              const next = val as 'func_791' | 'func_784';
+              const next = val as 'func_829' | 'func_791' | 'func_818' | 'func_826';
               setFunctionMode(next);
-              if (next === 'func_784' && aspectRatio === 'auto') {
-                setAspectRatio('1:1');
+              if (
+                next === 'func_818' &&
+                !['auto', '4:5', '9:16', '2:3', '3:4', '4:3', '1:1', '16:9', '21:9'].includes(aspectRatio)
+              ) {
+                setAspectRatio('auto');
               }
             }}
             options={modelOptions}
@@ -295,7 +320,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
               <div className="flex items-center gap-2.5 flex-wrap">
                 {referenceUrl.trim() && (
                   <img
-                    src={referenceUrl}
+                    src={toBrowserMediaProxyUrl(referenceUrl)}
                     alt="Референс"
                     className="w-12 h-12 rounded-xl object-cover border border-pink-300 shrink-0"
                   />
@@ -350,8 +375,12 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
                 setSlideCount(String(cnt));
               }
               const fnMode = tpl.configJson?.functionMode;
-              if (fnMode === 'func_791' || fnMode === 'func_784') {
+              if (fnMode === 'func_829' || fnMode === 'func_791' || fnMode === 'func_818' || fnMode === 'func_826') {
                 setFunctionMode(fnMode);
+              } else if (fnMode === 'func_784') {
+                setFunctionMode('func_826');
+              } else {
+                setFunctionMode('func_829');
               }
               const ar = String(tpl.configJson?.aspectRatio || '').trim();
               if (ar) {
@@ -445,7 +474,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
                   className="rounded-xl overflow-hidden border border-pink-300/80 bg-white/85"
                 >
                   <img
-                    src={s.url}
+                    src={toBrowserMediaProxyUrl(s.url)}
                     alt={`Кадр ${s.index}`}
                     className="w-full h-24 object-cover"
                   />

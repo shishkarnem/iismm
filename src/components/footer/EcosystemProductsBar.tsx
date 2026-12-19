@@ -33,7 +33,7 @@ const FLEX_ALIGNMENT_CLASSES: Record<EcosystemAlignment, string> = {
   between: 'justify-between',
   around: 'justify-around',
   evenly: 'justify-evenly',
-  stretch: 'justify-stretch'
+  stretch: 'justify-start'
 };
 
 const GRID_MOBILE_CLASSES: Record<number, string> = {
@@ -63,8 +63,15 @@ const GRID_DESKTOP_CLASSES: Record<number, string> = {
 const BUTTON_SIZE_CLASSES: Record<EcosystemButtonSize, string> = {
   compact: 'min-h-[40px] px-3 py-2 text-[14px]',
   auto: 'min-h-[44px] px-4 py-2.5 text-[14px]',
-  equal: 'min-h-[44px] px-4 py-2.5 text-[14px] sm:min-w-[165px]',
-  wide: 'min-h-[48px] px-5 py-3 text-[15px] sm:min-w-[195px]'
+  equal: 'min-h-[44px] px-3.5 py-2.5 text-[14px]',
+  wide: 'min-h-[48px] px-5 py-3 text-[15px]'
+};
+
+const FLEX_BUTTON_MIN_WIDTH: Record<EcosystemButtonSize, string> = {
+  compact: '',
+  auto: '',
+  equal: 'sm:min-w-[165px]',
+  wide: 'sm:min-w-[195px]'
 };
 
 const GRID_ALIGNMENT_CLASSES: Record<EcosystemAlignment, string> = {
@@ -103,6 +110,8 @@ export const EcosystemProductsBar: React.FC<EcosystemProductsBarProps> = ({ prev
   ].join(' ');
 
   const isStretchAlignment = layout.alignment === 'stretch';
+  const flexMinWidthClass =
+    isFlexMode && !isStretchAlignment ? FLEX_BUTTON_MIN_WIDTH[layout.buttonSize] || '' : '';
 
   return (
     <div className="w-full min-w-0 p-[1.5px] rounded-2xl shadow-2xs bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400">
@@ -133,10 +142,10 @@ export const EcosystemProductsBar: React.FC<EcosystemProductsBarProps> = ({ prev
 
               const widthBehaviorClass = isFlexMode
                 ? isStretchAlignment
-                  ? 'w-full sm:w-auto sm:flex-1 sm:min-w-[155px]'
-                  : 'max-w-full'
+                  ? 'w-full sm:w-auto sm:flex-1 sm:min-w-[145px] max-w-full'
+                  : 'w-full sm:w-auto max-w-full'
                 : isStretchAlignment || layout.buttonSize === 'equal' || layout.alignment === 'evenly' || layout.alignment === 'between'
-                  ? 'w-full'
+                  ? 'w-full max-w-full'
                   : 'w-full sm:w-auto max-w-full';
 
               return (
@@ -145,7 +154,7 @@ export const EcosystemProductsBar: React.FC<EcosystemProductsBarProps> = ({ prev
                   href={safeHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className={`${sizeClass} ${widthBehaviorClass} rounded-xl font-bold text-white leading-snug text-center border border-pink-300/75 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 active:scale-98 shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer min-w-0`}
+                  className={`${sizeClass} ${flexMinWidthClass} ${widthBehaviorClass} rounded-xl font-bold text-white leading-snug text-center border border-pink-300/75 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 active:scale-98 shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer min-w-0`}
                 >
                   <span className="break-words whitespace-normal">{item.label}</span>
                   <ExternalLink className="w-4 h-4 shrink-0 text-white/95" />
