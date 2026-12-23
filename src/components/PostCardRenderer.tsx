@@ -17,7 +17,8 @@ import {
   Edit3,
   Trash2,
   TrendingUp,
-  Lock
+  Lock,
+  Heart
 } from 'lucide-react';
 import { TelegramAlbumCollage } from './TelegramAlbumCollage';
 import MarkdownRenderer, { ImageLightboxModal, LightboxImageItem, renderV2Mode, getInlineButtonStyleClasses } from './MarkdownRenderer';
@@ -45,6 +46,7 @@ export interface BlogPostComment {
   text: string;
   audioUrl?: string;
   audio_url?: string;
+  likesCount?: number;
   createdAt: string;
   replies?: BlogPostComment[];
 }
@@ -77,6 +79,7 @@ export interface BlogPostData {
   reactions?: { [key: string]: number };
   myReaction?: string;
   commentsCount?: number;
+  topComment?: BlogPostComment;
   isPromoted?: boolean;
   isPinned?: boolean;
   promotedAt?: string | null;
@@ -736,17 +739,21 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
             ? (normalizeProTalkMediaUrl(effectiveAttachmentUrl) || effectiveAttachmentUrl).trim()
             : '';
           const coverToken = normCoverUrl.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
+          const isUrlEmbeddedInSingleBody = (rawUrl?: string) => {
+            if (!rawUrl) return false;
+            const nu = (normalizeProTalkMediaUrl(rawUrl) || rawUrl).trim();
+            if (!nu) return false;
+            const tk = nu.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
+            return rawSingleContent.includes(nu) || (Boolean(tk) && rawSingleContent.includes(tk));
+          };
           const isPhotoOrAlbumDuplicatedInBody =
-            (effectiveAttachmentType === 'photo' || effectiveAttachmentType === 'album') &&
-            Boolean(normCoverUrl) &&
-            (rawSingleContent.includes(normCoverUrl) ||
-              (Boolean(coverToken) && rawSingleContent.includes(coverToken)) ||
-              /<tg-slideshow\b|<tg-collage\b/i.test(rawSingleContent) &&
-                effectiveAttachmentUrls.some((u) => {
-                  const nu = normalizeProTalkMediaUrl(u) || u;
-                  const tk = nu.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
-                  return rawSingleContent.includes(nu) || (Boolean(tk) && rawSingleContent.includes(tk));
-                }));
+            (effectiveAttachmentType === 'photo' &&
+              Boolean(normCoverUrl) &&
+              (rawSingleContent.includes(normCoverUrl) ||
+                (Boolean(coverToken) && rawSingleContent.includes(coverToken)))) ||
+            (effectiveAttachmentType === 'album' &&
+              effectiveAttachmentUrls.length > 0 &&
+              effectiveAttachmentUrls.every((u) => isUrlEmbeddedInSingleBody(u)));
           const openLightbox = (url: string, alt?: string) => setLightboxImage({ url, alt });
 
           return (
@@ -824,11 +831,32 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
           );
         })()}
 
-        {/* Footer info: views counter, Telegram double check */}
+        {/* Footer info: views counter, comments counter, shares, Telegram double check */}
         <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[14px] text-slate-600 border-t border-pink-200/60">
-          <div className="flex items-center space-x-1.5">
-            <Eye className="w-4 h-4 text-pink-500 shrink-0" />
-            <span>{viewsCount} просмотров</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center space-x-1.5">
+              <Eye className="w-4 h-4 text-pink-500 shrink-0" />
+              <span>{viewsCount} просмотров</span>
+            </div>
+            {!isSingleView && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const targetPath = `/posts/${postSlugOrId}#comment-${post.topComment?.id || ''}`;
+                  if (onNavigate) onNavigate(post.topComment?.id ? targetPath : `/posts/${postSlugOrId}`);
+                  else {
+                    window.history.pushState(null, '', post.topComment?.id ? targetPath : `/posts/${postSlugOrId}`);
+                    window.dispatchEvent(new Event('popstate'));
+                  }
+                }}
+                className="flex items-center space-x-1.5 text-slate-700 hover:text-pink-600 font-semibold cursor-pointer transition-colors"
+                title="Открыть комментарии к публикации"
+              >
+                <MessageCircle className="w-4 h-4 text-pink-500 shrink-0" />
+                <span>{post.commentsCount || loadedCommentsCount || 0} комм.</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-3">
@@ -844,6 +872,51 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Most popular comment preview in list view */}
+        {!isSingleView && post.topComment && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              const targetPath = `/posts/${postSlugOrId}#comment-${post.topComment!.id}`;
+              if (onNavigate) onNavigate(targetPath);
+              else {
+                window.history.pushState(null, '', targetPath);
+                window.dispatchEvent(new Event('popstate'));
+              }
+            }}
+            className="mt-2 p-3 rounded-2xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 to-sky-50/85 border border-pink-200/90 hover:border-pink-400 cursor-pointer transition-all space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                {post.topComment.authorAvatar ? (
+                  <img
+                    src={toBrowserMediaProxyUrl(post.topComment.authorAvatar) || post.topComment.authorAvatar}
+                    alt={post.topComment.authorName}
+                    className="w-6 h-6 rounded-full object-cover border border-pink-300 shrink-0"
+                  />
+                ) : (
+                  <div className="w-6 h-6 rounded-full bg-gradient-to-r from-sky-300 via-pink-300 to-orange-300 flex items-center justify-center text-white text-[14px] font-bold shrink-0">
+                    {(post.topComment.authorName || 'П').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <span className="text-[14px] font-bold text-slate-900 truncate">
+                  {post.topComment.authorName}
+                </span>
+                <span className="text-[14px] text-pink-700 font-semibold shrink-0">
+                  Популярный комментарий
+                </span>
+              </div>
+              <span className="flex items-center gap-1 text-[14px] font-bold text-pink-600 shrink-0">
+                <Heart className="w-4 h-4 fill-pink-500 text-pink-600" />
+                <span>{Number(post.topComment.likesCount || 0)}</span>
+              </span>
+            </div>
+            <p className="text-[14px] text-slate-800 line-clamp-2 leading-snug">
+              {post.topComment.text}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Interactive Reactions & Social Actions Bar (Single post view) */}

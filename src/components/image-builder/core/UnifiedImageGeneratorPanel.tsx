@@ -5,7 +5,9 @@ import {
   Sliders,
   X,
   Check,
-  RefreshCw
+  RefreshCw,
+  BookmarkPlus,
+  Loader2
 } from 'lucide-react';
 import {
   NormalizedImageFunctionMode,
@@ -145,6 +147,11 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
   const [prompt, setPrompt] = useState(initialPrompt || '');
   const [selectedImageStyleId, setSelectedImageStyleId] = useState<string>('none');
   const [appliedStylePromptRef, setAppliedStylePromptRef] = useState<string>('');
+  const [customStyleTitle, setCustomStyleTitle] = useState<string>('');
+  const [customStylePrompt, setCustomStylePrompt] = useState<string>('');
+  const [savingCustomStyle, setSavingCustomStyle] = useState<boolean>(false);
+  const [customStyleFeedback, setCustomStyleFeedback] = useState<string>('');
+  const [stylePickerRefreshKey, setStylePickerRefreshKey] = useState<number>(0);
   const [imageCount, setImageCount] = useState<number>(() => {
     if (initialCount && initialCount >= 1) return allowMultiple ? Math.min(10, initialCount) : 1;
     return 1;
@@ -657,10 +664,9 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
             : 'Стиль картинки и визуальная подача'
         }
         subtitle="Выберите готовый визуальный стиль (комикс, фото из жизни, мем, эстетика...) или создайте свой"
-        noneOptionLabel="Свободный стиль (только по тексту ниже)"
-        columns={2}
-        collapsible
-        defaultExpanded={false}
+        defaultExpanded={true}
+        refreshKey={stylePickerRefreshKey}
+        noneOptionLabel="Без стиля (не передавать стиль в нейросеть)"
         onSelect={(tpl) => {
           if (!tpl) {
             setSelectedImageStyleId('none');
@@ -681,6 +687,117 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
           setAppliedStylePromptRef(snippet);
         }}
       />
+
+      <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90 border border-pink-200 space-y-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-[14px] font-extrabold text-slate-900">
+            Свой стиль картинки (введите текстом и сохраните как шаблон)
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 min-w-0">
+          <input
+            type="text"
+            value={customStyleTitle}
+            onChange={(e) => setCustomStyleTitle(e.target.value)}
+            placeholder="Название стиля"
+            className="px-3 py-2 rounded-xl bg-white border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500 min-w-0"
+          />
+          <input
+            type="text"
+            value={customStylePrompt}
+            onChange={(e) => setCustomStylePrompt(e.target.value)}
+            placeholder="Опишите стиль (например: светлый лофт, тёплое кино, акварель...)"
+            className="sm:col-span-2 px-3 py-2 rounded-xl bg-white border border-pink-200 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500 min-w-0"
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={!customStylePrompt.trim()}
+              onClick={() => {
+                const snippet = customStylePrompt.trim();
+                if (!snippet) return;
+                setSelectedImageStyleId('custom_inline');
+                setPrompt((prev) => {
+                  const base = appliedStylePromptRef && prev.includes(appliedStylePromptRef)
+                    ? prev.replace(appliedStylePromptRef, '').trim()
+                    : prev.trim();
+                  return base ? `${base}\n\n${snippet}` : snippet;
+                });
+                setAppliedStylePromptRef(snippet);
+                setCustomStyleFeedback('Стиль добавлен в промпт');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white border border-pink-300 text-[14px] font-bold text-slate-800 hover:bg-pink-50 disabled:opacity-50 cursor-pointer"
+            >
+              Применить в промпт
+            </button>
+            <button
+              type="button"
+              disabled={savingCustomStyle || !customStylePrompt.trim()}
+              onClick={async () => {
+                const snippet = customStylePrompt.trim();
+                if (!snippet) return;
+                const title = customStyleTitle.trim() || snippet.slice(0, 42);
+                setSavingCustomStyle(true);
+                setCustomStyleFeedback('');
+                try {
+                  const res = await fetch('/api/templates', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(userId ? { 'x-user-id': String(userId) } : {})
+                    },
+                    body: JSON.stringify({
+                      category: 'image_style',
+                      title,
+                      description: 'Пользовательский стиль изображения',
+                      prompt: snippet,
+                      userId: userId || undefined,
+                      isPublic: false,
+                      configJson: { functionMode: mode, aspectRatio: mode === 'func_829' ? aspectRatio829 : aspectRatioBasic }
+                    })
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    throw new Error(data?.error || 'Не удалось сохранить шаблон стиля');
+                  }
+                  const created = data?.template || data;
+                  if (created?.id) {
+                    setSelectedImageStyleId(String(created.id));
+                  }
+                  setPrompt((prev) => {
+                    const base = appliedStylePromptRef && prev.includes(appliedStylePromptRef)
+                      ? prev.replace(appliedStylePromptRef, '').trim()
+                      : prev.trim();
+                    return base ? `${base}\n\n${snippet}` : snippet;
+                  });
+                  setAppliedStylePromptRef(snippet);
+                  setStylePickerRefreshKey((k) => k + 1);
+                  setCustomStyleTitle('');
+                  setCustomStylePrompt('');
+                  setCustomStyleFeedback('Сохранено в шаблоны стилей и выбрано');
+                } catch (err: any) {
+                  setCustomStyleFeedback(err?.message || 'Ошибка сохранения стиля');
+                } finally {
+                  setSavingCustomStyle(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-extrabold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+            >
+              {savingCustomStyle ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <BookmarkPlus className="w-4 h-4" />
+              )}
+              <span>Сохранить как шаблон стиля</span>
+            </button>
+          </div>
+          {customStyleFeedback && (
+            <span className="text-[14px] font-semibold text-pink-700">{customStyleFeedback}</span>
+          )}
+        </div>
+      </div>
 
       {mode === 'func_829' && (
         <Banana829QuickPresetsBar
@@ -724,7 +841,7 @@ export const UnifiedImageGeneratorPanel: React.FC<UnifiedImageGeneratorPanelProp
             isScenarioMode && promptMode === 'auto'
               ? 'Например: минимализм, пастельные тона, студийное мягкое освещение...'
               : mode === 'func_829'
-              ? 'Опишите картинку, обложку и точный текст на русском без капслока (829 🍌🍌🍌, до 20000 символов, до 14 референсов)...'
+              ? 'Опишите картинку, обложку и точный текст на русском (829 🍌🍌🍌, до 20000 символов, до 14 референсов)...'
               : mode === 'func_818'
               ? 'Опишите комикс, сцену, надписи на русском языке или правки для загруженных фото (до 5000 символов)...'
               : mode === 'func_791'

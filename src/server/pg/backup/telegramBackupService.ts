@@ -8,6 +8,9 @@ import {
 } from './formatsSqlAndJson';
 import { buildCsvBackupBuffer, buildNdjsonBackupBuffer } from './formatsNdjsonAndCsv';
 import { getLiveAppVersionFromPg } from '../../seo/appVersionRoutes';
+import { S3_BACKUP_TTL, uploadBufferToS3Ttl } from '../../media/s3TtlClient';
+
+const TELEGRAM_DOC_SAFE_MAX_BYTES = 48 * 1024 * 1024;
 
 export type BackupFormatOption = 'bundle_gz' | 'sql.gz' | 'sql' | 'json.gz' | 'json' | 'ndjson' | 'csv';
 
@@ -147,12 +150,46 @@ export async function executePostgresBackupToTelegram(
         `💾 Размер: <b>${(item.buffer.length / 1024).toFixed(1)} KB</b>\n` +
         `🔐 SHA-256: <code>${item.sha256.slice(0, 16)}…</code>`;
 
-      const sendRes = await sendTelegramDocument({
-        chatId: adminId,
-        fileBuffer: item.buffer,
-        filename: item.filename,
-        caption
-      });
+      const isOversizedForTg = item.buffer.length > TELEGRAM_DOC_SAFE_MAX_BYTES;
+      let sendRes: { ok: boolean; error?: string } = { ok: false, error: '' };
+      if (!isOversizedForTg) {
+        sendRes = await sendTelegramDocument({
+          chatId: adminId,
+          fileBuffer: item.buffer,
+          filename: item.filename,
+          caption
+        });
+      }
+
+      const sizeError =
+        isOversizedForTg ||
+        /413|too big|too large|entity too large|file size|превышает/i.test(String(sendRes.error || ''));
+
+      if (!sendRes.ok && sizeError) {
+        try {
+          const s3Res = await uploadBufferToS3Ttl({
+            buffer: item.buffer,
+            filename: item.filename,
+            mimeType: item.filename.endsWith('.gz') ? 'application/gzip' : 'application/octet-stream',
+            ttl: S3_BACKUP_TTL
+          });
+          await sendTelegramMessage({
+            chatId: adminId,
+            text:
+              `${caption}\n\n` +
+              `☁️ <b>Файл больше лимита Telegram — загружен во временное хранилище S3 (3 дня)</b>\n` +
+              `🔗 <a href="${s3Res.url}">Скачать архив (${(item.buffer.length / 1024 / 1024).toFixed(1)} МБ)</a>\n` +
+              `⏳ Доступен до: <code>${s3Res.expiresHuman}</code>`
+          });
+          sentFiles.push(item.filename);
+          continue;
+        } catch (s3Err: any) {
+          sendRes = {
+            ok: false,
+            error: `Не удалось отправить в Telegram и в S3 (3 дня): ${s3Err?.message || sendRes.error}`
+          };
+        }
+      }
 
       if (!sendRes.ok) {
         await sendTelegramMessage({

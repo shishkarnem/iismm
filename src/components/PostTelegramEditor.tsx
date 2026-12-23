@@ -17,6 +17,7 @@ import {
 } from './post-editor/preview/InlineFormattedRenderer';
 import { RichPreviewRenderer } from './post-editor/preview/RichPreviewRenderer';
 import { EditorPreviewColumn } from './post-editor/preview/EditorPreviewColumn';
+import { EditorActionControlsCard } from './post-editor/preview/EditorActionControlsCard';
 import { EditorBasicParamsSection } from './post-editor/sections/EditorBasicParamsSection';
 import { EditorAttachmentsSection, PostAttachmentType } from './post-editor/sections/EditorAttachmentsSection';
 import { EditorPublicationTextSection } from './post-editor/sections/EditorPublicationTextSection';
@@ -676,6 +677,7 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
           </CollapsibleSection>
 
           <EditorAttachmentsSection
+            userId={currentUser?.id}
             messageFormat={messageFormat}
             postText={postText}
             attachmentType={attachmentType}
@@ -814,33 +816,25 @@ export const PostTelegramEditor: React.FC<PostTelegramEditorProps> = ({
             />
           )}
 
-          <EditorScheduleSection
-            triggerEnabled={triggerEnabled}
-            onChangeTriggerEnabled={setTriggerEnabled}
-            frequency={frequency}
-            onChangeFrequency={setFrequency}
-            intervalMinutes={intervalMinutes}
-            onChangeIntervalMinutes={setIntervalMinutes}
-            intervalHours={intervalHours}
-            onChangeIntervalHours={setIntervalHours}
-            triggerTime={triggerTime}
-            onChangeTriggerTime={setTriggerTime}
-            exactDateTime={exactDateTime}
-            onChangeExactDateTime={setExactDateTime}
-            selectedDaysOfWeek={selectedDaysOfWeek}
-            onChangeSelectedDaysOfWeek={setSelectedDaysOfWeek}
-            selectedDayOfMonth={selectedDayOfMonth}
-            onChangeSelectedDayOfMonth={setSelectedDayOfMonth}
-            selectedTimezone={selectedTimezone}
-            onChangeSelectedTimezone={setSelectedTimezone}
-            notifyUser={notifyUser}
-            onChangeNotifyUser={setNotifyUser}
-            sleepModeEnabled={sleepModeEnabled}
-            onChangeSleepModeEnabled={setSleepModeEnabled}
-            sleepStartTime={sleepStartTime}
-            onChangeSleepStartTime={setSleepStartTime}
-            sleepEndTime={sleepEndTime}
-            onChangeSleepEndTime={setSleepEndTime}
+          <EditorScheduleSection triggerEnabled={triggerEnabled} onChangeTriggerEnabled={setTriggerEnabled} frequency={frequency} onChangeFrequency={setFrequency} intervalMinutes={intervalMinutes} onChangeIntervalMinutes={setIntervalMinutes} intervalHours={intervalHours} onChangeIntervalHours={setIntervalHours} triggerTime={triggerTime} onChangeTriggerTime={setTriggerTime} exactDateTime={exactDateTime} onChangeExactDateTime={setExactDateTime} selectedDaysOfWeek={selectedDaysOfWeek} onChangeSelectedDaysOfWeek={setSelectedDaysOfWeek} selectedDayOfMonth={selectedDayOfMonth} onChangeSelectedDayOfMonth={setSelectedDayOfMonth} selectedTimezone={selectedTimezone} onChangeSelectedTimezone={setSelectedTimezone} notifyUser={notifyUser} onChangeNotifyUser={setNotifyUser} sleepModeEnabled={sleepModeEnabled} onChangeSleepModeEnabled={setSleepModeEnabled} sleepStartTime={sleepStartTime} onChangeSleepStartTime={setSleepStartTime} sleepEndTime={sleepEndTime} onChangeSleepEndTime={setSleepEndTime} />
+          <EditorActionControlsCard
+            publishToSocialFeed={publishToSocialFeed}
+            onChangePublishToSocialFeed={setPublishToSocialFeed}
+            publishedBlogSlug={publishedBlogSlug}
+            isSaving={isSaving}
+            isTestingSend={isTestingSend}
+            isPublishingNow={isPublishingNow}
+            hasSelectedDraft={Boolean(selectedId)}
+            selectedPostStatus={dayRequests.find((d) => d.id === selectedId)?.status}
+            isScheduledOrAutopost={triggerEnabled}
+            isOverLimit={isOverLimit}
+            onOverLimitAttempt={handleOverLimitAttempt}
+            onSaveDraft={handleSaveDraft}
+            onEnqueueChannelSlot={handleEnqueueChannelSlot}
+            onTestSendDm={handleTestSendDm}
+            onPublishNow={handlePublishNow}
+            onRequestDeleteDraft={selectedId && onDeleteDayRequest ? () => setShowDeleteModal(true) : undefined}
+            onNavigate={onNavigate}
           />
         </div>
 

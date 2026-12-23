@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, Link, Image as ImageIcon, X, Loader2, Plus, FolderOpen } from 'lucide-react';
+import { Upload, Link, Image as ImageIcon, X, Loader2, Plus, FolderOpen, User } from 'lucide-react';
 import { ReferenceMode } from './types';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { ResponsiveActionBtn } from '../ui-kit/ResponsiveActionBtn';
@@ -11,6 +11,7 @@ interface ReferenceImageSelectorProps {
   referenceUrl: string;
   onReferenceUrlChange: (url: string) => void;
   userId?: string;
+  userAvatarUrl?: string;
   title?: string;
   maxCount?: number;
 }
@@ -37,12 +38,14 @@ export const ReferenceImageSelector: React.FC<ReferenceImageSelectorProps> = ({
   referenceUrl,
   onReferenceUrlChange,
   userId,
+  userAvatarUrl,
   title = 'Картинки-референсы',
   maxCount = 1
 }) => {
   const [activeTab, setActiveTab] = useState<ReferenceMode>('upload');
   const [urlInput, setUrlInput] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [isLoadingAvatar, setIsLoadingAvatar] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [isGalleryModalOpen, setIsGalleryModalOpen] = useState(false);
@@ -163,6 +166,39 @@ export const ReferenceImageSelector: React.FC<ReferenceImageSelectorProps> = ({
     setUrlInput('');
   };
 
+  const handleAddMyAvatar = async () => {
+    setUploadError('');
+    const cleanProp = userAvatarUrl ? formatAbsoluteUrl(userAvatarUrl.trim()) : '';
+    if (cleanProp && /^https?:\/\//i.test(cleanProp)) {
+      mergeImageUrls([cleanProp]);
+      return;
+    }
+
+    if (!userId) {
+      setUploadError('Войдите в аккаунт, чтобы добавить свой аватар как референс');
+      return;
+    }
+
+    setIsLoadingAvatar(true);
+    try {
+      const res = await fetch(`/api/users/me?id=${encodeURIComponent(userId)}`);
+      const data = await res.json();
+      const userObj = data?.user || data;
+      const rawAvatar = String(
+        userObj?.avatarUrl || userObj?.userAvatar || userObj?.photoUrl || ''
+      ).trim();
+      const absoluteAvatar = rawAvatar ? formatAbsoluteUrl(rawAvatar) : '';
+      if (!res.ok || !absoluteAvatar || !/^https?:\/\//i.test(absoluteAvatar)) {
+        throw new Error('У вашего профиля пока нет загруженной аватарки');
+      }
+      mergeImageUrls([absoluteAvatar]);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Не удалось получить ссылку на ваш аватар');
+    } finally {
+      setIsLoadingAvatar(false);
+    }
+  };
+
   return (
     <div className="p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-300/90 space-y-3 min-w-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -173,20 +209,36 @@ export const ReferenceImageSelector: React.FC<ReferenceImageSelectorProps> = ({
             · {urlsList.length}/{maxCount}
           </span>
         </div>
-        {urlsList.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             type="button"
-            onClick={() => {
-              onReferenceUrlChange('');
-              setUploadError('');
-            }}
-            className="text-[14px] text-pink-700 hover:text-pink-900 font-bold flex items-center gap-1 cursor-pointer shrink-0"
-            title="Очистить референсы"
+            onClick={handleAddMyAvatar}
+            disabled={isLoadingAvatar || (maxCount > 1 && urlsList.length >= maxCount)}
+            className="px-2.5 py-1 rounded-xl bg-white/95 border border-pink-300 hover:border-pink-500 text-[14px] text-slate-900 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all shadow-2xs"
+            title="Добавить вашу аватарку из профиля как референс"
           >
-            <X className="w-4 h-4" />
-            <span>Очистить</span>
+            {isLoadingAvatar ? (
+              <Loader2 className="w-4 h-4 animate-spin text-pink-600 shrink-0" />
+            ) : (
+              <User className="w-4 h-4 text-pink-600 shrink-0" />
+            )}
+            <span>Мой аватар</span>
           </button>
-        )}
+          {urlsList.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onReferenceUrlChange('');
+                setUploadError('');
+              }}
+              className="text-[14px] text-pink-700 hover:text-pink-900 font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              title="Очистить референсы"
+            >
+              <X className="w-4 h-4" />
+              <span>Очистить</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {urlsList.length > 0 && (

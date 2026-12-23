@@ -3,6 +3,7 @@ import {
   runWithAiHourlyDedup
 } from '../notifications/aiCallDedupGuard';
 import { detectAiBotGreetingOrFiller } from './aiGreetingGuard';
+import { stripTemporaryS3UrlsFromText } from '../media/s3TtlClient';
 
 export class ScenarioAbortedError extends Error {
   public readonly isAborted = true;
@@ -541,7 +542,7 @@ export async function executeProTalkBotCall(params: {
   preserveChatSession?: boolean;
 }): Promise<string> {
   const {
-    promptText,
+    promptText: rawPromptText,
     botId,
     botToken,
     userChatId,
@@ -549,6 +550,7 @@ export async function executeProTalkBotCall(params: {
     disableRestartRetry,
     preserveChatSession
   } = params;
+  const promptText = stripTemporaryS3UrlsFromText(rawPromptText);
   throwIfAborted(signal);
 
   const numericBotId = isNaN(Number(botId)) ? botId : Number(botId);

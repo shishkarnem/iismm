@@ -3,6 +3,7 @@ import { createBlogPostInPg, savePgDB, updateBlogPostInPg } from '../db/postgres
 import { getSyncPgDB } from '../pg/cache/pgMemAdapter';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { extractStyleMetaFromPayload, PostStyleMetaPayload } from '../templates/postStyleMetaHelper';
+import { scheduleAutoAiPrCommentsForPost } from './aiPrCommentsService';
 
 export interface SyncToPlatformBlogParams {
   sourcePostId?: string;
@@ -151,6 +152,12 @@ export function syncPublishedPostToPlatformBlog(params: SyncToPlatformBlogParams
     });
 
     savePgDB();
+    if (created?.id) {
+      scheduleAutoAiPrCommentsForPost({
+        postIdOrSlug: created.id,
+        requestedByUserId: cleanUid || undefined
+      });
+    }
     return created;
   } catch (err) {
     console.error('[Blog Feed Sync Helper] Error:', err);

@@ -54,20 +54,20 @@ const SlideshowPreviewBlock: React.FC<{ items: { caption: string; url: string }[
 
   return (
     <div className="my-3 rounded-2xl border border-pink-300/80 bg-gradient-to-br from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 overflow-hidden shadow-sm">
-      <div className="relative aspect-video bg-white/60 flex items-center justify-center overflow-hidden">
+      <div className="relative min-h-[180px] p-1.5 bg-white/60 flex items-center justify-center overflow-hidden">
         {isVideoMediaUrl(currentUrl) ? (
           <video
             src={toBrowserMediaProxyUrl(currentUrl)}
             controls
             playsInline
             muted
-            className="w-full h-full object-contain"
+            className="w-auto h-auto max-w-full max-h-[68vh] object-contain rounded-lg mx-auto block"
           />
         ) : (
           <CachedMediaImage
             src={currentUrl}
             alt={current.caption || `Слайд ${safeIdx + 1}`}
-            className="w-full h-full object-cover"
+            className="w-auto h-auto max-w-full max-h-[68vh] object-contain rounded-lg mx-auto block"
           />
         )}
         {items.length > 1 && (
@@ -231,18 +231,19 @@ export const RichPreviewRenderer: React.FC<{
             return (
               <div
                 key={key}
-                className={`my-3 grid gap-2 ${
-                  block.items.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                className={`my-3 grid items-start gap-2 ${
+                  block.items.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
                 }`}
               >
                 {block.items.map((it, idx) => {
                   const spanFull = block.items.length === 3 && idx === 0;
                   const itemUrl = normalizeProTalkMediaUrl(it.url) || it.url;
+                  const maxH = block.items.length === 1 ? 'max-h-[68vh]' : 'max-h-[480px]';
                   return (
                     <figure
                       key={`${it.url}_${idx}`}
                       className={`rounded-2xl overflow-hidden border border-pink-300/80 bg-white/75 shadow-2xs ${
-                        spanFull ? 'col-span-2' : ''
+                        spanFull ? 'sm:col-span-2' : ''
                       }`}
                     >
                       {isVideoMediaUrl(itemUrl) ? (
@@ -252,17 +253,13 @@ export const RichPreviewRenderer: React.FC<{
                           playsInline
                           muted
                           preload="metadata"
-                          className={`w-full object-cover ${
-                            block.items.length === 1 ? 'max-h-80' : spanFull ? 'h-48' : 'h-40'
-                          }`}
+                          className={`w-full h-auto ${maxH} object-contain mx-auto block`}
                         />
                       ) : (
                         <CachedMediaImage
                           src={itemUrl}
                           alt={it.caption || `Фото ${idx + 1}`}
-                          className={`w-full object-cover ${
-                            block.items.length === 1 ? 'max-h-80' : spanFull ? 'h-48' : 'h-40'
-                          }`}
+                          className={`w-full h-auto ${maxH} object-contain mx-auto block`}
                         />
                       )}
                       {it.caption && (
@@ -305,7 +302,7 @@ export const RichPreviewRenderer: React.FC<{
                 <CachedMediaImage
                   src={cleanMediaUrl}
                   alt={block.caption || 'Иллюстрация'}
-                  className="w-auto max-w-full max-h-80 object-contain rounded-xl mx-auto"
+                  className="w-auto h-auto max-w-full max-h-[70vh] object-contain rounded-xl mx-auto block"
                 />
                 {block.caption && (
                   <figcaption className="w-full px-3 py-1.5 text-[14px] text-slate-700 border-t border-pink-200/70 text-center">

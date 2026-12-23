@@ -53,7 +53,8 @@ export default defineConfig((): UserConfig => {
           navigateFallback: null,
           runtimeCaching: [
             {
-              urlPattern: ({request}) => request.mode === 'navigate',
+              urlPattern: ({request, url}) =>
+                request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'pages-navigation-cache',

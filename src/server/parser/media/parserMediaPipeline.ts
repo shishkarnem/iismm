@@ -19,7 +19,7 @@ interface CachedMediaBufferEntry {
 
 const recentMediaBufferCache = new Map<string, CachedMediaBufferEntry>();
 const MAX_CACHE_ENTRIES = 24;
-const MAX_CACHE_ENTRY_BYTES = 25 * 1024 * 1024;
+const MAX_CACHE_ENTRY_BYTES = 20 * 1024 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 export function cacheMediaBufferForImmediateDelivery(

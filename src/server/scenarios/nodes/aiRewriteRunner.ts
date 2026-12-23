@@ -362,7 +362,7 @@ export async function rewriteContentWithOptionalStyle(params: {
       : '';
 
   const richButtonsRule =
-    'Все ссылки и URL оформляй аккуратными гиперссылками [текст ссылки](https://...), а ключевой призыв или ссылку на источник можно дополнить встроенной Rich-кнопкой: <tg-button-row align="center">\\n  <tg-button type="url" style="primary" url="https://...">Открыть материал</tg-button>\\n</tg-button-row> (поддерживаются style="primary"|"success"|"danger", type="url" и type="copy_text" text="...", только реальные URL без капслока).';
+    'Все ссылки и URL оформляй аккуратными гиперссылками [текст ссылки](https://...), а ключевой призыв или ссылку на источник можно дополнить встроенной Rich-кнопкой: <tg-button-row align="center">\\n  <tg-button type="url" style="primary" url="https://...">Открыть материал</tg-button>\\n</tg-button-row> (поддерживаются style="primary"|"success"|"danger", type="url" и type="copy_text" text="...", только реальные URL).';
   const quoteItalicRule =
     'Цитаты (> или <blockquote>) ставь только для настоящей прямой цитаты, ключевого тезиса или выноски (никогда не оборачивай в цитаты реплики диалогов «— ...», строки анекдотов и обычное повествование), а курсив (*...* / <i>) применяй точечно для короткой ремарки или акцента, без курсива на целых диалогах и шутках.';
   const richTargetMinChars =
@@ -372,11 +372,11 @@ export async function rewriteContentWithOptionalStyle(params: {
   const formatNote =
     fmt === 'rich'
       ? richTargetMinChars > 0
-        ? `Формат Telegram Rich Markdown (допускаются #, ##, **жирный**, *курсив*, > цитата, <blockquote expandable>, ссылки [текст](url), списки и чек-листы - [ ] с пустой строкой \\n\\n между абзацами, целевой объём строго от ${richTargetMinChars} до ${targetMaxChars} символов). Если исходная новость короткая — разверни её в глубокий редакционный материал с подзаголовками ## (например: суть новости, техническая механика, влияние на отрасль и практические выводы), опираясь на факты исходника без выдумывания ложных имён/дат и с точным переносом всех ссылок, без капслока. ${quoteItalicRule} ${richButtonsRule} ${richMediaHint}`
-        : `Формат Telegram Rich Markdown (допускаются #, ##, **жирный**, *курсив*, > цитата, <blockquote expandable>, ссылки [текст](url), списки с пустой строкой \\n\\n между абзацами, целевой объём ~${targetMaxChars} симв.). Если текст длиннее — сокращай формулировки по смыслу, но не обрывай мысль и переноси все ссылки точно, без капслока. ${quoteItalicRule} ${richButtonsRule} ${richMediaHint}`
+        ? `Формат Telegram Rich Markdown (допускаются #, ##, **жирный**, *курсив*, > цитата, <blockquote expandable>, ссылки [текст](url), списки и чек-листы - [ ] с пустой строкой \\n\\n между абзацами, целевой объём строго от ${richTargetMinChars} до ${targetMaxChars} символов). Если исходная новость короткая — разверни её в глубокий редакционный материал с подзаголовками ## (например: суть новости, техническая механика, влияние на отрасль и практические выводы), опираясь на факты исходника без выдумывания ложных имён/дат и с точным переносом всех ссылок. ${quoteItalicRule} ${richButtonsRule} ${richMediaHint}`
+        : `Формат Telegram Rich Markdown (допускаются #, ##, **жирный**, *курсив*, > цитата, <blockquote expandable>, ссылки [текст](url), списки с пустой строкой \\n\\n между абзацами, целевой объём ~${targetMaxChars} симв.). Если текст длиннее — сокращай формулировки по смыслу, но не обрывай мысль и переноси все ссылки точно. ${quoteItalicRule} ${richButtonsRule} ${richMediaHint}`
       : preferCompactCaption
-      ? `Формат Telegram HTML v2 с медиа/альбомом (один единый пост — подпись к медиа ограничена ${hardLimit} видимыми символами!).${v2MediaHint} Передай суть, ключевые факты, цифры, авторский вывод и важные ссылки максимально ёмко и живо (ориентир ~${targetMaxChars} видимых символов и строго не более ${hardLimit} видимых символов, теги <b>, <i>, <code>, <blockquote>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, без длинных многоэкранных блоков <blockquote expandable>, чтобы вложения и текст вышли одним неделимым постом с целым финальным предложением). Обязательно сохраняй ключевые гиперссылки <a href="...">...</a> без потери "<a " и без опечаток в URL, без капслока. ${quoteItalicRule}`
-      : `Формат Telegram HTML v2 (теги <b>, <i>, <code>, <blockquote>, <blockquote expandable>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, целевой ориентир ~${targetMaxChars} символов и предел Telegram ${hardLimit} символов; при наличии разделов в исходнике сохраняй структуру и пункты, сокращая только лишнюю воду без обрывания текста и с целым финальным предложением). Обязательно сохраняй все гиперссылки <a href="...">...</a> и точные URL из исходника без потери "<a " и без опечаток в адресах, без капслока. ${quoteItalicRule}`;
+      ? `Формат Telegram HTML v2 с медиа/альбомом (один единый пост — подпись к медиа ограничена ${hardLimit} видимыми символами!).${v2MediaHint} Передай суть, ключевые факты, цифры, авторский вывод и важные ссылки максимально ёмко и живо (ориентир ~${targetMaxChars} видимых символов и строго не более ${hardLimit} видимых символов, теги <b>, <i>, <code>, <blockquote>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, без длинных многоэкранных блоков <blockquote expandable>, чтобы вложения и текст вышли одним неделимым постом с целым финальным предложением). Обязательно сохраняй ключевые гиперссылки <a href="...">...</a> без потери "<a " и без опечаток в URL. ${quoteItalicRule}`
+      : `Формат Telegram HTML v2 (теги <b>, <i>, <code>, <blockquote>, <blockquote expandable>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, целевой ориентир ~${targetMaxChars} символов и предел Telegram ${hardLimit} символов; при наличии разделов в исходнике сохраняй структуру и пункты, сокращая только лишнюю воду без обрывания текста и с целым финальным предложением). Обязательно сохраняй все гиперссылки <a href="...">...</a> и точные URL из исходника без потери "<a " и без опечаток в адресах. ${quoteItalicRule}`;
 
   const renderedUser = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic: String(params.topic || '').trim(),
@@ -415,13 +415,13 @@ export async function rewriteContentWithOptionalStyle(params: {
     detectAiBotGreetingOrFiller(formatted, { sourceLength: proseText.length });
   if (greetingErrRaw) {
     throw new ProTalkBotError(
-      `${greetingErrRaw} — сценарий отменён, Иирки не списаны.`,
+      `${greetingErrRaw} — сценарий отменён, ИИрки не списаны.`,
       rawOut
     );
   }
   if (looksLikeAiMissingSourceRefusal(formatted)) {
     throw new ProTalkBotError(
-      'Исходный пост не содержит текста для рерайта — публикация отменена, Иирки не списаны.',
+      'Исходный пост не содержит текста для рерайта — публикация отменена, ИИрки не списаны.',
       rawOut
     );
   }
@@ -433,7 +433,7 @@ export async function rewriteContentWithOptionalStyle(params: {
       const expandPrompt = `Текущий черновик рерайта получился коротким (${curVisibleLen} символов), а нужен развёрнутый Telegram Rich Markdown материал объёмом от ${richTargetMinChars} до ${targetMaxChars} символов.
 
 Сохрани всю точную фактуру, заголовок #, ссылки (включая [Источник](...)) и все маркеры TGMEDIASLOT...TOKEN на отдельных строках (если есть).
-Дополни и углуби аналитические разделы с подзаголовками ##, приведи понятный разбор значения новости для индустрии и пользователей, добавь (только там, где уместно) цитату > или <blockquote expandable>...</blockquote> без оборачивания реплик диалогов и практический блок/чек-лист (- [x] или нумерованный список). Не используй капслок и не выдумывай фиктивные цитаты или статистику. Верни только готовый текст в Rich Markdown.
+Дополни и углуби аналитические разделы с подзаголовками ##, приведи понятный разбор значения новости для индустрии и пользователей, добавь (только там, где уместно) цитату > или <blockquote expandable>...</blockquote> без оборачивания реплик диалогов и практический блок/чек-лист (- [x] или нумерованный список). Не выдумывай фиктивные цитаты или статистику. Верни только готовый текст в Rich Markdown.
 
 Текущий черновик (${curVisibleLen} симв.):
 """
@@ -579,10 +579,20 @@ export async function executeAiRewriteNode(params: {
       ? hasV2MediaInScenarioChain(allNodes, runningContext)
       : { hasMedia: false, signatureReserve: 0 };
 
-  const instr = applyScenarioTemplateVariables(
+  const baseInstr = applyScenarioTemplateVariables(
     String(config.rewriteInstructions || ''),
     macroVars
   ).trim();
+  const hunterAngleHints = [
+    runningContext.whyShare ? `Почему это хочется переслать: ${runningContext.whyShare}` : '',
+    runningContext.whatToShow ? `Наглядная деталь / что показать: ${runningContext.whatToShow}` : '',
+    runningContext.discussionHook ? `Острый вопрос или эксперимент для обсуждения: ${runningContext.discussionHook}` : '',
+    runningContext.coverIdea ? `Ориентир подачи/обложки: ${runningContext.coverIdea}` : ''
+  ].filter(Boolean);
+  const instr =
+    hunterAngleHints.length > 0
+      ? `${baseInstr}${baseInstr ? '\n\n' : ''}Акценты отбора инфоповода (используй органично, не копируй служебные метки):\n${hunterAngleHints.join('\n')}`
+      : baseInstr;
 
   onSubProgress?.(
     0.45,

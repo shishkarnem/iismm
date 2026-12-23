@@ -296,7 +296,7 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             telegramUsername: tgUser.username ? `@${tgUser.username}` : `@id${tgUser.id}`,
             isPremium: nextPremium,
             is_premium: nextPremium ? 1 : 0,
-            avatarUrl: tgUser.photo_url || prev.avatarUrl
+            avatarUrl: tgUser.photo_url || (Number(prev.telegramId) === Number(tgUser.id) ? prev.avatarUrl : '')
           }));
           const isLanding =
             window.location.pathname === '/' ||
@@ -317,13 +317,19 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
 
   // Sync user profile and balance
   useEffect(() => {
+    const twaInitUserId = Number((window as any)?.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
+    const hasTwaInitData = Boolean((window as any)?.Telegram?.WebApp?.initData);
+    // Do not query /api/users/me with stale/default admin ID while TWA is authenticating a different Telegram user
+    if (hasTwaInitData && twaInitUserId > 0 && Number(user.telegramId || 0) !== twaInitUserId) {
+      return;
+    }
     if (user.id || user.telegramId) {
       const query = new URLSearchParams();
       if (user.id) query.set('id', user.id);
       if (user.telegramId) query.set('telegramId', String(user.telegramId));
 
       fetch(`/api/users/me?${query.toString()}`, {
-        headers: { 'x-user-id': user.id || '16926299042' }
+        headers: { 'x-user-id': user.id || '' }
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
@@ -348,9 +354,14 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             }
 
             setUser((prev) => {
-              const resolvedUserAvatar = safeUserAvatar !== undefined ? safeUserAvatar : prev.userAvatar;
-              const resolvedPhotoUrl = safePhotoUrl || prev.photoUrl || '';
-              const resolvedAvatar = resolvedUserAvatar || resolvedPhotoUrl || prev.avatarUrl || '';
+              const isSameUser =
+                (u.id && String(u.id) === String(prev.id)) ||
+                (u.telegramId && Number(u.telegramId) === Number(prev.telegramId));
+              const resolvedUserAvatar =
+                safeUserAvatar !== undefined ? safeUserAvatar : isSameUser ? prev.userAvatar : '';
+              const resolvedPhotoUrl = safePhotoUrl || (isSameUser ? prev.photoUrl || '' : '');
+              const resolvedAvatar =
+                resolvedUserAvatar || resolvedPhotoUrl || (isSameUser ? prev.avatarUrl || '' : '');
               return {
                 ...prev,
                 id: u.id || prev.id,
@@ -402,6 +413,13 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
     const tgIdNum = Number(user.telegramId || 0);
     if (!uid && (!Number.isFinite(tgIdNum) || tgIdNum <= 0)) return;
 
+    const initDataRaw = (window as any)?.Telegram?.WebApp?.initData || '';
+    const twaInitUserId = Number((window as any)?.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
+    // Wait until TWA auth switches React state away from the initial default admin user
+    if (initDataRaw && twaInitUserId > 0 && tgIdNum !== twaInitUserId) {
+      return;
+    }
+
     const syncKey = `${uid}:${tgIdNum}`;
     const lastRun = bgSyncCooldownRef.current[syncKey] || 0;
     if (Date.now() - lastRun < 60_000) return;
@@ -425,9 +443,13 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
           if (cancelled || !data?.success || !data?.user) return;
           const u = data.user;
           const nextPremium = Boolean(u.isPremium || Number(u.is_premium || 0) === 1);
-          setActiveUserTelegramPremium(nextPremium);
           if (data.changed) {
             setUser((prev) => {
+              const matchesSameAccount =
+                (u.id && String(u.id) === String(prev.id)) ||
+                (u.telegramId && Number(u.telegramId) === Number(prev.telegramId));
+              if (!matchesSameAccount) return prev;
+              setActiveUserTelegramPremium(nextPremium);
               const nextUA = u.userAvatar !== undefined ? normalizeProTalkMediaUrl(u.userAvatar) : prev.userAvatar;
               const nextPU = u.photoUrl !== undefined ? normalizeProTalkMediaUrl(u.photoUrl) : prev.photoUrl;
               const nextAvatar = nextUA || nextPU || prev.avatarUrl || '';

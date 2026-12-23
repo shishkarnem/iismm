@@ -2,12 +2,19 @@ import type { Express } from "express";
 import type { ViteDevServer } from "vite";
 import path from "path";
 import fs from "fs";
-import {
-  fetchAllBlogPostsFromPg,
-  fetchBlogPostBySlugOrIdFromPg,
-} from "../db/postgres";
-import { BRAND_ASSETS, normalizeProTalkMediaUrl } from "../../constants/proTalkStorage";
+import { fetchAllBlogPostsFromPg } from "../db/postgres";
+import { BRAND_ASSETS } from "../../constants/proTalkStorage";
 import { convertMarkdownToRssHtml } from "../crosspost/rss/rssContentHtml";
+import {
+  OG_BANNER_VERSION,
+  buildCleanPostDescription,
+  extractBestPostVideoUrl,
+  findBlogPostFlexibleAsync,
+  registerOgImageProxyRoutes,
+  resolvePageSeoMeta,
+  resolvePostOgImageMeta,
+  stripHtmlForMeta,
+} from "./ogImageAndMeta";
 
 function escapeXml(value: unknown): string {
   return String(value ?? "")
@@ -27,6 +34,9 @@ function resolveRequestBaseUrl(req: any): { host: string; protocol: string; base
 }
 
 export function registerSeoCrawlRoutes(app: Express): void {
+  // Reliable same-domain OG image proxy for blog posts (Telegram, VK, Discord, WhatsApp)
+  registerOgImageProxyRoutes(app);
+
   // Dynamic XML Sitemap for Yandex, Google & AI Crawlers
   app.get("/sitemap.xml", (req, res) => {
     try {
@@ -174,6 +184,12 @@ Allow: /
 User-agent: Googlebot
 Allow: /
 
+User-agent: TelegramBot
+Allow: /
+
+User-agent: vkShare
+Allow: /
+
 User-agent: Yandex
 Allow: /
 
@@ -250,6 +266,7 @@ const PUBLIC_SSR_META_ROUTES = [
   "/main",
   "/academy",
   "/academy/:slug",
+  "/academy/:section/:slug",
   "/tarif",
   "/partner",
   "/market",
@@ -263,10 +280,19 @@ const PUBLIC_SSR_META_ROUTES = [
   "/scenarios",
   "/bundles",
   "/ai",
+  "/profile",
+  "/settings",
+  "/chat",
   "/oferta",
+  "/payment/oferta",
+  "/payment/success",
+  "/payment/fail",
+  "/payment/fall",
   "/privacy",
   "/agreement",
   "/consent",
+  "/reset-password",
+  "/unsubscribe",
   "/blog/:id",
   "/blog",
   "/posts",
@@ -275,13 +301,15 @@ const PUBLIC_SSR_META_ROUTES = [
 
 function stripStaticSeoHeadTags(html: string): string {
   return html
+    .replace(/<meta\s+charset=["'][^"']*["'][^>]*>\s*/gi, "")
+    .replace(/<meta\s+name=["']viewport["'][^>]*>\s*/gi, "")
     .replace(/<title>.*?<\/title>\s*/is, "")
-    .replace(/<meta\s+name="(?:description|keywords|robots|author|twitter:[^"]+)"[^>]*>\s*/gi, "")
-    .replace(/<meta\s+property="(?:og:[^"]+|vk:image)"[^>]*>\s*/gi, "")
-    .replace(/<meta\s+itemprop="image"[^>]*>\s*/gi, "")
-    .replace(/<meta\s+name="(?:geo\.[^"]+|ICBM)"[^>]*>\s*/gi, "")
-    .replace(/<link\s+rel="(?:canonical|image_src)"[^>]*>\s*/gi, "")
-    .replace(/<link\s+rel="alternate"[^>]*media="\(prefers-color-scheme:\s*dark\)"[^>]*>\s*/gi, "");
+    .replace(/<meta\s+name=["'](?:description|keywords|robots|author|twitter:[^"']+)["'][^>]*>\s*/gi, "")
+    .replace(/<meta\s+property=["'](?:og:[^"']+|vk:image)["'][^>]*>\s*/gi, "")
+    .replace(/<meta\s+itemprop=["']image["'][^>]*>\s*/gi, "")
+    .replace(/<meta\s+name=["'](?:geo\.[^"']+|ICBM)["'][^>]*>\s*/gi, "")
+    .replace(/<link\s+rel=["'](?:canonical|image_src)["'][^>]*>\s*/gi, "")
+    .replace(/<link\s+rel=["']alternate["'][^>]*media=["']\(prefers-color-scheme:\s*dark\)["'][^>]*>\s*/gi, "");
 }
 
 function escapeHtmlAttr(str: string): string {
@@ -301,15 +329,14 @@ export function registerSeoSsrHtmlRoutes(
 ): void {
   // Dynamic SSR HTML SEO & GEO Meta-Tags Injector for Landing, Referral Links, Blog & Public Routes
   app.get(PUBLIC_SSR_META_ROUTES, async (req, res, next) => {
-    const isBlogOrPosts = req.path === "/blog" || req.path.startsWith("/blog/") || req.path === "/posts" || req.path.startsWith("/posts/");
     let slugOrId = "";
     if (req.path.startsWith("/blog/") && req.path.length > 6) {
-      slugOrId = req.path.substring(6);
+      slugOrId = req.path.substring(6).replace(/\/+$/, "");
     } else if (req.path.startsWith("/posts/") && req.path.length > 7) {
-      slugOrId = req.path.substring(7);
+      slugOrId = req.path.substring(7).replace(/\/+$/, "");
     }
     const isInternalDraftSlug = slugOrId.startsWith("req_");
-    const post = slugOrId && !isInternalDraftSlug ? fetchBlogPostBySlugOrIdFromPg(slugOrId) : null;
+    const post = slugOrId && !isInternalDraftSlug ? await findBlogPostFlexibleAsync(slugOrId) : null;
 
     const htmlFilePath = options.isProduction
       ? path.join(process.cwd(), "dist", "index.html")
@@ -334,12 +361,13 @@ export function registerSeoSsrHtmlRoutes(
       const isPublicProdHost = /iismm\.(ru|online)/i.test(host);
       const protocol = isPublicProdHost ? "https" : rawProto.split(",")[0].trim();
       const baseUrl = `${protocol}://${host}`;
-      const currentUrl = `${baseUrl}${req.originalUrl || req.path}`;
-      const canonicalUrl = `${baseUrl}${req.path === "/main" ? "/" : req.path}`;
+      const normalizedPath = req.path === "/main" ? "/" : (req.path.replace(/\/+$/, "") || "/");
+      const currentUrl = `${baseUrl}${normalizedPath}${req.originalUrl?.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : ""}`;
+      const canonicalUrl = `${baseUrl}${normalizedPath}`;
 
-      let title = "ИИSMM — Сервис ИИ Автопостинга, Нейросетей и Управления Соцсетями";
-      let description =
-        "ИИSMM — инновационный умный SMM комбайн и сервис автопостинга на базе искусственного интеллекта. Генерация постов, обложек и кросспостинг в Telegram, VK, OK, Дзен, Max, Сетку.";
+      const routeMeta = resolvePageSeoMeta(req.path, Boolean(req.query.ref));
+      let title = routeMeta.title;
+      let description = routeMeta.description;
 
       if (isInternalDraftSlug) {
         title = "Редактор поста — ИИSMM";
@@ -347,25 +375,14 @@ export function registerSeoSsrHtmlRoutes(
           "Рабочий редактор публикаций ИИSMM для настройки текста, медиавложений, кнопок и расписания автопостинга.";
       } else if (post) {
         title = `${post.title} — Публикации ИИSMM`;
-        description = post.desc || post.title;
-      } else if (isBlogOrPosts) {
-        title = "Публикации и Блог ИИSMM — Автопостинг, Нейросети и Telegram 2026";
-        description =
-          "Свежие статьи, кейсы и публикации по продвижению в Telegram, автопостингу и работе с нейросетями в 2026 году.";
-      } else if (req.path.startsWith("/academy")) {
-        title = "Академия ИИSMM — Пошаговое обучение автопостингу и настройкам";
-        description =
-          "Подробные гайды со скриншотами по настройке Telegram-каналов, редактора постов V2/Rich, сценариев автопилота, календаря и папок.";
-      } else if (req.path.startsWith("/partner") || Boolean(req.query.ref)) {
-        title = "ИИSMM — +300 ИИрок бонусом на старт за регистрацию по приглашению";
-        description =
-          "Присоединяйтесь к ИИSMM по приглашению: умный автопостинг, генерация постов и обложек нейросетью, кросспостинг в 10+ соцсетей и +300 ИИрок на баланс.";
+        description = buildCleanPostDescription(post);
       }
 
-      const defaultSocialLightUrl = `${baseUrl}/social/og-light.jpg`;
-      const defaultSocialDarkUrl = `${baseUrl}/social/og-dark.jpg`;
-      const postImage = normalizeProTalkMediaUrl(post?.image || post?.attachmentUrl);
-      const image = postImage || defaultSocialLightUrl;
+      const defaultSocialDarkUrl = `${baseUrl}/social/og-dark.jpg?v=${OG_BANNER_VERSION}`;
+      const ogMeta = await resolvePostOgImageMeta(post, baseUrl);
+      const rawPostVideo = extractBestPostVideoUrl(post);
+      const image = ogMeta.url;
+      const ogImageMime = ogMeta.mime;
       const authorName = post?.author?.name || "Команда ИИSMM";
 
       const jsonLd = post
@@ -377,8 +394,8 @@ export function registerSeoSsrHtmlRoutes(
               "@id": currentUrl,
             },
             headline: post.title,
-            description: post.desc || post.title,
-            articleBody: (post.content || post.desc || "").replace(/<[^>]*>?/gm, ""),
+            description,
+            articleBody: stripHtmlForMeta(String(post.content || post.desc || "")).slice(0, 500),
             image: [image],
             author: {
               "@type": "Person",
@@ -392,7 +409,7 @@ export function registerSeoSsrHtmlRoutes(
                 url: BRAND_ASSETS.pwaIcon192,
               },
             },
-            datePublished: post.createdAt ? post.createdAt.split("T")[0] : post.date || "2026-06-01",
+            datePublished: post.createdAt ? String(post.createdAt).split("T")[0] : post.date || "2026-06-01",
             dateModified: new Date().toISOString().split("T")[0],
             inLanguage: "ru-RU",
           }
@@ -405,17 +422,22 @@ export function registerSeoSsrHtmlRoutes(
       const safeAuthor = escapeHtmlAttr(authorName);
       const safeCurrentUrl = escapeHtmlAttr(currentUrl);
       const safeCanonicalUrl = escapeHtmlAttr(canonicalUrl);
-      const isJpegImage = /\.jpe?g(\?|$)/i.test(image);
-      const ogWidth = postImage ? "1360" : "1200";
-      const ogHeight = postImage ? "765" : "675";
+      const safeVideo = rawPostVideo ? escapeHtmlAttr(rawPostVideo) : "";
+      const safeJsonLd = jsonLd ? JSON.stringify(jsonLd).replace(/</g, "\\u003c") : "";
+      const sizeMetaTags =
+        ogMeta.width && ogMeta.height
+          ? `<meta property="og:image:width" content="${ogMeta.width}" />\n    <meta property="og:image:height" content="${ogMeta.height}" />`
+          : "";
 
       const seoTags = `
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDesc}" />
     <meta name="keywords" content="${escapeHtmlAttr(post?.tag || "SMM, Telegram")}, автопостинг, нейросети 2026, ИИSMM, маркетинг, ИИ, контент" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
     <meta name="author" content="${safeAuthor}" />
-    <link rel="canonical" href="${post ? escapeHtmlAttr(`${baseUrl}/posts/${post.slug || post.id}`) : safeCanonicalUrl}" />
+    <link rel="canonical" href="${post ? escapeHtmlAttr(`${baseUrl}/posts/${encodeURIComponent(String(post.slug || post.id))}`) : safeCanonicalUrl}" />
     <link rel="image_src" href="${safeImage}" />
     <link rel="alternate" type="image/jpeg" media="(prefers-color-scheme: dark)" href="${safeDarkImage}" title="Превью ИИSMM для тёмной темы" />
 
@@ -430,10 +452,10 @@ export function registerSeoSsrHtmlRoutes(
     <meta property="og:description" content="${safeDesc}" />
     <meta property="og:image" content="${safeImage}" />
     <meta property="og:image:secure_url" content="${safeImage}" />
-    <meta property="og:image:type" content="${isJpegImage ? "image/jpeg" : "image/png"}" />
-    <meta property="og:image:width" content="${ogWidth}" />
-    <meta property="og:image:height" content="${ogHeight}" />
+    <meta property="og:image:type" content="${ogImageMime}" />
+    ${sizeMetaTags}
     <meta property="og:image:alt" content="${safeTitle}" />
+    ${safeVideo ? `<meta property="og:video" content="${safeVideo}" />\n    <meta property="og:video:type" content="video/mp4" />` : ""}
     <meta property="vk:image" content="${safeImage}" />
     <meta itemprop="image" content="${safeImage}" />
     <meta property="og:url" content="${safeCurrentUrl}" />
@@ -448,20 +470,23 @@ export function registerSeoSsrHtmlRoutes(
     <meta name="twitter:image" content="${safeImage}" />
     <meta name="twitter:image:src" content="${safeImage}" />
 
-    ${jsonLd ? `<script type="application/ld+json" id="seo-jsonld-ssr">${JSON.stringify(jsonLd)}</script>` : ""}
+    ${safeJsonLd ? `<script type="application/ld+json" id="seo-jsonld-ssr">${safeJsonLd}</script>` : ""}
 `;
 
       html = stripStaticSeoHeadTags(html);
+      if (post) {
+        html = html.replace(/<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, "");
+      }
       html = html.replace(/<head([^>]*)>/i, `<head$1>\n${seoTags}`);
 
       if (post) {
         const articleSnapshot = `
         <div id="seo-prerender-content" style="display:none" aria-hidden="true">
           <article>
-            <h1>${post.title}</h1>
-            <p><strong>${post.desc}</strong></p>
-            <p>Автор: ${authorName} | Дата: ${post.date} | Время чтения: ${post.readTime}</p>
-            <div>${(post.content || "").replace(/\n/g, "<br/>")}</div>
+            <h1>${escapeHtmlAttr(post.title || "")}</h1>
+            <p><strong>${safeDesc}</strong></p>
+            <p>Автор: ${safeAuthor} | Дата: ${escapeHtmlAttr(post.date || "")} | Время чтения: ${escapeHtmlAttr(post.readTime || "")}</p>
+            <div>${escapeHtmlAttr(stripHtmlForMeta(String(post.content || ""))).replace(/\n/g, "<br/>")}</div>
           </article>
         </div>
       `;
@@ -469,7 +494,7 @@ export function registerSeoSsrHtmlRoutes(
       }
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.setHeader("Cache-Control", "public, max-age=60, must-revalidate");
       return res.send(html);
     } catch (err) {
       console.error("[SEO SSR Error]", err);

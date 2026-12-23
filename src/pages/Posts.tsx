@@ -14,6 +14,9 @@ const ScenariosPage = lazy(() =>
   import('../components/ScenariosPage').then((m) => ({ default: m.ScenariosPage }))
 );
 const FreeCrosspostingView = lazy(() => import('../components/FreeCrosspostingView'));
+const VkPostEditorTab = lazy(() =>
+  import('../components/post-editor/vk/VkPostEditorTab').then((m) => ({ default: m.VkPostEditorTab }))
+);
 
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
 
@@ -107,6 +110,7 @@ export default function Posts({
   const currentSubTab = currentPath ? getSubTabFromPath(currentPath) : localSubTab;
 
   const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
+  const [editorPlatform, setEditorPlatform] = useState<'telegram' | 'vk'>('telegram');
 
   const [isFallbackFetching, setIsFallbackFetching] = useState(false);
   const [fallbackPost, setFallbackPost] = useState<DayRequest | null>(null);
@@ -571,43 +575,101 @@ export default function Posts({
 
   // Режим редактирования выбранного поста или создания нового по кнопке «Взять стиль»
   if ((activePostId && activePost) || (takeStyleDraft && !activePostId)) {
+    const initialVkMedia = [
+      ...(Array.isArray(activePost?.attachmentUrls) ? activePost.attachmentUrls : []),
+      ...(activePost?.attachmentUrl ? [activePost.attachmentUrl] : [])
+    ].filter(Boolean);
+
     return (
-      <Suspense fallback={<PostsSubViewFallback />}>
-        <PostTelegramEditor
-          dayRequests={dayRequestsWithFallback}
-          templates={templates}
-          channels={channels}
-          currentUser={currentUser}
-          isTelegramPremium={Boolean((currentUser as any)?.isPremium || Number((currentUser as any)?.is_premium || 0) === 1)}
-          onSaveDayRequest={async (req) => {
-            const saved = await onSaveDayRequest(req);
-            if (
-              saved &&
-              saved.id &&
-              fallbackPost &&
-              (fallbackPost.id === saved.id || fallbackPost.id === req.id)
-            ) {
-              setFallbackPost(saved);
-            }
-            return saved;
-          }}
-          onDeleteDayRequest={async (id) => {
-            await onDeleteDayRequest(id);
-            setFallbackPost(null);
-            setActivePostId(null);
-          }}
-          onPublishToTelegram={onPublishToTelegram}
-          onSaveTemplate={onSaveTemplate}
-          initialDayRequestId={activePost ? activePostId : null}
-          initialTakeStyleData={activePost ? null : takeStyleDraft}
-          telegramId={telegramId}
-          onBackToPosts={() => {
-            setTakeStyleDraft(null);
-            setActivePostId(null);
-          }}
-          onNavigate={onNavigate}
-        />
-      </Suspense>
+      <div className="space-y-4 min-w-0">
+        {/* Platform tab switcher: Telegram (V2/Rich) vs VKontakte (in development) */}
+        <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 shadow-sm min-w-0">
+          <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/88 via-pink-100/88 via-orange-100/88 via-pink-100/88 to-sky-100/88 backdrop-blur-xl p-2 flex flex-col sm:flex-row gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setEditorPlatform('telegram')}
+              className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                editorPlatform === 'telegram'
+                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                  : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+              }`}
+            >
+              Telegram (V2 / Rich)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditorPlatform('vk')}
+              className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                editorPlatform === 'vk'
+                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                  : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+              }`}
+            >
+              ВКонтакте (в разработке)
+            </button>
+          </div>
+        </div>
+
+        <Suspense fallback={<PostsSubViewFallback />}>
+          {editorPlatform === 'vk' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <VkPostEditorTab
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialMediaUrls={initialVkMedia}
+              />
+            </div>
+          ) : (
+            <PostTelegramEditor
+              dayRequests={dayRequestsWithFallback}
+              templates={templates}
+              channels={channels}
+              currentUser={currentUser}
+              isTelegramPremium={Boolean((currentUser as any)?.isPremium || Number((currentUser as any)?.is_premium || 0) === 1)}
+              onSaveDayRequest={async (req) => {
+                const saved = await onSaveDayRequest(req);
+                if (
+                  saved &&
+                  saved.id &&
+                  fallbackPost &&
+                  (fallbackPost.id === saved.id || fallbackPost.id === req.id)
+                ) {
+                  setFallbackPost(saved);
+                }
+                return saved;
+              }}
+              onDeleteDayRequest={async (id) => {
+                await onDeleteDayRequest(id);
+                setFallbackPost(null);
+                setActivePostId(null);
+              }}
+              onPublishToTelegram={onPublishToTelegram}
+              onSaveTemplate={onSaveTemplate}
+              initialDayRequestId={activePost ? activePostId : null}
+              initialTakeStyleData={activePost ? null : takeStyleDraft}
+              telegramId={telegramId}
+              onBackToPosts={() => {
+                setTakeStyleDraft(null);
+                setActivePostId(null);
+              }}
+              onNavigate={onNavigate}
+            />
+          )}
+        </Suspense>
+      </div>
     );
   }
 

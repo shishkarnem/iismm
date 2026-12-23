@@ -216,7 +216,27 @@ export function repairMalformedInlineHtmlTags(text: string): string {
   });
 
   safeText = repairedSegments.join('');
-  return safeText.replace(/\uE002M(\d+)\uE002/g, (_, idxStr) => masked[Number(idxStr)] || '');
+  safeText = safeText.replace(/\uE002M(\d+)\uE002/g, (_, idxStr) => masked[Number(idxStr)] || '');
+
+  // Fix crossed formatting tags around links: e.g. <b><a href="...">text</b></a> -> <b><a href="...">text</a></b>
+  const inlineTagNames = 'b|strong|i|em|u|ins|s|del|strike|sup|sub|tg-spoiler';
+  const wrapCrossRe = new RegExp(
+    `<(${inlineTagNames})\\b[^>]*>(<a\\b[^>]*>)([\\s\\S]*?)<\\/\\1><\\/a>`,
+    'gi'
+  );
+  const anchorCrossRe = new RegExp(
+    `(<a\\b[^>]*>)<(${inlineTagNames})\\b[^>]*>([\\s\\S]*?)<\\/a><\\/\\2>`,
+    'gi'
+  );
+  for (let pass = 0; pass < 3; pass++) {
+    const before = safeText;
+    safeText = safeText
+      .replace(wrapCrossRe, '<$1>$2$3</a></$1>')
+      .replace(anchorCrossRe, '$1<$2>$3</$2></a>');
+    if (safeText === before) break;
+  }
+
+  return safeText;
 }
 
 function normalizeTitleForComparison(raw: string): string {

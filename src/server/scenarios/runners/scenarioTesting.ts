@@ -429,6 +429,48 @@ export async function executeScenarioTestAndPersist(params: {
         });
       };
 
+      const existingStepRec = existingDbResults[stepNode.id];
+      const existingStepTs = existingStepRec?.testedAt ? Date.parse(existingStepRec.testedAt) : 0;
+      const resumeImageUrls =
+        existingStepRec?.output?.partial === true &&
+        Number.isFinite(existingStepTs) &&
+        Date.now() - existingStepTs < 24 * 60 * 60 * 1000 &&
+        Array.isArray(existingStepRec.output.generatedImageUrls) &&
+        existingStepRec.output.generatedImageUrls.length > 0
+          ? existingStepRec.output.generatedImageUrls
+          : undefined;
+
+      const handleCardGenerated = (generatedUrls: string[], cardIndex: number, totalCards: number) => {
+        if (!scenarioId) return;
+        const partialRec: ScenarioNodeTestRecord = {
+          nodeId: stepNode.id,
+          nodeTitle: stepTitle,
+          nodeType: stepNode.type,
+          output: {
+            partial: true,
+            cardIndex,
+            totalCards,
+            imageUrl: generatedUrls[0] || '',
+            imageUrls: generatedUrls,
+            generatedImageUrls: generatedUrls
+          },
+          cost: 0,
+          mode: testMode,
+          testedAt: new Date().toISOString()
+        };
+        patchResults[stepNode.id] = partialRec;
+        try {
+          const partialSaved = saveScenarioTestResultsInDb(
+            sqlDb,
+            scenarioId,
+            { [stepNode.id]: partialRec },
+            activeScenario
+          );
+          savePgDB();
+          DB.updateScenario(scenarioId, { testResults: partialSaved });
+        } catch {}
+      };
+
       const stopTicker = startSmoothStepTicker(emitSubProgress, stepTitle, stepNode.type);
       let stepRes;
       try {
@@ -445,6 +487,8 @@ export async function executeScenarioTestAndPersist(params: {
           runStartedAt,
           scenarioMeta: activeScenario,
           onSubProgress: emitSubProgress,
+          onCardGenerated: handleCardGenerated,
+          resumeGeneratedUrls: resumeImageUrls,
           signal
         });
       } finally {
@@ -551,10 +595,32 @@ export async function executeScenarioTestAndPersist(params: {
     }
   } catch (err: any) {
     const aborted = isScenarioAbortedError(err) || Boolean(signal?.aborted);
+    const errResolvedUid = normalizeUserId(String(dbUser?.id || user?.id || targetUid));
+    const errTgId = resolveUserTelegramId(sqlDb, errResolvedUid, params.telegramId || user?.telegramId);
+    const savedStepsCount = Object.keys(patchResults).length;
     if (aborted) {
       const stopErr = isScenarioAbortedError(err)
         ? err
         : new ScenarioAbortedError();
+      if (!params.skipBillingCharge && errTgId) {
+        await sendPrivateTelegramNotification(
+          errTgId,
+          `Тест сценария «${activeScenario?.name || 'Сценарий'}» остановлен\n\n` +
+            `Причина: ${stopErr.message}\n` +
+            (savedStepsCount > 0 ? `Сохранено шагов для продолжения: ${savedStepsCount}.\n` : '') +
+            `Списано: 0 Иирок.\n` +
+            `${formatScenarioBalanceLine(livePgRes?.snapshot ?? liveUserBalance)}.`,
+          buildTelegramCabinetButtons({ includeScenarios: true }),
+          {
+            userId: errResolvedUid,
+            category: 'publish',
+            type: 'publish',
+            title: `Тест сценария «${activeScenario?.name || 'Сценарий'}» остановлен`,
+            link: '/scenarios',
+            dedupKey: `scen_test_stop_tg:${scenarioId || 'node'}:${buildActionDedupHash([stopErr.message, savedStepsCount])}`
+          }
+        ).catch(() => null);
+      }
       onEvent?.({
         type: 'stopped',
         message: stopErr.message,
@@ -562,6 +628,26 @@ export async function executeScenarioTestAndPersist(params: {
         noCharge: true
       });
       throw stopErr;
+    }
+    if (!params.skipBillingCharge && errTgId) {
+      const errMsg = String(err?.message || 'Ошибка выполнения блока сценария');
+      await sendPrivateTelegramNotification(
+        errTgId,
+        `Ошибка в тесте сценария «${activeScenario?.name || 'Сценарий'}»\n\n` +
+          `Причина: ${errMsg}\n` +
+          (savedStepsCount > 0 ? `Сохранено шагов для продолжения: ${savedStepsCount}.\n` : '') +
+          `Списано: 0 Иирок.\n` +
+          `${formatScenarioBalanceLine(livePgRes?.snapshot ?? liveUserBalance)}.`,
+        buildTelegramCabinetButtons({ includeScenarios: true }),
+        {
+          userId: errResolvedUid,
+          category: 'publish',
+          type: 'publish',
+          title: `Ошибка в тесте сценария «${activeScenario?.name || 'Сценарий'}»`,
+          link: '/scenarios',
+          dedupKey: `scen_test_err_tg:${scenarioId || 'node'}:${buildActionDedupHash([errMsg, savedStepsCount])}`
+        }
+      ).catch(() => null);
     }
     throw err;
   }

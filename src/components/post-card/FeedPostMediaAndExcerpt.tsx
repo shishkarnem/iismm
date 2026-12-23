@@ -224,12 +224,12 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
           {effectiveAttachmentType === 'photo' && effectiveAttachmentUrl && !imageError && (
             <div
               onClick={openSinglePost}
-              className="w-full flex justify-center cursor-pointer bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70"
+              className="w-full flex justify-center cursor-pointer p-1 bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70"
             >
               <img
                 src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
                 alt={post.title || 'Вложение'}
-                className="max-h-60 w-full object-contain rounded-lg"
+                className="w-auto h-auto max-w-full max-h-[70vh] object-contain rounded-lg mx-auto block"
                 loading="lazy"
                 onError={() => {
                   markProTalkMediaUrlFailed(effectiveAttachmentUrl);
@@ -243,7 +243,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
             <video
               src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
               controls
-              className="max-h-60 w-full object-contain rounded-lg bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80"
+              className="w-full h-auto max-h-[70vh] object-contain rounded-lg bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 mx-auto block"
               preload="metadata"
             />
           )}
@@ -262,7 +262,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
           )}
 
           {effectiveAttachmentType === 'album' && effectiveAttachmentUrls.length > 0 && (
-            <div className="max-h-64 overflow-hidden">
+            <div className="p-1.5">
               <TelegramAlbumCollage urls={effectiveAttachmentUrls} />
             </div>
           )}
@@ -304,7 +304,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
               <CachedMediaImage
                 src={normalizeProTalkMediaUrl(inlineMedia.url) || inlineMedia.url}
                 alt={inlineMedia.alt || post.title || 'Изображение'}
-                className="max-h-60 w-full object-contain rounded-lg mx-auto block"
+                className="w-auto h-auto max-w-full max-h-[70vh] object-contain rounded-lg mx-auto block"
               />
             </div>
           )}
@@ -316,12 +316,12 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                 <span>Коллаж ({inlineMedia.urls.length})</span>
               </div>
               <div
-                className={`grid gap-1.5 rounded-xl overflow-hidden ${
+                className={`grid gap-1.5 items-start rounded-xl overflow-hidden ${
                   inlineMedia.urls.length === 1
                     ? 'grid-cols-1'
                     : inlineMedia.urls.length === 2
-                    ? 'grid-cols-2'
-                    : 'grid-cols-3'
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : 'grid-cols-1 sm:grid-cols-3'
                 }`}
               >
                 {inlineMedia.urls.slice(0, 3).map((u, idx) => {
@@ -329,7 +329,7 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                   return (
                     <div
                       key={idx}
-                      className="aspect-video relative bg-white/80 rounded-lg overflow-hidden border border-pink-200"
+                      className="relative bg-white/80 rounded-lg overflow-hidden border border-pink-200 flex items-center justify-center"
                     >
                       {isVideoMediaUrl(cleanU) ? (
                         <video
@@ -337,13 +337,13 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                           muted
                           playsInline
                           preload="metadata"
-                          className="w-full h-full object-cover"
+                          className="w-full h-auto max-h-[420px] object-contain mx-auto block"
                         />
                       ) : (
                         <CachedMediaImage
                           src={cleanU}
                           alt={`Медиа ${idx + 1}`}
-                          className="w-full h-full object-cover"
+                          className="w-full h-auto max-h-[420px] object-contain mx-auto block"
                         />
                       )}
                       {idx === 2 && inlineMedia.urls.length > 3 && (
@@ -373,20 +373,20 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
                     {safeIdx + 1} / {inlineMedia.urls.length}
                   </span>
                 </div>
-                <div className="relative aspect-video rounded-xl overflow-hidden bg-white/70 border border-pink-200 flex items-center justify-center">
+                <div className="relative min-h-[180px] p-1.5 rounded-xl overflow-hidden bg-white/70 border border-pink-200 flex items-center justify-center">
                   {isVideoMediaUrl(currentUrl) ? (
                     <video
                       src={toBrowserMediaProxyUrl(currentUrl)}
                       controls
                       muted
                       playsInline
-                      className="w-full h-full object-contain"
+                      className="w-auto h-auto max-w-full max-h-[70vh] object-contain rounded-lg mx-auto block"
                     />
                   ) : (
                     <CachedMediaImage
                       src={currentUrl}
                       alt={`Слайд ${safeIdx + 1}`}
-                      className="w-full h-full object-contain"
+                      className="w-auto h-auto max-w-full max-h-[70vh] object-contain rounded-lg mx-auto block"
                     />
                   )}
                   {inlineMedia.urls.length > 1 && (
@@ -505,12 +505,12 @@ export const SinglePostAttachmentViewer: React.FC<{
       {effectiveAttachmentType === 'photo' && cleanCoverUrl && !imageError && (
         <div
           onClick={onImageClick ? () => onImageClick(cleanCoverUrl, title || 'Изображение') : undefined}
-          className={`group relative w-full flex justify-center bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70 ${onImageClick ? 'cursor-zoom-in' : ''}`}
+          className={`group relative w-full flex justify-center p-1 bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70 ${onImageClick ? 'cursor-zoom-in' : ''}`}
         >
           <img
             src={cleanCoverUrl}
             alt={title || 'Вложение'}
-            className="max-h-[500px] w-full object-contain rounded-lg"
+            className="w-auto h-auto max-w-full max-h-[82vh] object-contain rounded-lg mx-auto block"
             loading="lazy"
             onError={() => {
               markProTalkMediaUrlFailed(cleanCoverUrl);
@@ -530,7 +530,7 @@ export const SinglePostAttachmentViewer: React.FC<{
         <video
           src={toBrowserMediaProxyUrl(effectiveAttachmentUrl)}
           controls
-          className="max-h-[460px] w-full object-contain rounded-lg bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70"
+          className="w-full h-auto max-h-[78vh] object-contain rounded-lg bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70 mx-auto block"
           preload="metadata"
         />
       )}

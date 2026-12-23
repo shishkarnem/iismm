@@ -276,7 +276,7 @@ export async function linkTelegramAccountByIdWithVerification(
     (!isDefaultBrandAvatarUrl(rawDbPhoto) ? rawDbPhoto : '');
 
   const existingCustomAvatar = String(sqlUser?.user_avatar || legacyUser?.userAvatar || '').trim();
-  const hasManualCustom = isUserCustomManualAvatar(db, existingCustomAvatar, rawDbPhoto);
+  const hasManualCustom = isUserCustomManualAvatar(db, existingCustomAvatar, rawDbPhoto, canonicalId);
   const finalUserAvatar = hasManualCustom ? normalizeProTalkMediaUrl(existingCustomAvatar) : '';
 
   if (!sqlUser) {

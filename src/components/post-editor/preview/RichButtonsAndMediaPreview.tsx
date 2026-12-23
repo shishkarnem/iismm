@@ -220,7 +220,7 @@ export const RichVideoPreview: React.FC<{
       <Video size={16} className="text-pink-600 shrink-0" />
       <span className="truncate">{caption?.trim() || 'Видеоролик в статье'}</span>
     </div>
-    <video src={toBrowserMediaProxyUrl(url)} controls className="w-full max-h-72 object-contain bg-sky-50/70" />
+    <video src={toBrowserMediaProxyUrl(url)} controls className="w-full h-auto max-h-[68vh] object-contain bg-sky-50/70 mx-auto block" />
   </figure>
 );
 

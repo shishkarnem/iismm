@@ -883,7 +883,7 @@ export async function handleUnifiedImageGeneration(
   return {
     ok: true,
     imageUrl: finalImageUrl,
-    originalUrl: genResult.originalUrl || finalImageUrl,
+    originalUrl: finalImageUrl,
     cost: effectiveChargedCost,
     mode: normalizedMode,
     aspectRatio:

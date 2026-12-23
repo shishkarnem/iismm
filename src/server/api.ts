@@ -38,6 +38,17 @@ import {
 } from './db/sceneriesTable';
 import { ensureUserJoinedIismmChat } from './social/autoJoinGroupService';
 import { syncPublishedPostToPlatformBlog } from './social/blogFeedSyncHelper';
+import {
+  generateAiPrCommentsBatch,
+  generateAiPrCommentsForPost,
+  getAiPrCommentsBatchStatus,
+  scheduleAutoAiPrCommentsForPost,
+  startAiPrCommentsBatchJob
+} from './social/aiPrCommentsService';
+import {
+  likeCommentInPg,
+  backfillRandomLikesOnCommentsInPg
+} from './repos/blogPostsRepo';
 import { recordTemplateExampleFromGeneration } from './templates/templateExampleTracker';
 import { extractStyleMetaFromPayload } from './templates/postStyleMetaHelper';
 import {
@@ -190,11 +201,15 @@ import { restorePostgresFromBackupPayload } from './pg/backup/restoreService';
 import { createProTalkSnapshot } from './pg/client/protalkPlatformApi';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../constants/proTalkStorage';
 import { pushRouter } from './push/pushRoutes';
+import { vkRouter } from './vk/vkRouter';
+import { videoCompressRouter } from './media/videoCompressRouter';
 
 export const apiRouter = Router();
 apiRouter.use(promoRouter);
 apiRouter.use(promoArchiveRouter);
 apiRouter.use('/push', pushRouter);
+apiRouter.use('/vk', vkRouter);
+apiRouter.use('/media', videoCompressRouter);
 registerAcademyRoutes(apiRouter);
 registerConsultantRoutes(apiRouter);
 registerPostgresBackupRoutes(apiRouter);
@@ -242,14 +257,22 @@ export function syncToSocialNetworkFeed(params: {
 
 apiRouter.get('/blog/posts', (req: Request, res: Response) => {
   try {
-    const tab = req.query.tab as 'recommendations' | 'yours' | 'new' | undefined;
+    const tab = req.query.tab as 'recommendations' | 'subscriptions' | 'yours' | 'new' | undefined;
     const userId = req.query.userId as string | undefined;
-    const page = parseInt(req.query.page as string || '1', 10);
-    const limit = parseInt(req.query.limit as string || '10', 10);
+    const authorId = req.query.authorId as string | undefined;
+    const authorUsername = req.query.authorUsername as string | undefined;
+    const authorName = req.query.authorName as string | undefined;
+    const rawSort = String(req.query.sort || '').toLowerCase();
+    const sort = (rawSort === 'date' || rawSort === 'popularity' || rawSort === 'author')
+      ? (rawSort as 'date' | 'popularity' | 'author')
+      : undefined;
+    const sortDir = req.query.sortDir === 'asc' ? 'asc' : req.query.sortDir === 'desc' ? 'desc' : undefined;
+    const page = Math.max(1, parseInt(req.query.page as string || '1', 10) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit as string || '10', 10) || 10));
     const search = (req.query.search as string || '').toLowerCase().trim();
 
     // Fetch all matching posts first
-    let allPosts = fetchAllBlogPostsFromPg({ tab, userId });
+    let allPosts = fetchAllBlogPostsFromPg({ tab, userId, authorId, authorUsername, authorName, sort, sortDir });
 
     if (search) {
       allPosts = allPosts.filter(p => 
@@ -297,9 +320,104 @@ apiRouter.get('/blog/posts/:slugOrId', (req: Request, res: Response) => {
 apiRouter.post('/blog/posts', (req: Request, res: Response) => {
   try {
     const post = createBlogPostInPg(req.body);
+    if (post?.id && req.body?.autoGenerateComments !== false) {
+      scheduleAutoAiPrCommentsForPost({
+        postIdOrSlug: post.id,
+        count: req.body?.aiCommentsCount,
+        tone: req.body?.aiCommentsTone,
+        requestedByUserId: req.body?.userId ? String(req.body.userId) : undefined
+      });
+    }
     res.json({ success: true, post });
   } catch (err: any) {
     res.status(500).json({ error: 'Ошибка создания поста в PostgreSQL: ' + err.message });
+  }
+});
+
+// AI PR Comments Generation (single post & batch for existing feed posts)
+apiRouter.get('/blog/posts/generate-ai-comments-batch/status', (_req: Request, res: Response) => {
+  res.json({ success: true, status: getAiPrCommentsBatchStatus() });
+});
+
+apiRouter.post('/blog/posts/generate-ai-comments-batch', async (req: Request, res: Response) => {
+  try {
+    const { limitPosts, countPerPost, minExistingComments, concurrency, tone, userId, background } = req.body || {};
+    if (background) {
+      const started = startAiPrCommentsBatchJob({
+        limitPosts: limitPosts !== undefined ? Number(limitPosts) : 200,
+        countPerPost: countPerPost !== undefined ? Number(countPerPost) : undefined,
+        minExistingComments: minExistingComments !== undefined ? Number(minExistingComments) : 10,
+        concurrency: concurrency !== undefined ? Number(concurrency) : 5,
+        tone,
+        requestedByUserId: userId ? String(userId) : undefined
+      });
+      res.json({ success: true, ...started });
+      return;
+    }
+    const result = await generateAiPrCommentsBatch({
+      limitPosts: limitPosts !== undefined ? Number(limitPosts) : 10,
+      countPerPost: countPerPost !== undefined ? Number(countPerPost) : 12,
+      minExistingComments: minExistingComments !== undefined ? Number(minExistingComments) : 10,
+      concurrency: concurrency !== undefined ? Number(concurrency) : 4,
+      tone,
+      requestedByUserId: userId ? String(userId) : undefined
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: 'Ошибка пакетной генерации комментариев: ' + err.message });
+  }
+});
+
+// Comment Likes & Random Likes Backfill (1..5)
+apiRouter.post('/blog/comments/backfill-random-likes', (req: Request, res: Response) => {
+  try {
+    const onlyZero = req.body?.onlyZero !== false;
+    const updatedCount = backfillRandomLikesOnCommentsInPg({ onlyZero });
+    res.json({ success: true, updatedCount });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: 'Ошибка обновления лайков комментариев: ' + err.message });
+  }
+});
+
+apiRouter.post('/blog/comments/:commentId/like', (req: Request, res: Response) => {
+  try {
+    const delta = Number(req.body?.delta ?? 1);
+    const updated = likeCommentInPg(req.params.commentId, Number.isFinite(delta) ? delta : 1);
+    if (!updated) {
+      res.status(404).json({ success: false, error: 'Комментарий не найден' });
+      return;
+    }
+    res.json({ success: true, ...updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: 'Ошибка лайка комментария: ' + err.message });
+  }
+});
+
+apiRouter.post('/blog/posts/:slugOrId/generate-ai-comments', async (req: Request, res: Response) => {
+  try {
+    const rawCount = Number(req.body?.count ?? 16);
+    const clampedCount = Math.min(50, Math.max(10, Number.isFinite(rawCount) ? Math.round(rawCount) : 16));
+    const tone =
+      req.body?.tone === 'provocative' || req.body?.tone === 'mixed'
+        ? req.body.tone
+        : 'pr_debate';
+    const userId =
+      (req.headers['x-user-id'] as string) ||
+      (req.body?.userId ? String(req.body.userId) : undefined);
+
+    const result = await generateAiPrCommentsForPost({
+      postIdOrSlug: req.params.slugOrId,
+      count: clampedCount,
+      tone,
+      requestedByUserId: userId
+    });
+    if (!result.success) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: 'Ошибка генерации комментариев: ' + err.message });
   }
 });
 
@@ -1227,7 +1345,7 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
     const pgRow = db ? getUserByIdFromDb(db, user.id) : null;
     const rawUserAvatar = pgRow?.user_avatar || user.userAvatar || (user as any).user_avatar || '';
     const rawPhotoUrl = pgRow?.photo_url || user.photoUrl || '';
-    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl, user.id);
     const cleanCustomAvatar = hasManualCustom ? normalizeProTalkMediaUrl(rawUserAvatar) : '';
     const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? normalizeProTalkMediaUrl(rawPhotoUrl) : '';
     const cleanCandidatePhoto = !isDefaultBrandAvatarUrl(tgCandidatePhoto) ? tgCandidatePhoto : '';
@@ -1495,7 +1613,7 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
     const pgRow = db ? getUserByIdFromDb(db, existingUser.id) : null;
     const rawUserAvatar = pgRow?.user_avatar || existingUser.userAvatar || (existingUser as any).user_avatar || '';
     const rawPhotoUrl = pgRow?.photo_url || existingUser.photoUrl || '';
-    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl, existingUser.id);
     const cleanCustomAvatar = hasManualCustom ? normalizeProTalkMediaUrl(rawUserAvatar) : '';
     const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? normalizeProTalkMediaUrl(rawPhotoUrl) : '';
     const cleanTwaPhoto = !isDefaultBrandAvatarUrl(photoUrl) ? photoUrl : '';
@@ -1752,11 +1870,22 @@ apiRouter.post('/auth/telegram-bg-sync', async (req: Request, res: Response) => 
       : 0;
 
     let resolvedTgId = !isNaN(rawTgId) && rawTgId > 0 ? rawTgId : 0;
-    let resolvedUserId = reqUserId;
+    let resolvedUserId = '';
 
-    if (!resolvedTgId && resolvedUserId) {
-      const db = await getPgDB();
-      const row = getUserByIdFromDb(db, resolvedUserId);
+    const db = await getPgDB();
+    if (resolvedTgId > 0) {
+      const tgRow = getUserByTelegramIdFromDb(db, resolvedTgId);
+      if (tgRow?.id) {
+        resolvedUserId = String(tgRow.id);
+      } else if (reqUserId) {
+        const byId = getUserByIdFromDb(db, reqUserId);
+        const byIdTg = byId?.telegram_id ? Number(byId.telegram_id) : 0;
+        if (byId && (!byIdTg || byIdTg === resolvedTgId)) {
+          resolvedUserId = String(byId.id);
+        }
+      }
+    } else if (reqUserId) {
+      const row = getUserByIdFromDb(db, reqUserId);
       if (row?.telegram_id) {
         resolvedTgId = Number(row.telegram_id);
         resolvedUserId = String(row.id);
@@ -2027,7 +2156,7 @@ apiRouter.post('/users/sync-telegram-photos', async (req: Request, res: Response
 
     for (const user of allUsers) {
       if (!user.telegramId || (user.status && user.status !== 'Активный')) continue;
-      const hasManualCustom = isUserCustomManualAvatar(db, user.userAvatar, user.photoUrl);
+      const hasManualCustom = isUserCustomManualAvatar(db, user.userAvatar, user.photoUrl, user.id);
 
       try {
         const photoData: any = await fetchTelegramBotApi({
@@ -3506,8 +3635,33 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updatedUser = DB.updateUser(id, { photoUrl: resolvedPhoto });
         }
         if (resolvedAvatar !== undefined) {
-          db.run('UPDATE users SET user_avatar = ? WHERE id = ?', [resolvedAvatar || '', id]);
-          updatedUser = DB.updateUser(id, { userAvatar: resolvedAvatar });
+          // Safeguard: never allow one user's custom uploaded file_storage avatar to be saved onto a different user
+          let allowCustomSave = true;
+          if (resolvedAvatar) {
+            try {
+              const fsCheck = db.exec(
+                'SELECT user_id, filename FROM file_storage WHERE original_url = ? LIMIT 1',
+                [resolvedAvatar]
+              );
+              const fileOwner = String(fsCheck[0]?.values?.[0]?.[0] || '').trim().toLowerCase();
+              const fname = String(fsCheck[0]?.values?.[0]?.[1] || '').toLowerCase();
+              const targetNorm = String(id || '').trim().toLowerCase();
+              const adminAliases = new Set(['16926299042', '169262990', 'admin']);
+              const isOwner =
+                !fileOwner ||
+                fileOwner === targetNorm ||
+                (adminAliases.has(fileOwner) && adminAliases.has(targetNorm));
+              if (fname.startsWith('tg_profile_') || !isOwner) {
+                allowCustomSave = false;
+              }
+            } catch {}
+          }
+          if (allowCustomSave) {
+            db.run('UPDATE users SET user_avatar = ? WHERE id = ?', [resolvedAvatar || '', id]);
+            updatedUser = DB.updateUser(id, { userAvatar: resolvedAvatar });
+          } else {
+            updatedUser = DB.updateUser(id, { userAvatar: '' });
+          }
         }
         if (updateData.firstName !== undefined) {
           db.run('UPDATE users SET first_name = ? WHERE id = ?', [updateData.firstName || '', id]);
@@ -7318,18 +7472,14 @@ apiRouter.post('/scenarios/test-node', async (req: Request, res: Response) => {
   const scenId = String(req.body?.scenarioId || req.body?.scenarioSnapshot?.id || '').trim();
   const controller = new AbortController();
   const unregister = registerScenarioRunController(scenId, controller);
-  const onResClose = () => {
-    if (!res.writableEnded) {
-      controller.abort(new ScenarioAbortedError());
-    }
-  };
-  res.on('close', onResClose);
   try {
     const result = await executeScenarioTestAndPersist({
       ...(req.body || {}),
       signal: controller.signal
     });
-    res.json(result);
+    if (!res.writableEnded && !res.destroyed) {
+      res.json(result);
+    }
   } catch (err: any) {
     console.error('Test node/chain error:', err);
     const status = isScenarioAbortedError(err)
@@ -7339,11 +7489,10 @@ apiRouter.post('/scenarios/test-node', async (req: Request, res: Response) => {
       : err?.statusCode === 402
       ? 402
       : 400;
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
       res.status(status).json({ error: err.message || 'Ошибка тестирования сценария', noCharge: true });
     }
   } finally {
-    res.off('close', onResClose);
     unregister();
   }
 });
@@ -7354,12 +7503,6 @@ apiRouter.post('/scenarios/test-node-stream', async (req: Request, res: Response
   const writeEvent = createUnbufferedStreamWriter(res, scenId || undefined);
   const controller = new AbortController();
   const unregister = registerScenarioRunController(scenId, controller);
-  const onResClose = () => {
-    if (!res.writableEnded) {
-      controller.abort(new ScenarioAbortedError());
-    }
-  };
-  res.on('close', onResClose);
 
   try {
     await executeScenarioTestAndPersist({
@@ -7367,7 +7510,7 @@ apiRouter.post('/scenarios/test-node-stream', async (req: Request, res: Response
       onEvent: writeEvent,
       signal: controller.signal
     });
-    res.end();
+    if (!res.writableEnded && !res.destroyed) res.end();
   } catch (err: any) {
     console.error('Test node/chain stream error:', err);
     if (isScenarioAbortedError(err) || controller.signal.aborted) {
@@ -7387,9 +7530,8 @@ apiRouter.post('/scenarios/test-node-stream', async (req: Request, res: Response
         error: err.message || 'Ошибка тестирования сценария'
       });
     }
-    res.end();
+    if (!res.writableEnded && !res.destroyed) res.end();
   } finally {
-    res.off('close', onResClose);
     unregister();
   }
 });
@@ -7550,15 +7692,9 @@ apiRouter.post('/scenarios/:id/run', async (req: Request, res: Response) => {
   const { userId, telegramId } = req.body;
   const controller = new AbortController();
   const unregister = registerScenarioRunController(id, controller);
-  const onResClose = () => {
-    if (!res.writableEnded) {
-      controller.abort(new ScenarioAbortedError());
-    }
-  };
-  res.on('close', onResClose);
   try {
     const result = await runScenarioExecution(id, userId, telegramId, controller.signal);
-    res.json(result);
+    if (!res.writableEnded && !res.destroyed) res.json(result);
   } catch (e: any) {
     const status = isScenarioAbortedError(e)
       ? 499
@@ -7567,11 +7703,10 @@ apiRouter.post('/scenarios/:id/run', async (req: Request, res: Response) => {
       : e?.statusCode === 402
       ? 402
       : 400;
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.destroyed) {
       res.status(status).json({ error: e.message || 'Ошибка запуска сценария', noCharge: true });
     }
   } finally {
-    res.off('close', onResClose);
     unregister();
   }
 });
@@ -7624,12 +7759,6 @@ apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) 
   const writeEvent = createUnbufferedStreamWriter(res, id);
   const controller = new AbortController();
   const unregister = registerScenarioRunController(id, controller);
-  const onResClose = () => {
-    if (!res.writableEnded) {
-      controller.abort(new ScenarioAbortedError());
-    }
-  };
-  res.on('close', onResClose);
 
   try {
     await runFullScenarioGraphExecution(
@@ -7640,7 +7769,7 @@ apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) 
       sanitizedInitialContext ? { initialContext: sanitizedInitialContext } : undefined,
       controller.signal
     );
-    res.end();
+    if (!res.writableEnded && !res.destroyed) res.end();
   } catch (err: any) {
     console.error('Run scenario stream error:', err);
     if (isScenarioAbortedError(err) || controller.signal.aborted) {
@@ -7660,9 +7789,8 @@ apiRouter.post('/scenarios/:id/run-stream', async (req: Request, res: Response) 
         error: err.message || 'Ошибка запуска сценария'
       });
     }
-    res.end();
+    if (!res.writableEnded && !res.destroyed) res.end();
   } finally {
-    res.off('close', onResClose);
     unregister();
   }
 });
@@ -10246,7 +10374,7 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
     const balance_time = userRecord.balance_time || null;
 
     // Resolve full direct gallery URL for user avatar (never treating heartAvatar/logo as custom or cached TG avatar)
-    const hasManualCustom = isUserCustomManualAvatar(db, userRecord.user_avatar, userRecord.photo_url);
+    const hasManualCustom = isUserCustomManualAvatar(db, userRecord.user_avatar, userRecord.photo_url, String(userRecord.id));
     const resolvedCustomAvatar = hasManualCustom
       ? (expandShortGalleryUrlToFull(db, userRecord.user_avatar) || normalizeProTalkMediaUrl(userRecord.user_avatar))
       : '';

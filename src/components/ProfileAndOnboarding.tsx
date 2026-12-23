@@ -17,6 +17,7 @@ import AdminPage from '../pages/AdminPage';
 import Channels from '../pages/Channels';
 import ProfileHeader from './ProfileHeader';
 import { TelegramIdLinkCard } from './profile/TelegramIdLinkCard';
+import { VkProfileButton } from './profile/VkProfileButton';
 import BillingTransactionsSection, { formatBillingDateTime } from './profile/BillingTransactionsSection';
 import { ReferralPartnerSection, ReferralStatsData } from './profile/ReferralPartnerSection';
 import { getGroupedTimezones } from '../utils/timezones';
@@ -1809,7 +1810,8 @@ export default function ProfileAndOnboarding({
           setEditName(user.name || user.firstName || 'Тимошенко Денис');
           setEditEmail(user.email || '');
           setEditTelegramUsername(user.telegramUsername || '@shishkarnem');
-          setCustomAvatarUrl(user.avatarUrl || user.userAvatar || '');
+          setCustomAvatarUrl(user.userAvatar || '');
+          setEditAvatarChoice(user.userAvatar ? 'custom' : 'telegram');
           setEditTimezone(liveProfile.timezone || user.timezone || 'Europe/Moscow');
           const rawConsent =
             liveProfile?.email_marketing_consent !== undefined
@@ -2041,6 +2043,9 @@ export default function ProfileAndOnboarding({
               }}
             />
           )}
+
+          {/* Compact VK linking button (full community settings live on /channels) */}
+          <VkProfileButton userId={String(user.id || '16926299042')} />
 
           {/* REALTIME BALANCE BREAKDOWN WIDGET */}
           <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-pink-300 shadow-md text-left space-y-4">

@@ -50,6 +50,7 @@ interface TemplateTilePickerProps {
   activePromptOverride?: string;
   onEditPromptClick?: () => void;
   hideLivePromptPreview?: boolean;
+  refreshKey?: number;
 }
 
 export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
@@ -72,7 +73,8 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
   extraItems = [],
   activePromptOverride,
   onEditPromptClick,
-  hideLivePromptPreview = false
+  hideLivePromptPreview = false,
+  refreshKey = 0
 }) => {
   const categories = Array.isArray(category) ? category : [category];
   const fallbackNewCat = defaultNewCategory || categories[0] || 'post_style';
@@ -119,6 +121,12 @@ export const TemplateTilePicker: React.FC<TemplateTilePickerProps> = ({
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (refreshKey > 0) {
+      void reload();
+    }
+  }, [refreshKey, reload]);
 
   const mergedItems = useMemo(() => {
     const out: GenerationTemplateItem[] = [];

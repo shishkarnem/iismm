@@ -10,6 +10,7 @@ export interface RssPresetFeedItem {
 }
 
 export type RssSourceMediaMode = 'keep_original' | 'replace_with_generated' | 'remove_original';
+export type RssAiSelectMode = 'channel_match' | 'viral_hunter';
 
 export interface RssTriggerNodeConfig {
   urls: string[];
@@ -35,6 +36,8 @@ export interface RssTriggerNodeConfig {
   customCronDays?: number[];
   customCronTimes?: string[];
   aiSelectBest?: boolean;
+  aiSelectMode?: RssAiSelectMode;
+  aiAllowOffTopic?: boolean;
   aiSelectChannelTopic?: string;
   aiSelectCriteria?: string;
   aiSelectCandidatesLimit?: number;
@@ -129,8 +132,213 @@ export const RSS_PRESET_FEEDS: RssPresetFeedItem[] = [
     category: 'Новости',
     description: 'Официальная новостная лента с проверенными фактами и фото.',
     recommendedFormat: 'v2'
+  },
+  // --- ТАКС | RSS Hunter (вирусные техно-истории, наука, ИИ, роботы, космос, курьёзы) ---
+  {
+    id: 'habr_news_ru',
+    url: 'https://habr.com/ru/rss/news/?fl=ru',
+    title: 'Новости технологий и ИТ (Habr)',
+    category: 'RSS Hunter · RU техно',
+    description: 'Свежие технологические новости на русском языке для быстрого поиска инфоповодов.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'hnrss_frontpage',
+    url: 'https://hnrss.org/frontpage',
+    title: 'Hacker News Frontpage (HNRSS)',
+    category: 'RSS Hunter · Обсуждения HN',
+    description: 'Главная лента Hacker News с реальными метриками Points и количеством комментариев.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'hnrss_newest_50',
+    url: 'https://hnrss.org/newest?points=50',
+    title: 'Hacker News от 50+ очков (HNRSS)',
+    category: 'RSS Hunter · Обсуждения HN',
+    description: 'Быстро растущие свежие обсуждения с реальной реакцией аудитории.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'techcrunch_ai',
+    url: 'https://techcrunch.com/category/artificial-intelligence/feed/',
+    title: 'TechCrunch — ИИ релизы и новости',
+    category: 'RSS Hunter · ИИ релизы и демо',
+    description: 'Громкие запуски, демо и скандалы индустрии искусственного интеллекта.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'openai_news',
+    url: 'https://openai.com/news/rss.xml',
+    title: 'OpenAI News (официальный RSS)',
+    category: 'RSS Hunter · ИИ релизы и демо',
+    description: 'Официальные анонсы моделей, исследований и демонстраций OpenAI.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'google_ai_blog',
+    url: 'https://blog.google/technology/ai/rss/',
+    title: 'Google AI Blog',
+    category: 'RSS Hunter · ИИ релизы и демо',
+    description: 'Новые ИИ-продукты, исследования и наглядные демонстрации Google.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'huggingface_blog',
+    url: 'https://huggingface.co/blog/feed.xml',
+    title: 'Hugging Face Blog',
+    category: 'RSS Hunter · ИИ релизы и демо',
+    description: 'Открытые модели, эксперименты, агенты и практические демо.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'ieee_robotics',
+    url: 'https://spectrum.ieee.org/feeds/topic/robotics.rss',
+    title: 'IEEE Spectrum — Робототехника',
+    category: 'RSS Hunter · Роботы, DIY и игры',
+    description: 'Гуманоиды, роботы, инженерия и реальные видео демонстрации.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'hackaday_feed',
+    url: 'https://hackaday.com/feed/',
+    title: 'Hackaday — Самоделки и железо',
+    category: 'RSS Hunter · Роботы, DIY и игры',
+    description: 'Нестандартные изобретения, реверс-инжиниринг и безумные DIY-проекты.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'pcgamer_all',
+    url: 'https://www.pcgamer.com/feeds/all/',
+    title: 'PC Gamer — Игры и моды',
+    category: 'RSS Hunter · Роботы, DIY и игры',
+    description: 'Вирусные игровые истории, эксперименты и неожиданные кейсы из игр.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'space_com',
+    url: 'https://www.space.com/feeds/all',
+    title: 'Space.com — Космос',
+    category: 'RSS Hunter · Космос и открытия',
+    description: 'Запуски, астрономические открытия и космические миссии.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'spacenews_feed',
+    url: 'https://spacenews.com/feed/',
+    title: 'SpaceNews',
+    category: 'RSS Hunter · Космос и открытия',
+    description: 'Новости орбитальных запусков, спутников и космических агентств.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'nasa_feed',
+    url: 'https://www.nasa.gov/feed/',
+    title: 'NASA — Официальная лента',
+    category: 'RSS Hunter · Космос и открытия',
+    description: 'Официальные снимки, миссии и научные события NASA.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'sciencealert_feed',
+    url: 'https://www.sciencealert.com/feed',
+    title: 'ScienceAlert — Открытия и наука',
+    category: 'RSS Hunter · Космос и открытия',
+    description: 'Яркие научные открытия и неожиданные исследования понятным языком.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'boingboing_feed',
+    url: 'https://boingboing.net/feed',
+    title: 'Boing Boing — Курьёзы и техно',
+    category: 'RSS Hunter · Курьёзы и технологии',
+    description: 'Нелепые, смешные и парадоксальные технологические истории.',
+    recommendedFormat: 'v2'
+  },
+  {
+    id: 'arstechnica_index',
+    url: 'https://feeds.arstechnica.com/arstechnica/index',
+    title: 'Ars Technica',
+    category: 'RSS Hunter · Курьёзы и технологии',
+    description: 'Глубокие техно-сюжеты, инциденты, наука и цифровая культура.',
+    recommendedFormat: 'rich'
+  },
+  {
+    id: 'theverge_all',
+    url: 'https://www.theverge.com/rss/index.xml',
+    title: 'The Verge',
+    category: 'RSS Hunter · Курьёзы и технологии',
+    description: 'Главные техно-инфоповоды, гаджеты, платформы и культура интернета.',
+    recommendedFormat: 'v2'
   }
 ];
+
+export interface RssHunterGroup {
+  id: string;
+  label: string;
+  urls: string[];
+}
+
+export const RSS_HUNTER_GROUPS: RssHunterGroup[] = [
+  {
+    id: 'ru_tech',
+    label: 'RU — технологии и наука',
+    urls: [
+      'https://habr.com/ru/rss/news/?fl=ru',
+      'https://habr.com/ru/rss/hubs/artificial_intelligence/articles/?fl=ru',
+      'https://nplus1.ru/rss'
+    ]
+  },
+  {
+    id: 'hn_discussions',
+    label: 'Обсуждения — HN через HNRSS',
+    urls: [
+      'https://hnrss.org/frontpage',
+      'https://hnrss.org/newest?points=50'
+    ]
+  },
+  {
+    id: 'ai_releases',
+    label: 'ИИ — релизы и демо',
+    urls: [
+      'https://techcrunch.com/category/artificial-intelligence/feed/',
+      'https://openai.com/news/rss.xml',
+      'https://blog.google/technology/ai/rss/',
+      'https://huggingface.co/blog/feed.xml'
+    ]
+  },
+  {
+    id: 'robots_diy_games',
+    label: 'Роботы, самоделки, игры',
+    urls: [
+      'https://spectrum.ieee.org/feeds/topic/robotics.rss',
+      'https://hackaday.com/feed/',
+      'https://www.pcgamer.com/feeds/all/'
+    ]
+  },
+  {
+    id: 'space_discoveries',
+    label: 'Космос и открытия',
+    urls: [
+      'https://www.space.com/feeds/all',
+      'https://spacenews.com/feed/',
+      'https://www.nasa.gov/feed/',
+      'https://www.sciencealert.com/feed'
+    ]
+  },
+  {
+    id: 'curiosities_tech',
+    label: 'Курьёзы и технологии',
+    urls: [
+      'https://boingboing.net/feed',
+      'https://feeds.arstechnica.com/arstechnica/index',
+      'https://www.theverge.com/rss/index.xml'
+    ]
+  }
+];
+
+export const RSS_HUNTER_PACK_URLS: string[] = Array.from(
+  new Set(RSS_HUNTER_GROUPS.flatMap((g) => g.urls))
+);
 
 export const RSS_FINDING_INSTRUCTIONS: string[] = [
   'На большинстве новостных сайтов и блогов RSS находится по адресу вида site.ru/rss, site.ru/feed или site.ru/rss.xml — можно кликнуть иконку Rss в подвале сайта.',
@@ -219,6 +427,11 @@ export function normalizeRssTriggerConfig(raw?: Record<string, any>): RssTrigger
       ? src.rssCronTimes.map((t: any) => String(t).trim()).filter(Boolean)
       : ['09:00'],
     aiSelectBest: Boolean(src.rssAiSelectBest ?? src.aiSelectBest ?? false),
+    aiSelectMode:
+      String(src.rssAiSelectMode ?? src.aiSelectMode ?? '').trim().toLowerCase() === 'viral_hunter'
+        ? 'viral_hunter'
+        : 'channel_match',
+    aiAllowOffTopic: Boolean(src.rssAiAllowOffTopic ?? src.aiAllowOffTopic ?? false),
     aiSelectChannelTopic: String(src.rssAiTopic ?? src.aiSelectChannelTopic ?? '').trim(),
     aiSelectCriteria: String(src.rssAiCriteria ?? src.aiSelectCriteria ?? '').trim(),
     aiSelectCandidatesLimit: Math.max(
@@ -262,6 +475,11 @@ export function buildRssStarterWorkflow(opts: {
   const rssItemsCount = Math.max(1, Math.min(30, Number(cfg.rssItemsCount || 1)));
   const rssDigestCombine = Boolean(cfg.rssDigestCombine);
   const rssAiSelectBest = Boolean(cfg.rssAiSelectBest);
+  const rssAiSelectMode: RssAiSelectMode =
+    String(cfg.rssAiSelectMode ?? cfg.aiSelectMode ?? '').trim().toLowerCase() === 'viral_hunter'
+      ? 'viral_hunter'
+      : 'channel_match';
+  const rssAiAllowOffTopic = Boolean(cfg.rssAiAllowOffTopic ?? cfg.aiAllowOffTopic);
   const rssMaxAgeDays =
     cfg.rssMaxAgeDays !== undefined
       ? Math.max(1, Math.min(7, Math.round(Number(cfg.rssMaxAgeDays) || 7)))
@@ -362,6 +580,8 @@ export function buildRssStarterWorkflow(opts: {
         rssItemsCount: rssAiSelectBest ? 1 : rssItemsCount,
         rssDigestCombine: rssAiSelectBest ? false : rssDigestCombine,
         rssAiSelectBest,
+        rssAiSelectMode,
+        rssAiAllowOffTopic,
         rssAiTopic: String(cfg.rssAiTopic || cfg.topicAngle || ''),
         rssAiCriteria: String(cfg.rssAiCriteria || ''),
         rssAiCandidatesLimit: Number(cfg.rssAiCandidatesLimit || 12),
@@ -389,7 +609,7 @@ export function buildRssStarterWorkflow(opts: {
     {
       id: 'node_rewrite',
       type: 'ai_rewrite',
-      title: 'Рерайт материала из Rss',
+      title: 'Рерайт материала из RSS',
       subtitle: opts.matchedStyle ? 'Рерайт + стиль • 3 Иирки' : 'Рерайт по промпту • 2 Иирки',
       x: 320,
       y: 230,
@@ -436,6 +656,7 @@ export function buildRssStarterWorkflow(opts: {
         mediaType: 'photo',
         aspectRatio: String(cfg.aspectRatio || '16:9'),
         useSourceImageReferences: cfg.useSourceImageReferences !== false,
+        useAuthorAvatarAsReference: Boolean(cfg.useAuthorAvatarAsReference),
         ...imgExtra829
       }
     });
@@ -491,12 +712,10 @@ export function buildRssStarterWorkflow(opts: {
           partVisualPosition: 'after_heading',
           functionMode: fnMode,
           useSourceImageReferences: cfg.useSourceImageReferences !== false,
+          useAuthorAvatarAsReference: Boolean(cfg.useAuthorAvatarAsReference),
           aspectRatio: String(cfg.aspectRatio || 'auto'),
           ...imgExtra829,
-          styleHint: String(
-            cfg.visualStylePrompt ||
-              'Современная редакционная иллюстрация по смыслу главы, без текста и водяных знаков'
-          )
+          styleHint: String(cfg.visualStylePrompt || '').trim()
         }
       });
       edges.push({

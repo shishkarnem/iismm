@@ -551,7 +551,7 @@ export default function ProfileHeader({
             telegramId: linked.telegramId,
             telegramUsername: linked.username || prev.telegramUsername,
             photoUrl: linked.photoUrl || prev.photoUrl,
-            userAvatar: linked.photoUrl || prev.userAvatar,
+            userAvatar: prev.userAvatar,
             balance: linked.balance ?? prev.balance
           }));
           fetchLiveProfile();

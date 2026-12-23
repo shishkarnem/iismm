@@ -138,7 +138,7 @@ export const AdminPricingAiSections: React.FC<AdminPricingAiSectionsProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             <NumberField
               label="829 🍌🍌🍌 (Nano Banana 3 · строго 1к)"
-              hint="Основная модель: чёткие русские тексты без капслока, плотный jpg и до 14 референсов"
+              hint="Основная модель: чёткие русские тексты, плотный jpg и до 14 референсов"
               value={pricing.imageModels.func_829 ?? 8}
               onChange={(val) => onChange({ ...pricing, imageModels: { ...pricing.imageModels, func_829: val } })}
             />

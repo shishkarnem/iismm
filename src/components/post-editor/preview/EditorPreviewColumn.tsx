@@ -1,19 +1,10 @@
 import React from 'react';
 import {
-  CalendarClock,
-  CheckCircle2,
   ExternalLink,
   FileText,
-  Globe,
-  Loader2,
   Mic,
   Music,
-  Save,
-  Send,
-  Sparkles,
-  Trash2,
-  Video,
-  X
+  Video
 } from 'lucide-react';
 import { InlineButtonRow } from '../../../types';
 import { extractFirstUrl } from '../core/editorTypesAndTemplates';
@@ -21,7 +12,8 @@ import { TelegramLinkPreviewMockup } from './InlineFormattedRenderer';
 import { RichPreviewRenderer } from './RichPreviewRenderer';
 import { RichAudioPreview, RichDocumentPreview, RichVideoPreview } from './RichButtonsAndMediaPreview';
 import { CachedMediaImage } from '../../CachedMediaImage';
-import { ResponsiveActionBtn, UnboxedMetaLine } from '../../ui-kit/ResponsiveActionBtn';
+import { UnboxedMetaLine } from '../../ui-kit/ResponsiveActionBtn';
+import { EditorActionControlsCard, EditorBottomStatusToast } from './EditorActionControlsCard';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
 import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { hasTitleOrHeadingInBody } from '../../../utils/formatting/postTitleAndTagHelpers';
@@ -152,37 +144,6 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
 
   return (
     <div className="space-y-4 lg:sticky lg:top-4 min-w-0">
-      {/* Single unified status notification banner (no duplicate floating + bottom toasts) */}
-      {statusMessage && (
-        <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-md">
-          <div className="flex items-start justify-between gap-2.5 px-4 py-3 rounded-[14.5px] bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md">
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <CheckCircle2
-                size={18}
-                className={`mt-0.5 shrink-0 ${
-                  statusMessage.type === 'error' ? 'text-rose-600' : 'text-pink-600'
-                }`}
-              />
-              <span
-                className={`text-[14px] font-semibold leading-snug break-words ${
-                  statusMessage.type === 'error' ? 'text-rose-800' : 'text-slate-900'
-                }`}
-              >
-                {statusMessage.text}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onClearStatusMessage}
-              title="Скрыть уведомление"
-              className="p-1 rounded-lg hover:bg-white/70 text-slate-600 hover:text-slate-900 cursor-pointer shrink-0"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Live Telegram Post Preview Card */}
       <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-lg">
         <div className="rounded-[22.5px] bg-gradient-to-br from-sky-100/85 via-pink-100/85 via-orange-100/85 via-pink-100/85 to-sky-100/85 backdrop-blur-xl p-4 sm:p-5 space-y-3 min-w-0">
@@ -231,11 +192,11 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
                     <CachedMediaImage
                       src={effectivePrimaryUrl}
                       alt="Обложка поста"
-                      className="w-full max-h-72 object-contain mx-auto bg-white/60"
+                      className="w-auto h-auto max-w-full max-h-[65vh] object-contain mx-auto block bg-white/60"
                     />
                   )}
                   {effectivePreviewAttachmentType === 'album' && effectivePreviewAttachmentUrls.length > 0 && (
-                    <div className="grid grid-cols-2 gap-1.5 p-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 items-start gap-1.5 p-1.5">
                       {effectivePreviewAttachmentUrls.slice(0, 10).map((url, idx) =>
                         isVideoMediaUrl(url) ? (
                           <video
@@ -245,21 +206,21 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
                             muted
                             playsInline
                             preload="metadata"
-                            className="w-full h-28 object-cover rounded-lg"
+                            className="w-full h-auto max-h-[420px] object-contain rounded-lg bg-white/60 mx-auto block"
                           />
                         ) : (
                           <CachedMediaImage
                             key={`${url}_${idx}`}
                             src={url}
                             alt={`Слайд ${idx + 1}`}
-                            className="w-full h-28 object-cover rounded-lg"
+                            className="w-full h-auto max-h-[420px] object-contain rounded-lg bg-white/60 mx-auto block"
                           />
                         )
                       )}
                     </div>
                   )}
                   {effectivePreviewAttachmentType === 'video' && effectivePrimaryUrl && (
-                    <video src={toBrowserMediaProxyUrl(effectivePrimaryUrl)} controls className="w-full max-h-64 object-contain" />
+                    <video src={toBrowserMediaProxyUrl(effectivePrimaryUrl)} controls className="w-full h-auto max-h-[65vh] object-contain mx-auto block" />
                   )}
                   {effectivePreviewAttachmentType === 'video_note' && (
                     <div className="p-4 flex flex-col items-center justify-center gap-2">
@@ -366,183 +327,31 @@ export const EditorPreviewColumn: React.FC<EditorPreviewColumnProps> = ({
       </div>
 
       {/* Publication Controls Card */}
-      <div className="p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-md">
-        <div className="rounded-[22.5px] bg-gradient-to-br from-sky-100/85 via-pink-100/85 via-orange-100/85 via-pink-100/85 to-sky-100/85 backdrop-blur-xl p-4 sm:p-5 space-y-3.5 min-w-0">
-          <div
-            onClick={() => onChangePublishToSocialFeed(!publishToSocialFeed)}
-            role="switch"
-            aria-checked={publishToSocialFeed}
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onChangePublishToSocialFeed(!publishToSocialFeed);
-              }
-            }}
-            className="flex items-start gap-3 p-3 rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/80 cursor-pointer select-none transition-all hover:border-pink-400"
-          >
-            <span
-              className={`mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-all ${
-                publishToSocialFeed
-                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 shadow-xs'
-                  : 'bg-white/90 border border-pink-300'
-              }`}
-            >
-              <span
-                className={`h-5 w-5 rounded-full transition-transform shadow-xs ${
-                  publishToSocialFeed
-                    ? 'translate-x-5 bg-white'
-                    : 'translate-x-0 bg-pink-300'
-                }`}
-              />
-            </span>
-            <span className="text-[14px] text-slate-900 font-medium leading-snug break-words min-w-0">
-              Дублировать публикацию в открытую ленту блога платформы{' '}
-              <a
-                href="/posts"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onNavigate) {
-                    e.preventDefault();
-                    onNavigate('/posts');
-                  }
-                }}
-                className="font-bold text-pink-700 hover:text-sky-700 underline underline-offset-2"
-              >
-                iismm.ru/posts
-              </a>
-            </span>
-          </div>
+      <EditorActionControlsCard
+        publishToSocialFeed={publishToSocialFeed}
+        onChangePublishToSocialFeed={onChangePublishToSocialFeed}
+        publishedBlogSlug={publishedBlogSlug}
+        isSaving={isSaving}
+        isTestingSend={isTestingSend}
+        isPublishingNow={isPublishingNow}
+        hasSelectedDraft={hasSelectedDraft}
+        selectedPostStatus={selectedPostStatus}
+        isScheduledOrAutopost={isScheduledOrAutopost}
+        isOverLimit={isOverLimit}
+        onOverLimitAttempt={onOverLimitAttempt}
+        onSaveDraft={onSaveDraft}
+        onEnqueueChannelSlot={onEnqueueChannelSlot}
+        onTestSendDm={onTestSendDm}
+        onPublishNow={onPublishNow}
+        onRequestDeleteDraft={onRequestDeleteDraft}
+        onNavigate={onNavigate}
+      />
 
-          {publishedBlogSlug && (
-            <a
-              href={`/posts/${publishedBlogSlug}`}
-              onClick={(e) => {
-                if (onNavigate) {
-                  e.preventDefault();
-                  onNavigate(`/posts/${publishedBlogSlug}`);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 text-[14px] font-bold text-pink-700 hover:text-sky-700 underline"
-            >
-              <Globe size={15} />
-              <span>Открыть опубликованную запись в ленте iismm.ru/posts</span>
-            </a>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            {isScheduledOrAutopost ? (
-              <ResponsiveActionBtn
-                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <CalendarClock size={17} />}
-                label="Сохранить в отложку"
-                title={
-                  isOverLimit
-                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
-                    : 'Сохранить публикацию и активировать расписание отложенного постинга'
-                }
-                variant="vivid"
-                alwaysShowLabel
-                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
-                disabled={isSaving}
-                className={`flex-1 min-w-[180px] ${
-                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
-                }`}
-              />
-            ) : selectedPostStatus === 'опубликован' ? (
-              <ResponsiveActionBtn
-                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <Save size={17} />}
-                label="Сохранить изменения"
-                title={
-                  isOverLimit
-                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
-                    : 'Сохранить отредактированный пост без включения автопубликации'
-                }
-                variant="vivid"
-                alwaysShowLabel
-                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
-                disabled={isSaving}
-                className={`flex-1 min-w-[180px] ${
-                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
-                }`}
-              />
-            ) : (
-              <ResponsiveActionBtn
-                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <Save size={17} />}
-                label="Сохранить"
-                title={
-                  isOverLimit
-                    ? 'Превышен лимит символов Telegram — сократите текст перед сохранением'
-                    : 'Сохранить черновик и расписание'
-                }
-                variant="outline"
-                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onSaveDraft}
-                disabled={isSaving}
-                className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
-              />
-            )}
-
-            <ResponsiveActionBtn
-              icon={isTestingSend ? <Loader2 size={17} className="animate-spin" /> : <Sparkles size={17} />}
-              label="Тест в личку"
-              title={
-                isOverLimit
-                  ? 'Превышен лимит символов Telegram — сократите текст перед отправкой'
-                  : 'Отправить тестовый пост себе в личные сообщения от @IIrkiBot'
-              }
-              variant="outline"
-              onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onTestSendDm}
-              disabled={isTestingSend}
-              className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
-            />
-
-            {onEnqueueChannelSlot && (
-              <ResponsiveActionBtn
-                icon={isSaving ? <Loader2 size={17} className="animate-spin" /> : <CalendarClock size={17} />}
-                label="В очередь канала"
-                title={
-                  isOverLimit
-                    ? 'Превышен лимит символов Telegram — сократите текст перед постановкой в очередь'
-                    : 'Автоматически поставить пост в ближайшее свободное окно очереди выбранного канала'
-                }
-                variant="outline"
-                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onEnqueueChannelSlot}
-                disabled={isSaving}
-                className={isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''}
-              />
-            )}
-
-            {!isScheduledOrAutopost && (
-              <ResponsiveActionBtn
-                icon={isPublishingNow ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
-                label="Опубликовать"
-                title={
-                  isOverLimit
-                    ? 'Превышен лимит символов Telegram — сократите текст перед публикацией'
-                    : 'Опубликовать пост в выбранные каналы прямо сейчас'
-                }
-                variant={selectedPostStatus === 'опубликован' ? 'outline' : 'vivid'}
-                alwaysShowLabel={selectedPostStatus !== 'опубликован'}
-                onClick={isOverLimit && onOverLimitAttempt ? onOverLimitAttempt : onPublishNow}
-                disabled={isPublishingNow}
-                className={`${selectedPostStatus === 'опубликован' ? '' : 'flex-1 min-w-[150px]'} ${
-                  isOverLimit ? 'opacity-45 grayscale-[45%] cursor-not-allowed' : ''
-                }`}
-              />
-            )}
-
-            {hasSelectedDraft && onRequestDeleteDraft && (
-              <ResponsiveActionBtn
-                icon={<Trash2 size={17} />}
-                label="Удалить"
-                title="Удалить текущий черновик"
-                variant="danger"
-                showLabelFrom="lg"
-                onClick={onRequestDeleteDraft}
-              />
-            )}
-          </div>
-        </div>
-      </div>
+      {/* Unified bottom-anchored status toast (publish / save / error notifications) */}
+      <EditorBottomStatusToast
+        statusMessage={statusMessage}
+        onClear={onClearStatusMessage}
+      />
     </div>
   );
 };

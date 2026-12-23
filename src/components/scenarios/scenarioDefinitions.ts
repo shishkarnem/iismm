@@ -525,6 +525,45 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     icon: Share2,
     defaultConfig: {}
   },
+  {
+    type: 'trigger_vk_community',
+    category: 'trigger',
+    categoryTitle: 'Триггеры запуска',
+    title: 'Парсер сообщества ВК (в разработке)',
+    description:
+      'Чистый кросспостинг из ВКонтакте без рерайта (0 ИИрок) или рерайт в Telegram V2 / Rich (2 ИИрки) с переделкой картинок по референсу',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    isUnderDevelopment: true,
+    icon: RefreshCw,
+    defaultConfig: {
+      vkSourceCommunity: '',
+      vkEnableRewrite: false,
+      vkTargetFormat: 'v2',
+      vkEnableImageRestyle: false,
+      vkRefImageModel: 'func_829',
+      vkRefStyleHint: ''
+    }
+  },
+  {
+    type: 'action_publish_vk',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация во ВКонтакте (в разработке)',
+    description:
+      'Отправка в личную страницу и сообщества (карусель/сетка, первые 10 вложений, видео до 1 ГБ, авто VK Видео / Клипы с конвертацией 1:1 в 9:16)',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    isUnderDevelopment: true,
+    icon: Send,
+    defaultConfig: {
+      vkPrimaryAttachmentsMode: 'carousel',
+      vkVideoKindMode: 'auto',
+      vkAutoConvertSquare: true,
+      vkSharedVideoTitle: '',
+      vkSharedVideoDescription: ''
+    }
+  },
   /* Legacy hidden definitions for backward compatibility */
   { type: 'format_media', category: 'format', categoryTitle: 'Оформление и сборка', title: 'Медиа-вложения', description: 'Настройка вложений публикации', cost: 0, isLegacyHidden: true, icon: Paperclip, defaultConfig: { mediaType: 'photo', imageUrls: [] } },
   { type: 'publish_telegram', category: 'delivery', categoryTitle: 'Публикация и доставка', title: 'Публикация в Telegram', description: 'Отправка готового поста в каналы Telegram', cost: 0, isLegacyHidden: true, icon: Send, defaultConfig: { channelId: '@SAV_AI', channels: ['@SAV_AI'] } },

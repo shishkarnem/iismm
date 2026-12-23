@@ -8,7 +8,7 @@ import { ensureParserSchema } from '../parser/parserSchema';
 import { enqueueScheduledJob } from '../scheduler/jobQueueRepo';
 import { triggerWorkersWake } from '../scheduler/queueWorkers';
 import { fetchAndMergeRssFeeds, ParsedRssItem } from './rssFeedParser';
-import { resolveChannelTopicContextForRss, selectBestRssArticleWithAi } from './rssAiSelector';
+import { resolveChannelTopicContextForRss, RssHunterMeta, selectBestRssArticleWithAi } from './rssAiSelector';
 import {
   filterUnseenRssItems,
   getRssFeedStateForScenario,
@@ -24,6 +24,47 @@ import {
 } from './rssTriggerService';
 import { isScenarioPausedNow } from '../../shared/scenarios/pauseScheduleHelpers';
 import { processAutoResumePausedScenarios } from '../scenarios/schedule/scenarioPauseService';
+import { escapeTgHtml, resolveUserTelegramId } from '../billing/balanceTelegramNotify';
+import { sendPrivateTelegramNotification } from '../telegram';
+import { buildActionDedupHash, buildTelegramCabinetButtons } from '../notifications/hourlyDedupGuard';
+
+async function notifyRssPollIssueInTelegram(params: {
+  scenario: any;
+  userId: string;
+  kind: 'feed_error' | 'empty' | 'ai_error';
+  reason: string;
+}) {
+  try {
+    const db = await getPgDB();
+    const tgId = resolveUserTelegramId(db, params.userId);
+    if (!tgId) return;
+    const titlePrefix =
+      params.kind === 'feed_error'
+        ? 'Ошибка загрузки Rss в сценарии'
+        : params.kind === 'ai_error'
+        ? 'Ошибка нейро-отбора Rss в сценарии'
+        : 'В Rss не найдено новых записей для сценария';
+    const dedupKey = `rss_poll_${params.kind}_tg:${params.scenario.id}:${buildActionDedupHash([
+      params.kind,
+      params.reason.slice(0, 120)
+    ])}`;
+    await sendPrivateTelegramNotification(
+      Number(tgId),
+      `<b>${titlePrefix} «${escapeTgHtml(String(params.scenario.name || 'Сценарий'))}»</b>\n\n` +
+        `Подробности: ${escapeTgHtml(params.reason)}\n` +
+        `Списано: 0 Иирок.`,
+      buildTelegramCabinetButtons({ includeScenarios: true }),
+      {
+        userId: params.userId,
+        category: 'publish',
+        type: 'publish',
+        title: `${titlePrefix} «${String(params.scenario.name || 'Сценарий')}»`,
+        link: '/scenarios',
+        dedupKey
+      }
+    ).catch(() => null);
+  } catch {}
+}
 
 let lastRssPollMs = 0;
 let rssPollInProgress = false;
@@ -108,9 +149,39 @@ export async function runSingleRssScenarioPoll(params: {
   }
 
   const fetched = await fetchAndMergeRssFeeds(cfg.urls);
-  const filtered = applyItemFilters(fetched.items, cfg);
+  let filtered = applyItemFilters(fetched.items, cfg);
   const prevPubMs = Number(prevState?.last_item_pub_date_ms || 0);
-  const seenRes = await filterUnseenRssItems(filtered, cfg.dedupScope, scen.id, userId, prevPubMs);
+  let seenRes = await filterUnseenRssItems(filtered, cfg.dedupScope, scen.id, userId, prevPubMs);
+  let usedWidenedPool = false;
+
+  if (seenRes.unseen.length === 0 && fetched.items.length > 0 && (cfg.aiAllowOffTopic || filtered.length === 0)) {
+    const widenedCfg = {
+      ...cfg,
+      maxAgeHours: Math.max(168, Number(cfg.maxAgeHours || 0)),
+      includeKeywords: cfg.aiAllowOffTopic ? '' : cfg.includeKeywords
+    };
+    const widenedFiltered = applyItemFilters(fetched.items, widenedCfg);
+    const widenedSeen = await filterUnseenRssItems(widenedFiltered, cfg.dedupScope, scen.id, userId, 0);
+    if (widenedSeen.unseen.length > 0) {
+      filtered = widenedFiltered;
+      seenRes = widenedSeen;
+      usedWidenedPool = true;
+    } else if (cfg.aiAllowOffTopic) {
+      const allTimeCfg = {
+        ...cfg,
+        maxAgeHours: 0,
+        includeKeywords: ''
+      };
+      const allTimeFiltered = applyItemFilters(fetched.items, allTimeCfg);
+      const allTimeSeen = await filterUnseenRssItems(allTimeFiltered, cfg.dedupScope, scen.id, userId, 0);
+      if (allTimeSeen.unseen.length > 0) {
+        filtered = allTimeFiltered;
+        seenRes = allTimeSeen;
+        usedWidenedPool = true;
+      }
+    }
+  }
+
   const unseen = seenRes.unseen;
   const newerByDateCount =
     prevPubMs > 0
@@ -140,6 +211,14 @@ export async function runSingleRssScenarioPoll(params: {
       nowMs,
       lastError: errMsg
     });
+    if (!dryRun) {
+      void notifyRssPollIssueInTelegram({
+        scenario: scen,
+        userId,
+        kind: 'feed_error',
+        reason: errMsg
+      });
+    }
     return {
       checked: true,
       totalFetched: 0,
@@ -175,6 +254,14 @@ export async function runSingleRssScenarioPoll(params: {
       nowMs,
       lastError: fetched.feedErrors[0]?.error || ''
     });
+    if (!dryRun) {
+      void notifyRssPollIssueInTelegram({
+        scenario: scen,
+        userId,
+        kind: 'empty',
+        reason: `${decision} Если нужно брать записи не по теме или старее фильтра — включите «Брать любые записи» в настройках Rss или сбросьте историю.`
+      });
+    }
     return {
       checked: true,
       totalFetched: fetched.items.length,
@@ -226,6 +313,7 @@ export async function runSingleRssScenarioPoll(params: {
   let aiSelectCost = 0;
   let selectionReason: string | undefined;
   let aiCandidatesCount: number | undefined;
+  let hunterMeta: RssHunterMeta | undefined;
 
   if (cfg.aiSelectBest) {
     try {
@@ -249,10 +337,15 @@ export async function runSingleRssScenarioPoll(params: {
         totalFreshCount: filtered.length,
         alreadySeenCount: seenRes.seenCount,
         historyTitles,
-        daysWindow: cfg.maxAgeDays
+        daysWindow: usedWidenedPool ? 7 : cfg.maxAgeDays,
+        allowOffTopic: Boolean(cfg.aiAllowOffTopic),
+        selectMode: cfg.aiSelectMode
       });
       batch = [picked.chosenItem];
-      selectionReason = picked.selectionReason;
+      hunterMeta = picked.hunterMeta;
+      selectionReason = usedWidenedPool
+        ? `${picked.selectionReason} (взят расширенный архив за 7 дн.)`
+        : picked.selectionReason;
       aiCandidatesCount = picked.candidatesCount;
       aiSelectCost = picked.aiCalled
         ? Number(getPricingConfigFromDb().scenarioAi.rssAiSelectBest ?? 2)
@@ -274,6 +367,12 @@ export async function runSingleRssScenarioPoll(params: {
         lastPollDecision: `Ошибка нейро-отбора: ${errTxt}`,
         nowMs,
         lastError: errTxt
+      });
+      void notifyRssPollIssueInTelegram({
+        scenario: scen,
+        userId,
+        kind: 'ai_error',
+        reason: errTxt
       });
       return {
         checked: true,
@@ -305,7 +404,8 @@ export async function runSingleRssScenarioPoll(params: {
       userId,
       reuploadMedia: true,
       selectionReason,
-      aiCandidatesCount
+      aiCandidatesCount,
+      hunterMeta
     });
     const convRes = await maybeConvertRssPayloadFormatIfStandalone({
       payload: rawPayload,

@@ -117,245 +117,133 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
     }
   };
 
-  // Render individual media tile
-  const renderTile = (url: string, index: number, extraClasses = '') => {
+  // Render individual media tile preserving natural aspect ratio (no cropping)
+  const renderTile = (url: string, index: number, extraClasses = '', maxHeightClass = 'max-h-[420px]') => {
     const isVid = isVideoUrl(url) || dimensions[url]?.isVideo;
 
     return (
       <div
         key={`${url}-${index}`}
         onClick={() => handleMediaClick(index, url)}
-        className={`relative overflow-hidden group cursor-pointer bg-slate-100 transition-all ${extraClasses}`}
+        className={`relative overflow-hidden group cursor-pointer rounded-lg border border-pink-200/80 bg-gradient-to-br from-sky-50/75 via-pink-50/75 to-orange-50/75 flex items-center justify-center transition-all min-w-0 ${extraClasses}`}
       >
         {isVid ? (
-          <div className="w-full h-full relative flex items-center justify-center bg-black/90">
+          <div className="w-full relative flex items-center justify-center">
             <video
               src={toBrowserMediaProxyUrl(url)}
               playsInline
               muted
               preload="metadata"
-              className="w-full h-full object-cover"
+              className={`w-auto h-auto max-w-full ${maxHeightClass} object-contain mx-auto block`}
             />
             {/* Video overlay badge */}
-            <div className="absolute inset-0 bg-black/20 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+            <div className="absolute inset-0 bg-white/10 group-hover:bg-white/20 transition-colors flex items-center justify-center pointer-events-none">
               <div className="w-10 h-10 rounded-full bg-white/90 text-pink-600 flex items-center justify-center shadow-lg transform group-hover:scale-110 transition-transform">
                 <Play size={18} className="fill-pink-600 ml-0.5" />
               </div>
             </div>
-            <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-xs text-white text-[11px] font-bold px-2 py-0.5 rounded-md flex items-center space-x-1">
-              <VideoIcon size={12} />
+            <div className="absolute top-2 left-2 bg-gradient-to-r from-sky-500/90 via-pink-500/90 to-orange-500/90 text-white text-[14px] font-bold px-2 py-0.5 rounded-lg flex items-center space-x-1 shadow-sm">
+              <VideoIcon size={14} />
               <span>Видео</span>
             </div>
           </div>
         ) : (
-          <div className="w-full h-full relative">
+          <div className="w-full relative flex items-center justify-center">
             <img
               src={toBrowserMediaProxyUrl(url)}
               alt={`album-item-${index + 1}`}
               onError={() => markProTalkMediaUrlFailed(url)}
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-102"
+              className={`w-auto h-auto max-w-full ${maxHeightClass} object-contain mx-auto block transition-transform duration-300 group-hover:scale-[1.01]`}
               loading="lazy"
             />
-            <div className="absolute inset-0 bg-black/0 group-hover:bg-black/15 transition-colors" />
           </div>
         )}
 
         {/* Zoom icon on hover */}
-        <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-black/60 backdrop-blur-xs text-white p-1 rounded-md">
-          <Maximize2 size={12} />
+        <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-gradient-to-r from-sky-500/90 via-pink-500/90 to-orange-500/90 text-white p-1.5 rounded-lg shadow-sm pointer-events-none">
+          <Maximize2 size={14} />
         </div>
       </div>
     );
   };
 
-  // Generate Telegram collage rows or custom layout depending on count and aspect ratios
+  // Generate aspect-ratio-preserving album grid depending on item count and orientation
   const renderCollageLayout = () => {
-    // 1 item: full width, clean Telegram ratio
     if (count === 1) {
-      const dim = dimensions[validUrls[0]];
-      const isPortrait = dim ? dim.ratio < 0.85 : false;
       return (
-        <div className={`w-full overflow-hidden rounded-xl border border-pink-200 shadow-2xs ${isPortrait ? 'max-h-[380px] h-[360px]' : 'max-h-[320px] h-[260px]'}`}>
-          {renderTile(validUrls[0], 0, 'w-full h-full')}
+        <div className="w-full overflow-hidden rounded-xl border border-pink-200 shadow-2xs">
+          {renderTile(validUrls[0], 0, 'w-full', 'max-h-[80vh]')}
         </div>
       );
     }
 
-    // 2 items: 2 columns or 2 rows
     if (count === 2) {
       const dim0 = dimensions[validUrls[0]];
       const dim1 = dimensions[validUrls[1]];
-      const bothHorizontal = dim0 && dim1 && dim0.ratio > 1.3 && dim1.ratio > 1.3;
-
-      if (bothHorizontal) {
-        return (
-          <div className="w-full grid grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[300px]">
-            {renderTile(validUrls[0], 0, 'w-full h-full')}
-            {renderTile(validUrls[1], 1, 'w-full h-full')}
-          </div>
-        );
-      }
+      const bothHorizontal = Boolean(dim0 && dim1 && dim0.ratio > 1.35 && dim1.ratio > 1.35);
 
       return (
-        <div className="w-full grid grid-cols-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[260px]">
-          {renderTile(validUrls[0], 0, 'w-full h-full')}
-          {renderTile(validUrls[1], 1, 'w-full h-full')}
+        <div
+          className={`w-full grid gap-1.5 items-start rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs ${
+            bothHorizontal ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+          }`}
+        >
+          {renderTile(validUrls[0], 0, 'w-full', 'max-h-[60vh]')}
+          {renderTile(validUrls[1], 1, 'w-full', 'max-h-[60vh]')}
         </div>
       );
     }
 
-    // 3 items: Left portrait + 2 stacked right OR Top landscape + 2 bottom
     if (count === 3) {
       const dim0 = dimensions[validUrls[0]];
-      const isFirstPortrait = dim0 ? dim0.ratio < 0.9 : true;
-
-      if (isFirstPortrait) {
-        return (
-          <div className="w-full grid grid-cols-5 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[320px]">
-            <div className="col-span-3 h-full">
-              {renderTile(validUrls[0], 0, 'w-full h-full')}
-            </div>
-            <div className="col-span-2 grid grid-rows-2 gap-1 h-full">
-              {renderTile(validUrls[1], 1, 'w-full h-full')}
-              {renderTile(validUrls[2], 2, 'w-full h-full')}
-            </div>
-          </div>
-        );
-      } else {
-        return (
-          <div className="w-full grid grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[330px]">
-            <div className="w-full h-full">
-              {renderTile(validUrls[0], 0, 'w-full h-full')}
-            </div>
-            <div className="w-full grid grid-cols-2 gap-1 h-full">
-              {renderTile(validUrls[1], 1, 'w-full h-full')}
-              {renderTile(validUrls[2], 2, 'w-full h-full')}
-            </div>
-          </div>
-        );
-      }
-    }
-
-    // 4 items: 2x2 grid or 1 top + 3 bottom
-    if (count === 4) {
-      const dim0 = dimensions[validUrls[0]];
-      const isFirstWide = dim0 ? dim0.ratio > 1.3 : false;
+      const isFirstWide = Boolean(dim0 && dim0.ratio > 1.25);
 
       if (isFirstWide) {
         return (
-          <div className="w-full grid grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[340px]">
-            <div className="w-full h-full">
-              {renderTile(validUrls[0], 0, 'w-full h-full')}
-            </div>
-            <div className="w-full grid grid-cols-3 gap-1 h-full">
-              {renderTile(validUrls[1], 1, 'w-full h-full')}
-              {renderTile(validUrls[2], 2, 'w-full h-full')}
-              {renderTile(validUrls[3], 3, 'w-full h-full')}
+          <div className="w-full space-y-1.5 rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs">
+            {renderTile(validUrls[0], 0, 'w-full', 'max-h-[60vh]')}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 items-start">
+              {renderTile(validUrls[1], 1, 'w-full', 'max-h-[55vh]')}
+              {renderTile(validUrls[2], 2, 'w-full', 'max-h-[55vh]')}
             </div>
           </div>
         );
       }
 
       return (
-        <div className="w-full grid grid-cols-2 grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[320px]">
-          {validUrls.map((url, i) => renderTile(url, i, 'w-full h-full'))}
+        <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-1.5 items-start rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs">
+          {validUrls.map((url, i) => renderTile(url, i, 'w-full', 'max-h-[55vh]'))}
         </div>
       );
     }
 
-    // 5 items: Row 1 (2 items), Row 2 (3 items)
-    if (count === 5) {
+    if (count === 4) {
+      const dim0 = dimensions[validUrls[0]];
+      const isFirstWide = Boolean(dim0 && dim0.ratio > 1.35);
+
+      if (isFirstWide) {
+        return (
+          <div className="w-full space-y-1.5 rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs">
+            {renderTile(validUrls[0], 0, 'w-full', 'max-h-[60vh]')}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 items-start">
+              {renderTile(validUrls[1], 1, 'w-full', 'max-h-[48vh]')}
+              {renderTile(validUrls[2], 2, 'w-full', 'max-h-[48vh]')}
+              {renderTile(validUrls[3], 3, 'w-full', 'max-h-[48vh]')}
+            </div>
+          </div>
+        );
+      }
+
       return (
-        <div className="w-full grid grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[380px]">
-          <div className="w-full grid grid-cols-2 gap-1 h-full">
-            {renderTile(validUrls[0], 0, 'w-full h-full')}
-            {renderTile(validUrls[1], 1, 'w-full h-full')}
-          </div>
-          <div className="w-full grid grid-cols-3 gap-1 h-full">
-            {renderTile(validUrls[2], 2, 'w-full h-full')}
-            {renderTile(validUrls[3], 3, 'w-full h-full')}
-            {renderTile(validUrls[4], 4, 'w-full h-full')}
-          </div>
+        <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-1.5 items-start rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs">
+          {validUrls.map((url, i) => renderTile(url, i, 'w-full', 'max-h-[52vh]'))}
         </div>
       );
     }
 
-    // 6 items: Row 1 (3 items), Row 2 (3 items)
-    if (count === 6) {
-      return (
-        <div className="w-full grid grid-cols-3 grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[380px]">
-          {validUrls.map((url, i) => renderTile(url, i, 'w-full h-full'))}
-        </div>
-      );
-    }
-
-    // 7 items: Row 1 (3 items), Row 2 (2 items), Row 3 (2 items)
-    if (count === 7) {
-      return (
-        <div className="w-full grid grid-rows-3 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[460px]">
-          <div className="w-full grid grid-cols-3 gap-1 h-full">
-            {renderTile(validUrls[0], 0, 'w-full h-full')}
-            {renderTile(validUrls[1], 1, 'w-full h-full')}
-            {renderTile(validUrls[2], 2, 'w-full h-full')}
-          </div>
-          <div className="w-full grid grid-cols-2 gap-1 h-full">
-            {renderTile(validUrls[3], 3, 'w-full h-full')}
-            {renderTile(validUrls[4], 4, 'w-full h-full')}
-          </div>
-          <div className="w-full grid grid-cols-2 gap-1 h-full">
-            {renderTile(validUrls[5], 5, 'w-full h-full')}
-            {renderTile(validUrls[6], 6, 'w-full h-full')}
-          </div>
-        </div>
-      );
-    }
-
-    // 8 items: Row 1 (4 items), Row 2 (4 items)
-    if (count === 8) {
-      return (
-        <div className="w-full grid grid-cols-4 grid-rows-2 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[420px]">
-          {validUrls.map((url, i) => renderTile(url, i, 'w-full h-full'))}
-        </div>
-      );
-    }
-
-    // 9 items: 3x3 grid
-    if (count === 9) {
-      return (
-        <div className="w-full grid grid-cols-3 grid-rows-3 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[480px]">
-          {validUrls.map((url, i) => renderTile(url, i, 'w-full h-full'))}
-        </div>
-      );
-    }
-
-    // 10 items: Row 1 (3 items), Row 2 (3 items), Row 3 (4 items)
-    if (count === 10) {
-      return (
-        <div className="w-full grid grid-rows-3 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs h-[540px]">
-          <div className="w-full grid grid-cols-3 gap-1 h-full">
-            {renderTile(validUrls[0], 0, 'w-full h-full')}
-            {renderTile(validUrls[1], 1, 'w-full h-full')}
-            {renderTile(validUrls[2], 2, 'w-full h-full')}
-          </div>
-          <div className="w-full grid grid-cols-3 gap-1 h-full">
-            {renderTile(validUrls[3], 3, 'w-full h-full')}
-            {renderTile(validUrls[4], 4, 'w-full h-full')}
-            {renderTile(validUrls[5], 5, 'w-full h-full')}
-          </div>
-          <div className="w-full grid grid-cols-4 gap-1 h-full">
-            {renderTile(validUrls[6], 6, 'w-full h-full')}
-            {renderTile(validUrls[7], 7, 'w-full h-full')}
-            {renderTile(validUrls[8], 8, 'w-full h-full')}
-            {renderTile(validUrls[9], 9, 'w-full h-full')}
-          </div>
-        </div>
-      );
-    }
-
-    // Fallback for any other count
     return (
-      <div className="w-full grid grid-cols-3 gap-1 overflow-hidden rounded-xl border border-pink-200 shadow-2xs min-h-[300px]">
-        {validUrls.map((url, i) => renderTile(url, i, 'aspect-square w-full h-full'))}
+      <div className="w-full grid grid-cols-2 sm:grid-cols-3 gap-1.5 items-start rounded-xl border border-pink-200/80 p-1.5 bg-white/55 shadow-2xs">
+        {validUrls.map((url, i) => renderTile(url, i, 'w-full', 'max-h-[46vh]'))}
       </div>
     );
   };
@@ -363,12 +251,12 @@ export const TelegramAlbumCollage: React.FC<TelegramAlbumCollageProps> = ({
   return (
     <div className={`space-y-1.5 ${className}`}>
       {/* Telegram-style album header badge */}
-      <div className="flex items-center justify-between text-xs text-slate-700 font-semibold px-0.5">
+      <div className="flex items-center justify-between flex-wrap gap-1.5 text-[14px] text-slate-700 font-semibold px-0.5">
         <div className="flex items-center space-x-1.5 text-pink-700 font-bold">
-          <Layers size={14} className="text-pink-600" />
+          <Layers size={15} className="text-pink-600 shrink-0" />
           <span>Альбом Telegram ({count} из 10)</span>
         </div>
-        <span className="text-[11px] text-slate-500 font-mono">
+        <span className="text-[14px] text-slate-600">
           Клик для просмотра
         </span>
       </div>

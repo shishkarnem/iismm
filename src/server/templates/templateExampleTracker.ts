@@ -4,6 +4,7 @@ import { interpolatePgParams } from '../pg/cache/pgHydrator';
 import { sanitizeSlopCliches } from '../../shared/humanPrompts/antiSlopRules';
 import type { TemplateCategory } from '../../shared/humanPrompts/postAndStructureTemplates';
 import { getTemplateByIdFromDb } from './templatesRepo';
+import { isTemporaryS3Url } from '../media/s3TtlClient';
 
 function runLocalMem(db: any, pgSql: string, params: any[] = []): void {
   if (!db?.mem?.public) return;
@@ -47,7 +48,10 @@ export async function recordTemplateExampleFromGeneration(params: {
 }): Promise<void> {
   const cleanText = params.text ? sanitizeSlopCliches(String(params.text).trim()) : '';
   const cleanMedia = Array.isArray(params.mediaUrls)
-    ? params.mediaUrls.map((u) => String(u || '').trim()).filter(Boolean).slice(0, 10)
+    ? params.mediaUrls
+        .map((u) => String(u || '').trim())
+        .filter((u) => Boolean(u) && !isTemporaryS3Url(u) && !/^data:/i.test(u))
+        .slice(0, 10)
     : [];
 
   if (!cleanText && cleanMedia.length === 0) return;

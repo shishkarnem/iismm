@@ -242,7 +242,7 @@ export function renderRichMode(
                   )}
                 </div>
                 <div
-                  className={`grid gap-2 ${
+                  className={`grid items-start gap-2 ${
                     block.urls.length === 1
                       ? 'grid-cols-1'
                       : block.urls.length === 2 || block.urls.length === 4
@@ -265,15 +265,15 @@ export function renderRichMode(
                           !isVideoMediaUrl(cleanUrl) && onImageClick ? 'cursor-zoom-in hover:border-pink-400 transition-colors' : ''
                         }`}
                       >
-                        <div className="relative flex items-center justify-center p-1.5 min-h-[140px]">
+                        <div className="relative flex items-center justify-center p-1.5">
                           {isVideoMediaUrl(cleanUrl) ? (
-                            <video src={toBrowserMediaProxyUrl(cleanUrl)} controls muted playsInline preload="metadata" className="w-full max-h-64 object-contain rounded-lg" />
+                            <video src={toBrowserMediaProxyUrl(cleanUrl)} controls muted playsInline preload="metadata" className="w-full h-auto max-h-[65vh] object-contain rounded-lg mx-auto block" />
                           ) : (
                             <>
                               <CachedMediaImage
                                 src={cleanUrl}
                                 alt={caption}
-                                className="w-auto h-auto max-w-full max-h-64 object-contain rounded-lg mx-auto block"
+                                className="w-auto h-auto max-w-full max-h-[65vh] object-contain rounded-lg mx-auto block"
                               />
                               {onImageClick && (
                                 <span className="absolute bottom-2 right-2 p-1.5 rounded-lg text-white bg-gradient-to-r from-sky-400/90 via-pink-500/90 to-orange-400/90 shadow-sm opacity-90 group-hover:opacity-100 pointer-events-none">
@@ -360,7 +360,7 @@ export function renderRichMode(
                 </div>
                 <div className="relative rounded-xl overflow-hidden bg-white/80 flex items-center justify-center border border-pink-200/90 p-1.5 min-h-[180px]">
                   {isVideoMediaUrl(currentSlideUrl) ? (
-                    <video src={toBrowserMediaProxyUrl(currentSlideUrl)} controls muted playsInline className="w-full max-h-[420px] object-contain rounded-lg" />
+                    <video src={toBrowserMediaProxyUrl(currentSlideUrl)} controls muted playsInline className="w-auto h-auto max-w-full max-h-[72vh] object-contain rounded-lg mx-auto block" />
                   ) : (
                     <button
                       type="button"
@@ -371,7 +371,7 @@ export function renderRichMode(
                       <CachedMediaImage
                         src={currentSlideUrl}
                         alt={currentCaption || `Слайд ${currentIdx + 1}`}
-                        className="w-auto h-auto max-w-full max-h-[300px] sm:max-h-[440px] object-contain rounded-lg mx-auto block"
+                        className="w-auto h-auto max-w-full max-h-[72vh] object-contain rounded-lg mx-auto block"
                       />
                       {onImageClick && (
                         <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-xl text-white text-[14px] font-bold shadow-md bg-gradient-to-r from-sky-400/95 via-pink-500/95 to-orange-400/95 flex items-center gap-1 pointer-events-none opacity-95 group-hover:opacity-100 transition-opacity">
@@ -555,30 +555,29 @@ export function renderMediaAttachment(
   }
 
   if (type === 'album') {
+    const albumMaxH = isCompact ? 'max-h-[260px]' : 'max-h-[460px]';
     return (
-      <div className={`grid gap-1.5 rounded-2xl overflow-hidden border border-pink-200/80 p-1 bg-white/90 shadow-2xs ${
-        mediaList.length === 2 ? 'grid-cols-2' : mediaList.length >= 3 ? 'grid-cols-3' : 'grid-cols-1'
+      <div className={`grid items-start gap-1.5 rounded-2xl overflow-hidden border border-pink-200/80 p-1.5 bg-white/90 shadow-2xs ${
+        mediaList.length === 2 ? 'grid-cols-1 sm:grid-cols-2' : mediaList.length >= 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1'
       }`}>
-        {mediaList.slice(0, isCompact ? 3 : 6).map((mediaUrl, i) => {
+        {mediaList.slice(0, isCompact ? 3 : 10).map((mediaUrl, i) => {
           const cleanMediaUrl = normalizeProTalkMediaUrl(mediaUrl) || mediaUrl;
           return (
-            <div key={i} className={`relative overflow-hidden rounded-xl bg-sky-50/70 ${
-              isCompact ? 'h-20' : 'h-32'
-            }`}>
+            <div key={i} className="relative overflow-hidden rounded-xl bg-sky-50/70 flex items-center justify-center">
               {isVideoMediaUrl(cleanMediaUrl) ? (
                 <video
                   src={toBrowserMediaProxyUrl(cleanMediaUrl)}
                   muted
                   playsInline
                   preload="metadata"
-                  className="w-full h-full object-cover"
+                  className={`w-full h-auto ${albumMaxH} object-contain mx-auto block`}
                 />
               ) : (
                 <CachedMediaImage
                   src={cleanMediaUrl}
                   alt={`Медиа ${i + 1}`}
                   onClick={onImageClick ? () => onImageClick(cleanMediaUrl, `Медиа ${i + 1}`) : undefined}
-                  className={`w-full h-full object-contain ${onImageClick ? 'cursor-zoom-in' : ''}`}
+                  className={`w-full h-auto ${albumMaxH} object-contain mx-auto block ${onImageClick ? 'cursor-zoom-in' : ''}`}
                 />
               )}
               {isCompact && i === 2 && mediaList.length > 3 && (
@@ -600,8 +599,8 @@ export function renderMediaAttachment(
         <span className="truncate">Видеозапись</span>
       </div>
     ) : (
-      <div className="rounded-2xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 shadow-2xs max-h-80">
-        <video controls src={toBrowserMediaProxyUrl(mediaList[0])} className="w-full h-full max-h-80 object-contain" />
+      <div className="rounded-2xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 shadow-2xs">
+        <video controls src={toBrowserMediaProxyUrl(mediaList[0])} className="w-full h-auto max-h-[72vh] object-contain mx-auto block" />
       </div>
     );
   }

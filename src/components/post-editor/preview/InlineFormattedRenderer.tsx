@@ -155,6 +155,12 @@ function renderPlainTextWithLinks(segment: string, keyPrefix: string): React.Rea
   );
 }
 
+const SAFE_PREVIEW_LINK_RE = /^(?:https?:\/\/|tg:\/\/|mailto:|#|\/(?!\/))/i;
+
+function isSafePreviewLinkUrl(url: string): boolean {
+  return SAFE_PREVIEW_LINK_RE.test((url || '').trim());
+}
+
 export function renderFormattedText(raw: string, isRich = true): React.ReactNode {
   if (!raw) return null;
 
@@ -165,7 +171,7 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
   const prepared = repairMalformedInlineHtmlTags(unescaped);
 
   const safeTokenRegex =
-    /(```[\s\S]*?```|\|\|[\s\S]+?\|\||<tg-spoiler>[\s\S]+?<\/tg-spoiler>|\$\$[\s\S]+?\$\$|\$[^$\n]+\$|`[^`\n]+`|<tg-button\b[^>]*>[\s\S]*?<\/tg-button>|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\*\*[\s\S]+?\*\*|__[\s\S]+?__|~~[\s\S]+?~~|<sup>[\s\S]+?<\/sup>|<sub>[\s\S]+?<\/sub>|<b>[\s\S]+?<\/b>|<strong>[\s\S]+?<\/strong>|<i>[\s\S]+?<\/i>|<em>[\s\S]+?<\/em>|<u>[\s\S]+?<\/u>|<ins>[\s\S]+?<\/ins>|<s>[\s\S]+?<\/s>|<del>[\s\S]+?<\/del>|<strike>[\s\S]+?<\/strike>|<br\s*\/?>|\[\^[^\]]+\]|(?<!\*)\*[^*\n]+\*(?!\*)|(?<!_)_[^_\n]+_(?!_)|(?<!~)~[^~\n]+~(?!~))/gi;
+    /(```[\s\S]*?```|\|\|[\s\S]+?\|\||<tg-spoiler>[\s\S]*?<\/tg-spoiler>|\$\$[\s\S]+?\$\$|\$[^$\n]+\$|`[^`\n]+`|<tg-button\b[^>]*>[\s\S]*?<\/tg-button>|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\*\*\*[^*\n]+\*\*\*|\*\*[\s\S]+?\*\*|__[\s\S]+?__|~~[\s\S]+?~~|<sup>[\s\S]+?<\/sup>|<sub>[\s\S]+?<\/sub>|<b>[\s\S]+?<\/b>|<strong>[\s\S]+?<\/strong>|<i>[\s\S]+?<\/i>|<em>[\s\S]+?<\/em>|<u>[\s\S]+?<\/u>|<ins>[\s\S]+?<\/ins>|<s>[\s\S]+?<\/s>|<del>[\s\S]+?<\/del>|<strike>[\s\S]+?<\/strike>|<br\s*\/?>|\[\^[^\]]+\]|(?<!\*)\*(?:[^*\n]|\[[^\]]*\]\([^)]+\)|<a\s+[^>]*>[\s\S]*?<\/a>)+\*(?!\*)|(?<!_)_(?:[^_\n]|\[[^\]]*\]\([^)]+\)|<a\s+[^>]*>[\s\S]*?<\/a>)+_(?!_)|(?<!~)~[^~\n]+~(?!~))/gi;
 
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -218,17 +224,21 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
     } else if (/^<a\s+/i.test(tok)) {
       const hm = tok.match(/^<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>$/i);
       if (hm) {
-        parts.push(
-          <a
-            key={k}
-            href={hm[1]}
-            target={hm[1].startsWith('#') ? undefined : '_blank'}
-            rel="noopener noreferrer"
-            className="text-sky-700 hover:text-pink-600 underline decoration-pink-400 font-semibold break-words"
-          >
-            {renderFormattedText(hm[2], isRich)}
-          </a>
-        );
+        if (isSafePreviewLinkUrl(hm[1])) {
+          parts.push(
+            <a
+              key={k}
+              href={hm[1]}
+              target={hm[1].startsWith('#') ? undefined : '_blank'}
+              rel="noopener noreferrer"
+              className="text-sky-700 hover:text-pink-600 underline decoration-pink-400 [font-weight:inherit] [font-style:inherit] break-words"
+            >
+              {renderFormattedText(hm[2], isRich)}
+            </a>
+          );
+        } else {
+          parts.push(<React.Fragment key={k}>{renderFormattedText(hm[2], isRich)}</React.Fragment>);
+        }
       } else {
         parts.push(tok);
       }
@@ -241,7 +251,7 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
             <CachedMediaImage
               src={imgUrl}
               alt={im[1] || 'Иллюстрация'}
-              className="w-auto max-w-full max-h-80 object-contain rounded-xl mx-auto"
+              className="w-auto h-auto max-w-full max-h-[68vh] object-contain rounded-xl mx-auto block"
             />
           </span>
         );
@@ -260,21 +270,31 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
         const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
         if (lm) {
           const [, label, href] = lm;
-          parts.push(
-            <a
-              key={k}
-              href={href}
-              target={href.startsWith('#') ? undefined : '_blank'}
-              rel="noopener noreferrer"
-              className="text-sky-700 hover:text-pink-600 underline decoration-pink-400 font-semibold break-words"
-            >
-              {renderFormattedText(label, isRich)}
-            </a>
-          );
+          if (isSafePreviewLinkUrl(href)) {
+            parts.push(
+              <a
+                key={k}
+                href={href}
+                target={href.startsWith('#') ? undefined : '_blank'}
+                rel="noopener noreferrer"
+                className="text-sky-700 hover:text-pink-600 underline decoration-pink-400 [font-weight:inherit] [font-style:inherit] break-words"
+              >
+                {renderFormattedText(label, isRich)}
+              </a>
+            );
+          } else {
+            parts.push(<React.Fragment key={k}>{renderFormattedText(label, isRich)}</React.Fragment>);
+          }
         } else {
           parts.push(tok);
         }
       }
+    } else if (tok.startsWith('***') && tok.endsWith('***') && tok.length > 6) {
+      parts.push(
+        <strong key={k} className="font-bold text-slate-950">
+          <em className="italic">{renderFormattedText(tok.slice(3, -3), isRich)}</em>
+        </strong>
+      );
     } else if ((tok.startsWith('**') && tok.endsWith('**')) || /^<(b|strong)>/i.test(tok)) {
       const inner = tok.startsWith('**')
         ? tok.slice(2, -2)
@@ -305,13 +325,13 @@ export function renderFormattedText(raw: string, isRich = true): React.ReactNode
     } else if (/^<sup>/i.test(tok)) {
       parts.push(
         <sup key={k} className="text-[14px] font-semibold">
-          {tok.replace(/^<sup>/i, '').replace(/<\/sup>$/i, '')}
+          {renderFormattedText(tok.replace(/^<sup>/i, '').replace(/<\/sup>$/i, ''), isRich)}
         </sup>
       );
     } else if (/^<sub>/i.test(tok)) {
       parts.push(
         <sub key={k} className="text-[14px] font-semibold">
-          {tok.replace(/^<sub>/i, '').replace(/<\/sub>$/i, '')}
+          {renderFormattedText(tok.replace(/^<sub>/i, '').replace(/<\/sub>$/i, ''), isRich)}
         </sub>
       );
     } else if (/^<br\s*\/?>$/i.test(tok)) {

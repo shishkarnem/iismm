@@ -24,6 +24,7 @@ import { Channel, UserAccount } from '../types';
 import ProfileHeader from '../components/ProfileHeader';
 import { ChannelBotAddWizard } from '../components/channels/ChannelBotAddWizard';
 import { ChannelBrandingEditor } from '../components/channels/ChannelBrandingEditor';
+import { VkChannelsToolbar } from '../components/channels/vk/VkChannelsToolbar';
 import { ChannelAvatarUploader } from '../components/selections/ChannelAvatarUploader';
 import { AutoGrowVoiceTextarea } from '../components/ui-kit/AutoGrowVoiceTextarea';
 import { usePricingConfig } from '../hooks/usePricingConfig';
@@ -383,6 +384,9 @@ export default function Channels({
           </button>
         </div>
       )}
+
+      {/* Compact VKontakte toolbar (mobile icons + desktop buttons) opening centered modals */}
+      <VkChannelsToolbar userId={activeUserId} />
 
       {/* Bot Connection + Immediate Post-Connect Avatar & 1-Iirka Description Editor */}
       <ChannelBotAddWizard

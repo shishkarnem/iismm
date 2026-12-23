@@ -945,22 +945,23 @@ async function bootstrap() {
       } else if (filePath.endsWith(".webmanifest")) {
         res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
         res.setHeader("Cache-Control", "public, max-age=86400");
+      } else if (filePath.includes(`${path.sep}social${path.sep}`)) {
+        res.setHeader("Cache-Control", "public, max-age=86400, must-revalidate");
       } else if (
         filePath.includes(`${path.sep}assets${path.sep}`) ||
         filePath.includes(`${path.sep}icons${path.sep}`) ||
         filePath.includes(`${path.sep}pwa${path.sep}`) ||
-        filePath.includes(`${path.sep}tiles${path.sep}`) ||
-        filePath.includes(`${path.sep}social${path.sep}`)
+        filePath.includes(`${path.sep}tiles${path.sep}`)
       ) {
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       }
     };
+    registerStaticCdnFallbackRoutes(app);
     for (const dir of [...distCandidates, ...publicCandidates]) {
       if (fs.existsSync(dir)) {
         app.use(express.static(dir, { setHeaders: staticHeadersHandler }));
       }
     }
-    registerStaticCdnFallbackRoutes(app);
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         return res.status(404).json({ error: "API route not found" });

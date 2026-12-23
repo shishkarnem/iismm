@@ -203,40 +203,7 @@ export function repairDanglingHtmlAnchors(text: string): string {
  * to readable sentence case while preserving short uppercase brand acronyms (IT, AI, HR, SMM, API, RSS).
  */
 export function normalizeExcessiveCyrillicCaps(text: string): string {
-  const input = String(text || '');
-  if (!input) return input;
-
-  const protectedSegs: string[] = [];
-  let work = input
-    .replace(/<[^>]+>/g, (m) => {
-      const idx = protectedSegs.length;
-      protectedSegs.push(m);
-      return `\uE001SEG${idx}\uE001`;
-    })
-    .replace(/(?:https?:\/\/|tg:\/\/)[^\s<>()"'\]]+/gi, (m) => {
-      const idx = protectedSegs.length;
-      protectedSegs.push(m);
-      return `\uE001SEG${idx}\uE001`;
-    });
-
-  // 2+ consecutive Cyrillic ALL CAPS words (>=3 letters each) -> Sentence case (Unicode boundaries)
-  work = work.replace(
-    /(^|[^\p{L}\p{N}_])([А-ЯЁ]{2,}(?:\s+[А-ЯЁ]{1,}){1,})(?=$|[^\p{L}\p{N}_])/gu,
-    (full, lead, phrase) => {
-      const words = phrase.split(/\s+/).filter(Boolean);
-      const longCapsWords = words.filter((w) => w.length >= 3);
-      if (longCapsWords.length < 2) return full;
-      const lower = phrase.toLowerCase();
-      return `${lead}${lower.charAt(0).toUpperCase()}${lower.slice(1)}`;
-    }
-  );
-
-  // Single long Cyrillic ALL CAPS words (>= 6 letters, not short acronyms)
-  work = work.replace(/(^|[^\p{L}\p{N}_])([А-ЯЁ]{6,})(?=$|[^\p{L}\p{N}_])/gu, (_, lead, word) => {
-    return `${lead}${word.charAt(0)}${word.slice(1).toLowerCase()}`;
-  });
-
-  return work.replace(/\uE001SEG(\d+)\uE001/g, (_, idx) => protectedSegs[Number(idx)] || '');
+  return String(text || '');
 }
 
 export function repairHyperlinksAndLinks(

@@ -43,6 +43,8 @@ export async function executeAiImageNode(params: {
     messageFormat?: 'v2' | 'rich' | 'auto';
   };
   onSubProgress?: (fraction: number, detail: string) => void;
+  onCardGenerated?: (generatedUrls: string[], cardIndex: number, totalCards: number, accumulatedCost: number) => void;
+  resumeGeneratedUrls?: string[];
   signal?: AbortSignal;
 }): Promise<{ output: Record<string, any>; message: string; actualCost: number }> {
   const {
@@ -54,6 +56,8 @@ export async function executeAiImageNode(params: {
     settings,
     scenarioMeta,
     onSubProgress,
+    onCardGenerated,
+    resumeGeneratedUrls,
     signal
   } = params;
 
@@ -75,7 +79,8 @@ export async function executeAiImageNode(params: {
   const resolvedRefs = resolveSourcePhotoReferencesForGeneration({
     genMode,
     config,
-    runningContext
+    runningContext,
+    userId: cleanUserId
   });
   const usedRefsSet = new Set<string>(resolvedRefs.referenceList);
 
@@ -155,12 +160,26 @@ export async function executeAiImageNode(params: {
       ? config.censorshipFallbackMode
       : 'stop_free';
 
-  const generatedList: string[] = [];
+  const cleanResumeUrls = Array.isArray(resumeGeneratedUrls)
+    ? resumeGeneratedUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
+    : [];
+  const generatedList: string[] =
+    batchCount > 1 && cleanResumeUrls.length > 0 && cleanResumeUrls.length < batchCount
+      ? [...cleanResumeUrls]
+      : [];
+  const resumedCount = generatedList.length;
   let actualTotalCost = 0;
   let fallbackUsedCount = 0;
   let skippedCensorshipCount = 0;
 
-  for (let i = 0; i < batchCount; i++) {
+  if (resumedCount > 0) {
+    onSubProgress?.(
+      Math.min(0.92, 0.2 + (resumedCount / batchCount) * 0.72),
+      `Продолжаем с кадра ${resumedCount + 1} из ${batchCount} (готовые кадры ${resumedCount} шт. сохранены)`
+    );
+  }
+
+  for (let i = resumedCount; i < batchCount; i++) {
     throwIfAborted(signal);
     onSubProgress?.(
       Math.min(0.92, 0.2 + (i / batchCount) * 0.72),
@@ -287,6 +306,9 @@ export async function executeAiImageNode(params: {
     if (frameUrl) {
       generatedList.push(frameUrl);
       actualTotalCost += frameCost;
+      try {
+        onCardGenerated?.([...generatedList], i + 1, batchCount, actualTotalCost);
+      } catch {}
       onSubProgress?.(
         Math.min(0.97, 0.2 + ((i + 1) / batchCount) * 0.75),
         `Готово кадров: ${i + 1} из ${batchCount}`

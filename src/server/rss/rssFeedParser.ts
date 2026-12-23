@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { assertSafeExternalUrl } from '../vk/media/vkVideoProbe';
 
 export interface ParsedRssItem {
   guid: string;
@@ -8,6 +9,16 @@ export interface ParsedRssItem {
   formattedHtml: string;
   formattedMarkdown: string;
   link: string;
+  canonicalUrl?: string;
+  discussionUrl?: string;
+  points?: number;
+  commentsCount?: number;
+  independentSourcesCount?: number;
+  sourceUrls?: string[];
+  updatedAtIso?: string;
+  videoLinks?: string[];
+  isFutureOrMissingDate?: boolean;
+  fromFeedHost?: string;
   pubDateIso: string;
   pubDateMs: number;
   hasPubDate: boolean;
@@ -23,10 +34,83 @@ export interface RssFeedFetchResult {
   feedUrl: string;
   feedTitle: string;
   notModified?: boolean;
+  cached?: boolean;
+  retryAfterMs?: number;
   etag?: string;
   lastModified?: string;
   items: ParsedRssItem[];
   error?: string;
+}
+
+interface RssFeedCacheEntry {
+  etag?: string; lastModified?: string; feedTitle: string;
+  items: ParsedRssItem[]; fetchedAtMs: number; retryUntilMs: number;
+}
+const rssConditionalCache = new Map<string, RssFeedCacheEntry>();
+function saveRssCacheEntry(url: string, entry: RssFeedCacheEntry) {
+  if (rssConditionalCache.size >= 200 && !rssConditionalCache.has(url)) {
+    const oldest = rssConditionalCache.keys().next().value;
+    if (oldest) rssConditionalCache.delete(oldest);
+  }
+  rssConditionalCache.set(url, entry);
+}
+function getNormalizedHost(rawUrl: string): string {
+  try { return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
+}
+export function canonicalizeArticleUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const u = new URL(trimmed); u.hash = '';
+    const drop = ['fbclid', 'yclid', 'gclid', 'ref', 'ref_src', 'mc_cid', 'mc_eid', 'igshid'];
+    Array.from(u.searchParams.keys()).forEach((k) => {
+      const kl = k.toLowerCase();
+      if (kl.startsWith('utm_') || drop.includes(kl)) u.searchParams.delete(k);
+    });
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (u.pathname.length > 1 && u.pathname.endsWith('/')) u.pathname = u.pathname.replace(/\/+$/, '');
+    return u.toString();
+  } catch { return trimmed.split('#')[0]; }
+}
+function extractVideoLinksFromContent(rawHtml: string, mediaUrls: string[]): string[] {
+  const found: string[] = [];
+  const push = (val?: string) => {
+    const clean = decodeXmlEntities(String(val || '')).trim();
+    if (clean && /^https?:\/\//i.test(clean) && !found.includes(clean)) found.push(clean);
+  };
+  for (const m of mediaUrls) if (/\.(?:mp4|webm|mov|m4v)(?:\?|$)/i.test(m)) push(m);
+  const decoded = decodeXmlEntities(String(rawHtml || ''));
+  const urlRx = /https?:\/\/[^\s"'<>)]+/gi;
+  let match: RegExpExecArray | null;
+  while ((match = urlRx.exec(decoded)) !== null) {
+    const cand = match[0].replace(/[.,;]+$/, '');
+    if (/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/|vimeo\.com\/\d+|\.(?:mp4|webm|mov|m4v)(?:\?|$))/i.test(cand)) {
+      push(cand); if (found.length >= 6) break;
+    }
+  }
+  return found;
+}
+function extractHnMetricsAndDiscussion(block: string, plainDesc: string, feedUrl: string): { points?: number; commentsCount?: number; discussionUrl?: string } {
+  const rawCommentsTag = extractTagInner(block, ['comments']);
+  const discussionUrl = /^https?:\/\//i.test(rawCommentsTag) ? rawCommentsTag : undefined;
+  const isHn = /hnrss\.org|news\.ycombinator\.com/i.test(feedUrl) || Boolean(discussionUrl && /news\.ycombinator\.com/i.test(discussionUrl));
+  if (!isHn) return { discussionUrl };
+  const rawPts = plainDesc.match(/Points:\s*(\d+)/i);
+  const rawCnt = plainDesc.match(/#\s*Comments:\s*(\d+)/i);
+  const points = rawPts ? Number(rawPts[1]) : undefined;
+  const commentsCount = rawCnt ? Number(rawCnt[1]) : undefined;
+  return {
+    points: Number.isFinite(points) ? points : undefined,
+    commentsCount: Number.isFinite(commentsCount) ? commentsCount : undefined,
+    discussionUrl
+  };
+}
+function parseRetryAfterMs(headerVal: string | null): number {
+  if (!headerVal) return 60_000;
+  const trimmed = headerVal.trim(); const secs = Number(trimmed);
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(30 * 60_000, Math.max(5_000, secs * 1000));
+  const dateMs = Date.parse(trimmed);
+  return Number.isFinite(dateMs) ? Math.min(30 * 60_000, Math.max(5_000, dateMs - Date.now())) : 60_000;
 }
 
 function decodeXmlEntities(input: string): string {
@@ -331,14 +415,21 @@ export function parseRssXmlString(xml: string, feedUrl: string): { feedTitle: st
     const formattedHtml = htmlToTelegramHtml(rawContent) || plainDescription;
     const formattedMarkdown = htmlToRichMarkdown(rawContent) || plainDescription;
     const link = isAtom ? extractAtomLink(block) : extractTagInner(block, ['link', 'guid']);
+    const canonicalUrl = canonicalizeArticleUrl(link);
     const rawGuid = extractTagInner(block, ['guid', 'id']) || link || `${feedUrl}:${title}`;
-    const rawDate = extractTagInner(block, ['pubDate', 'dc:date', 'published', 'updated']);
-    const { pubDateMs, pubDateIso, hasPubDate } = parseRssPubDateMs(rawDate);
+    const rawPubDate = extractTagInner(block, ['pubDate', 'dc:date', 'published']);
+    const rawUpdatedDate = extractTagInner(block, ['updated', 'atom:updated']);
+    const { pubDateMs, pubDateIso, hasPubDate } = parseRssPubDateMs(rawPubDate);
+    const updatedParsed = rawUpdatedDate ? parseRssPubDateMs(rawUpdatedDate) : null;
+    const isFutureOrMissingDate = !hasPubDate || pubDateMs > Date.now() + 5 * 60 * 1000;
     const author = stripHtmlToReadableText(
       extractTagInner(block, ['dc:creator', 'author', 'name'])
     );
     const categories = extractAllTagInners(block, 'category');
     const mediaUrls = extractMediaUrlsFromItemBlock(block, rawContent);
+    const videoLinks = extractVideoLinksFromContent(rawContent, mediaUrls);
+    const hn = extractHnMetricsAndDiscussion(block, plainDescription, feedUrl);
+    const fromFeedHost = getNormalizedHost(feedUrl);
 
     if (!title && !plainDescription && mediaUrls.length === 0) continue;
 
@@ -353,6 +444,16 @@ export function parseRssXmlString(xml: string, feedUrl: string): { feedTitle: st
       formattedHtml,
       formattedMarkdown,
       link,
+      canonicalUrl: canonicalUrl || undefined,
+      discussionUrl: hn.discussionUrl,
+      points: hn.points,
+      commentsCount: hn.commentsCount,
+      independentSourcesCount: 1,
+      sourceUrls: canonicalUrl ? [canonicalUrl] : link ? [link] : [],
+      updatedAtIso: updatedParsed?.hasPubDate ? updatedParsed.pubDateIso : undefined,
+      videoLinks: videoLinks.length > 0 ? videoLinks : undefined,
+      isFutureOrMissingDate,
+      fromFeedHost,
       pubDateIso,
       pubDateMs,
       hasPubDate,
@@ -374,8 +475,39 @@ export async function fetchSingleRssFeed(
   options?: { etag?: string; lastModified?: string; timeoutMs?: number }
 ): Promise<RssFeedFetchResult> {
   const cleanUrl = String(feedUrl || '').trim();
-  if (!/^https?:\/\//i.test(cleanUrl)) {
-    return { feedUrl: cleanUrl, feedTitle: cleanUrl, items: [], error: 'Некорректная ссылка Rss' };
+  try {
+    assertSafeExternalUrl(cleanUrl);
+  } catch (err: any) {
+    return {
+      feedUrl: cleanUrl,
+      feedTitle: cleanUrl,
+      items: [],
+      error: err?.message || 'Некорректная или небезопасная ссылка Rss'
+    };
+  }
+
+  const cached = rssConditionalCache.get(cleanUrl);
+  const nowMs = Date.now();
+  if (cached && cached.retryUntilMs > nowMs) {
+    const waitMs = cached.retryUntilMs - nowMs;
+    if (cached.items.length > 0) {
+      return {
+        feedUrl: cleanUrl,
+        feedTitle: cached.feedTitle,
+        cached: true,
+        retryAfterMs: waitMs,
+        etag: cached.etag,
+        lastModified: cached.lastModified,
+        items: cached.items
+      };
+    }
+    return {
+      feedUrl: cleanUrl,
+      feedTitle: cached.feedTitle,
+      retryAfterMs: waitMs,
+      items: [],
+      error: `Источник ограничил частоту запросов (HTTP 429, повтор через ${Math.ceil(waitMs / 1000)} с.)`
+    };
   }
 
   try {
@@ -383,8 +515,10 @@ export async function fetchSingleRssFeed(
       'User-Agent': 'Mozilla/5.0 (compatible; FeedReader/1.0; +https://iismm.ru)',
       Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
     };
-    if (options?.etag) headers['If-None-Match'] = options.etag;
-    if (options?.lastModified) headers['If-Modified-Since'] = options.lastModified;
+    const effEtag = options?.etag || cached?.etag;
+    const effLastMod = options?.lastModified || cached?.lastModified;
+    if (effEtag) headers['If-None-Match'] = effEtag;
+    if (effLastMod) headers['If-Modified-Since'] = effLastMod;
 
     const res = await fetch(cleanUrl, {
       method: 'GET',
@@ -396,11 +530,42 @@ export async function fetchSingleRssFeed(
     if (res.status === 304) {
       return {
         feedUrl: cleanUrl,
-        feedTitle: cleanUrl,
+        feedTitle: cached?.feedTitle || cleanUrl,
         notModified: true,
-        etag: options?.etag,
-        lastModified: options?.lastModified,
-        items: []
+        cached: Boolean(cached?.items.length),
+        etag: effEtag,
+        lastModified: effLastMod,
+        items: cached?.items || []
+      };
+    }
+
+    if (res.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+      saveRssCacheEntry(cleanUrl, {
+        etag: cached?.etag,
+        lastModified: cached?.lastModified,
+        feedTitle: cached?.feedTitle || cleanUrl,
+        items: cached?.items || [],
+        fetchedAtMs: cached?.fetchedAtMs || nowMs,
+        retryUntilMs: nowMs + retryAfterMs
+      });
+      if (cached && cached.items.length > 0) {
+        return {
+          feedUrl: cleanUrl,
+          feedTitle: cached.feedTitle,
+          cached: true,
+          retryAfterMs,
+          etag: cached.etag,
+          lastModified: cached.lastModified,
+          items: cached.items
+        };
+      }
+      return {
+        feedUrl: cleanUrl,
+        feedTitle: cleanUrl,
+        retryAfterMs,
+        items: [],
+        error: `Сервер вернул HTTP 429 (повтор через ${Math.ceil(retryAfterMs / 1000)} с.)`
       };
     }
 
@@ -415,14 +580,34 @@ export async function fetchSingleRssFeed(
 
     const xml = await res.text();
     const parsed = parseRssXmlString(xml, cleanUrl);
+    const etag = res.headers.get('etag') || undefined;
+    const lastModified = res.headers.get('last-modified') || undefined;
+    saveRssCacheEntry(cleanUrl, {
+      etag,
+      lastModified,
+      feedTitle: parsed.feedTitle,
+      items: parsed.items,
+      fetchedAtMs: nowMs,
+      retryUntilMs: 0
+    });
     return {
       feedUrl: cleanUrl,
       feedTitle: parsed.feedTitle,
-      etag: res.headers.get('etag') || undefined,
-      lastModified: res.headers.get('last-modified') || undefined,
+      etag,
+      lastModified,
       items: parsed.items
     };
   } catch (err: any) {
+    if (cached && cached.items.length > 0) {
+      return {
+        feedUrl: cleanUrl,
+        feedTitle: cached.feedTitle,
+        cached: true,
+        etag: cached.etag,
+        lastModified: cached.lastModified,
+        items: cached.items
+      };
+    }
     return {
       feedUrl: cleanUrl,
       feedTitle: cleanUrl,
@@ -435,28 +620,113 @@ export async function fetchSingleRssFeed(
 export async function fetchAndMergeRssFeeds(urls: string[]): Promise<{
   items: ParsedRssItem[];
   feedErrors: Array<{ url: string; error: string }>;
-  feedsMeta: Array<{ url: string; title: string; count: number }>;
+  feedsMeta: Array<{ url: string; title: string; count: number; notModified?: boolean; cached?: boolean }>;
+  notModifiedCount: number;
+  respondedCount: number;
+  totalFeeds: number;
+  totalRawCount: number;
 }> {
   const cleanUrls = Array.from(
     new Set(urls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u)))
-  ).slice(0, 10);
+  ).slice(0, 20);
 
   const results = await Promise.all(cleanUrls.map((u) => fetchSingleRssFeed(u)));
-  const allItems: ParsedRssItem[] = [];
+  const rawItems: ParsedRssItem[] = [];
   const feedErrors: Array<{ url: string; error: string }> = [];
-  const feedsMeta: Array<{ url: string; title: string; count: number }> = [];
+  const feedsMeta: Array<{ url: string; title: string; count: number; notModified?: boolean; cached?: boolean }> = [];
+  let notModifiedCount = 0;
 
   for (const r of results) {
     if (r.error) {
       feedErrors.push({ url: r.feedUrl, error: r.error });
     } else {
-      feedsMeta.push({ url: r.feedUrl, title: r.feedTitle, count: r.items.length });
-      allItems.push(...r.items);
+      if (r.notModified) notModifiedCount += 1;
+      feedsMeta.push({
+        url: r.feedUrl,
+        title: r.feedTitle,
+        count: r.items.length,
+        ...(r.notModified ? { notModified: true } : {}),
+        ...(r.cached ? { cached: true } : {})
+      });
+      rawItems.push(...r.items);
     }
   }
 
-  allItems.sort((a, b) => b.pubDateMs - a.pubDateMs);
-  return { items: allItems, feedErrors, feedsMeta };
+  // Cross-feed deduplication by canonical URL (or contentHash fallback), merging independent source hosts
+  // For Hacker News feeds (frontpage + newest), count hnrss.org as one host and prefer frontpage metrics
+  const dedupMap = new Map<string, ParsedRssItem & { _sourceHosts: Set<string>; _isHnFrontpage: boolean }>();
+  for (const it of rawItems) {
+    const key = it.canonicalUrl || it.discussionUrl || it.contentHash;
+    const isFrontpage = /hnrss\.org\/frontpage/i.test(it.feedUrl);
+    const hostKey = /hnrss\.org/i.test(it.feedUrl)
+      ? 'hnrss.org'
+      : it.fromFeedHost || getNormalizedHost(it.feedUrl) || getNormalizedHost(it.link);
+
+    const existing = dedupMap.get(key);
+    if (!existing) {
+      const hosts = new Set<string>();
+      if (hostKey) hosts.add(hostKey);
+      dedupMap.set(key, {
+        ...it,
+        sourceUrls: Array.from(new Set([...(it.sourceUrls || []), ...(it.link ? [it.link] : [])])),
+        _sourceHosts: hosts,
+        _isHnFrontpage: isFrontpage
+      });
+      continue;
+    }
+
+    if (hostKey) existing._sourceHosts.add(hostKey);
+    existing.independentSourcesCount = existing._sourceHosts.size;
+    existing.sourceUrls = Array.from(
+      new Set([...(existing.sourceUrls || []), ...(it.sourceUrls || []), ...(it.link ? [it.link] : [])])
+    ).slice(0, 8);
+    if (it.videoLinks?.length) {
+      existing.videoLinks = Array.from(new Set([...(existing.videoLinks || []), ...it.videoLinks])).slice(0, 6);
+    }
+    if (it.mediaUrls?.length) {
+      existing.mediaUrls = Array.from(new Set([...(existing.mediaUrls || []), ...it.mediaUrls])).slice(0, 10);
+    }
+    if ((it.plainDescription || '').length > (existing.plainDescription || '').length) {
+      existing.description = it.description;
+      existing.plainDescription = it.plainDescription;
+      existing.formattedHtml = it.formattedHtml;
+      existing.formattedMarkdown = it.formattedMarkdown;
+    }
+    if (isFrontpage && !existing._isHnFrontpage) {
+      if (it.points !== undefined) existing.points = it.points;
+      if (it.commentsCount !== undefined) existing.commentsCount = it.commentsCount;
+      if (it.discussionUrl) existing.discussionUrl = it.discussionUrl;
+      existing._isHnFrontpage = true;
+    } else if (!existing._isHnFrontpage) {
+      if (existing.points === undefined && it.points !== undefined) existing.points = it.points;
+      if (existing.commentsCount === undefined && it.commentsCount !== undefined) {
+        existing.commentsCount = it.commentsCount;
+      }
+      if (!existing.discussionUrl && it.discussionUrl) existing.discussionUrl = it.discussionUrl;
+    }
+    if (!existing.hasPubDate && it.hasPubDate) {
+      existing.hasPubDate = it.hasPubDate;
+      existing.pubDateMs = it.pubDateMs;
+      existing.pubDateIso = it.pubDateIso;
+      existing.isFutureOrMissingDate = it.isFutureOrMissingDate;
+    }
+  }
+
+  const allItems: ParsedRssItem[] = Array.from(dedupMap.values()).map(({ _sourceHosts, _isHnFrontpage, ...rest }) => ({
+    ...rest,
+    independentSourcesCount: Math.max(1, _sourceHosts.size)
+  }));
+  allItems.sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
+
+  return {
+    items: allItems,
+    feedErrors,
+    feedsMeta,
+    notModifiedCount,
+    respondedCount: feedsMeta.length,
+    totalFeeds: cleanUrls.length,
+    totalRawCount: rawItems.length
+  };
 }
 
 function collectJsonLdArticleStrings(node: any, out: { body: string[]; desc: string[] }) {
@@ -618,6 +888,7 @@ export async function enrichSparseRssItemFromLink(
   if (currentPlain.length >= 420 && !looksTruncated && !needsMoreMedia) return item;
 
   try {
+    assertSafeExternalUrl(item.link);
     const res = await fetch(item.link, {
       method: 'GET',
       headers: {

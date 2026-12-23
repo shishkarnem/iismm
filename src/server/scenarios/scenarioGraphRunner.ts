@@ -150,6 +150,8 @@ export async function executeSingleScenarioNode(params: {
     messageFormat?: 'v2' | 'rich' | 'auto';
   };
   onSubProgress?: (fraction: number, detail: string) => void;
+  onCardGenerated?: (generatedUrls: string[], cardIndex: number, totalCards: number, accumulatedCost: number) => void;
+  resumeGeneratedUrls?: string[];
   signal?: AbortSignal;
 }): Promise<{
   output: Record<string, any>;
@@ -170,6 +172,8 @@ export async function executeSingleScenarioNode(params: {
     runStartedAt,
     scenarioMeta,
     onSubProgress,
+    onCardGenerated,
+    resumeGeneratedUrls,
     signal
   } = params;
   throwIfAborted(signal);
@@ -586,6 +590,8 @@ export async function executeSingleScenarioNode(params: {
       settings,
       scenarioMeta,
       onSubProgress,
+      onCardGenerated,
+      resumeGeneratedUrls,
       signal
     });
   }

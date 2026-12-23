@@ -175,6 +175,7 @@ export function createUnbufferedStreamWriter(res: Response, scenarioId?: string)
     if (scenarioId) {
       applyEventToLiveScenarioRun(scenarioId, evt);
     }
+    if (res.writableEnded || res.destroyed) return;
     try {
       res.write(`${JSON.stringify(evt)}${padding}\n`);
       if (typeof (res as any).flush === 'function') {

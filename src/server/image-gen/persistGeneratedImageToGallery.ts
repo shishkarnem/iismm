@@ -1,4 +1,3 @@
-import FormData from 'form-data';
 import {
   getPgDB,
   normalizeUserId,
@@ -8,8 +7,19 @@ import {
 } from '../db/postgres';
 import { registerFileInStorage } from '../db/filesTable';
 import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
+import { uploadBufferToProTalkTgf as uploadBufferToTgfClient } from '../pg/client/tgfUploadClient';
+import { assertSafeExternalUrl } from '../vk/media/vkVideoProbe';
+import { isTemporaryS3Url } from '../media/s3TtlClient';
 
 const DEFAULT_TGF_UPLOAD_TOKEN = DEFAULT_TOKEN;
+const MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB database/Telegram limit
+
+export function isPermanentProTalkTgfUrl(rawUrl: unknown): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  if (isTemporaryS3Url(clean)) return false;
+  return /^https?:\/\/file\.pro-talk\.ru\/tgf\/[A-Za-z0-9._-]+/i.test(clean);
+}
 
 export function formatImageLogChatId(fnNumber: number | string, rawUserId?: string | number): string {
   const cleanFn = Number(fnNumber) || 829;
@@ -40,41 +50,123 @@ function resolveMimeAndExt(mimeHint?: string, urlHint?: string): { mimeType: str
   return { mimeType: 'image/png', ext: 'png' };
 }
 
-async function uploadBufferToProTalkTgf(buffer: Buffer, filename: string, mimeType: string): Promise<string> {
+async function uploadBufferToPermanentTgf(
+  buffer: Buffer,
+  filename: string,
+  mimeType: string
+): Promise<string> {
+  const token = getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const uploaded = await uploadBufferToTgfClient({
+        buffer,
+        filename,
+        mimeType,
+        uploadToken: token,
+        preserveAlpha: true
+      });
+      const canonical = normalizeProTalkMediaUrl(uploaded.url);
+      if (isPermanentProTalkTgfUrl(canonical)) {
+        return canonical;
+      }
+    } catch (err: any) {
+      console.warn(
+        `[persistGeneratedImageToGallery] TGF upload attempt ${attempt}/2 failed:`,
+        err?.message || err
+      );
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
+    }
+  }
+  return '';
+}
+
+async function mirrorRemoteUrlViaTgfIngest(sourceUrl: string): Promise<string> {
   try {
-    const formData = new FormData();
-    formData.append('file', buffer, {
-      filename,
-      contentType: mimeType
-    });
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const parsed = assertSafeExternalUrl(sourceUrl);
+    const token = getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN);
     const response = await fetch('https://file.pro-talk.ru/tgf', {
       method: 'POST',
       headers: {
-        'X-Upload-Token': getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN),
+        'X-Upload-Token': token,
         'X-Preserve-Alpha': 'true',
-        ...formData.getHeaders()
+        'Content-Type': 'application/x-www-form-urlencoded'
       },
-      body: formData.getBuffer() as any,
-      signal: controller.signal
+      body: new URLSearchParams({ url: parsed.toString() }).toString(),
+      signal: AbortSignal.timeout(30_000)
     });
-    clearTimeout(timeoutId);
-    if (response.ok) {
-      const resText = await response.text();
-      try {
-        const parsed = JSON.parse(resText);
-        const url = parsed?.url || parsed?.link || (typeof parsed === 'string' ? parsed : '');
-        if (url && /^https?:\/\//i.test(url)) return url.trim();
-      } catch {
-        const trimmed = resText.trim().replace(/^["']|["']$/g, '');
-        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (!response.ok) return '';
+    const resText = await response.text();
+    let candidate = '';
+    try {
+      const parsedJson = JSON.parse(resText);
+      candidate = String(
+        parsedJson?.url || parsedJson?.file_url || parsedJson?.link || parsedJson?.data?.url || ''
+      ).trim();
+    } catch {
+      candidate = resText.trim().replace(/^["']|["']$/g, '');
+    }
+    const canonical = normalizeProTalkMediaUrl(candidate);
+    return isPermanentProTalkTgfUrl(canonical) ? canonical : '';
+  } catch (err: any) {
+    console.warn('[persistGeneratedImageToGallery] TGF URL-ingest fallback failed:', err?.message || err);
+    return '';
+  }
+}
+
+async function downloadRemoteImageSafely(remoteUrl: string): Promise<{
+  buffer: Buffer;
+  contentType: string;
+} | null> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const parsed = assertSafeExternalUrl(remoteUrl);
+      const dlRes = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        },
+        signal: AbortSignal.timeout(30_000)
+      });
+      if (!dlRes.ok) {
+        if (attempt === 1 && (dlRes.status >= 500 || dlRes.status === 429)) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        return null;
+      }
+      if (dlRes.url) {
+        assertSafeExternalUrl(dlRes.url);
+      }
+      const declaredLen = Number(dlRes.headers.get('content-length') || 0);
+      if (declaredLen > MAX_GENERATED_IMAGE_BYTES) {
+        console.warn('[persistGeneratedImageToGallery] Image exceeds 20 MB limit:', declaredLen);
+        return null;
+      }
+      const contentType = (dlRes.headers.get('content-type') || '').toLowerCase();
+      if (contentType && !contentType.startsWith('image/') && !contentType.includes('octet-stream')) {
+        console.warn('[persistGeneratedImageToGallery] Unexpected non-image content-type:', contentType);
+        return null;
+      }
+      const arrBuf = await dlRes.arrayBuffer();
+      const buffer = Buffer.from(arrBuf);
+      if (buffer.length === 0 || buffer.length > MAX_GENERATED_IMAGE_BYTES) {
+        return null;
+      }
+      return { buffer, contentType };
+    } catch (err: any) {
+      console.warn(
+        `[persistGeneratedImageToGallery] Download attempt ${attempt}/2 failed:`,
+        err?.message || err
+      );
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 800));
       }
     }
-  } catch {
-    // Fallback to local / original URL
   }
-  return '';
+  return null;
 }
 
 export interface PersistGeneratedImageParams {
@@ -93,18 +185,21 @@ export interface PersistGeneratedImageResult {
   publicUrl: string;
   galleryShortUrl?: string;
   fileId?: number;
+  isPermanent?: boolean;
 }
 
 /**
- * Saves every AI-generated image (787 Free, 621 Grok, 826 Flux, 791 GPT, 818 Muse) to disk/TGF and registers it
- * in the generating user's personal gallery (`file_storage` + `files` + folder «Картинки»).
+ * Downloads every AI-generated image (829, 787 Free, 621 Grok, 826 Flux, 791 GPT, 818 Muse),
+ * including temporary ProTalk S3 (/s3f/) links, external CDN URLs, and base64 data URIs,
+ * uploads it permanently to ProTalk TGF storage (https://file.pro-talk.ru/tgf/...),
+ * and registers the permanent URL in `file_storage` + `files` (folder «Картинки»).
  */
 export async function persistGeneratedImageToGallery(
   params: PersistGeneratedImageParams
 ): Promise<PersistGeneratedImageResult> {
   const rawImageUrl = String(params.imageUrl || '').trim();
   if (!rawImageUrl) {
-    return { publicUrl: '' };
+    return { publicUrl: '', isPermanent: false };
   }
 
   const cleanUid = normalizeUserId(params.userId || '16926299042');
@@ -115,15 +210,18 @@ export async function persistGeneratedImageToGallery(
   const fallbackHost = (process.env.APP_URL || 'https://iismm.ru')
     .replace(/^https?:\/\//i, '')
     .replace(/\/+$/, '');
-  const resolvedHost = params.hostProtocol?.host && !params.hostProtocol.host.includes('localhost')
-    ? params.hostProtocol.host
-    : (params.hostProtocol?.host || fallbackHost || 'iismm.ru');
-  const resolvedProtocol = params.hostProtocol?.protocol || (resolvedHost.includes('localhost') ? 'http' : 'https');
+  const resolvedHost =
+    params.hostProtocol?.host && !params.hostProtocol.host.includes('localhost')
+      ? params.hostProtocol.host
+      : params.hostProtocol?.host || fallbackHost || 'iismm.ru';
+  const resolvedProtocol =
+    params.hostProtocol?.protocol || (resolvedHost.includes('localhost') ? 'http' : 'https');
 
   let finalPublicUrl = rawImageUrl;
   let detectedMime = params.mimeTypeHint || 'image/png';
   let detectedSize = 0;
   let filename = `ai_${fnNum}_${stamp}_${rand}.png`;
+  let isPermanent = false;
 
   try {
     // Case 1: Base64 data URI (e.g. function 787 with response_format = b64_json)
@@ -135,48 +233,86 @@ export async function persistGeneratedImageToGallery(
       const buf = Buffer.from(dataMatch[2], 'base64');
       detectedSize = buf.length;
 
-      let tgfUrl = await uploadBufferToProTalkTgf(buf, filename, mimeType);
-      if (!tgfUrl) {
-        await new Promise((r) => setTimeout(r, 600));
-        tgfUrl = await uploadBufferToProTalkTgf(buf, filename, mimeType);
-      }
+      const tgfUrl = await uploadBufferToPermanentTgf(buf, filename, mimeType);
       if (tgfUrl) {
-        finalPublicUrl = normalizeProTalkMediaUrl(tgfUrl);
+        finalPublicUrl = tgfUrl;
+        isPermanent = true;
+      } else {
+        throw new Error('Не удалось сохранить сгенерированное изображение в постоянное хранилище.');
       }
     } else if (/^https?:\/\//i.test(rawImageUrl)) {
-      // Case 2: Remote HTTP(S) URL (functions 791, 826, 621, 818, or 787 URL mode)
-      const { mimeType, ext } = resolveMimeAndExt(params.mimeTypeHint, rawImageUrl);
+      // Case 2: Remote HTTP(S) URL (including temporary https://file.pro-talk.ru/s3f/...!)
+      const normalizedCandidate = normalizeProTalkMediaUrl(rawImageUrl);
+      const { mimeType, ext } = resolveMimeAndExt(params.mimeTypeHint, normalizedCandidate);
       detectedMime = mimeType;
       filename = `ai_${fnNum}_${stamp}_${rand}.${ext}`;
-      finalPublicUrl = normalizeProTalkMediaUrl(rawImageUrl);
+      finalPublicUrl = normalizedCandidate;
 
-      // Measure fileSize and mirror any temporary external CDN URL to ProTalk TGF
-      try {
-        const dlController = new AbortController();
-        const dlTimeout = setTimeout(() => dlController.abort(), 9000);
-        const dlRes = await fetch(finalPublicUrl, { signal: dlController.signal });
-        clearTimeout(dlTimeout);
-        if (dlRes.ok) {
-          const contentType = dlRes.headers.get('content-type') || mimeType;
-          const resolved = resolveMimeAndExt(contentType, finalPublicUrl);
-          detectedMime = resolved.mimeType;
-          filename = `ai_${fnNum}_${stamp}_${rand}.${resolved.ext}`;
-          const arrBuf = await dlRes.arrayBuffer();
-          const buf = Buffer.from(arrBuf);
-          detectedSize = buf.length;
-
-          if (!finalPublicUrl.includes('pro-talk.ru')) {
-            const mirrored = await uploadBufferToProTalkTgf(buf, filename, detectedMime);
-            if (mirrored) {
-              finalPublicUrl = normalizeProTalkMediaUrl(mirrored);
+      if (isPermanentProTalkTgfUrl(normalizedCandidate)) {
+        // Already on permanent /tgf/ storage — only check file size optionally
+        isPermanent = true;
+        try {
+          const parsed = assertSafeExternalUrl(normalizedCandidate);
+          const headRes = await fetch(parsed.toString(), {
+            method: 'HEAD',
+            signal: AbortSignal.timeout(8000)
+          });
+          if (headRes.ok) {
+            const len = Number(headRes.headers.get('content-length') || 0);
+            if (len > 0) detectedSize = len;
+            const ct = headRes.headers.get('content-type');
+            if (ct) {
+              const resolved = resolveMimeAndExt(ct, normalizedCandidate);
+              detectedMime = resolved.mimeType;
+              filename = `ai_${fnNum}_${stamp}_${rand}.${resolved.ext}`;
             }
           }
+        } catch {}
+      } else {
+        // Temporary URL (/s3f/, filestore, or external AI CDN) — download & re-upload to permanent /tgf/
+        const downloaded = await downloadRemoteImageSafely(normalizedCandidate);
+        if (downloaded) {
+          const resolved = resolveMimeAndExt(downloaded.contentType || mimeType, normalizedCandidate);
+          detectedMime = resolved.mimeType;
+          filename = `ai_${fnNum}_${stamp}_${rand}.${resolved.ext}`;
+          detectedSize = downloaded.buffer.length;
+
+          const mirrored = await uploadBufferToPermanentTgf(
+            downloaded.buffer,
+            filename,
+            detectedMime
+          );
+          if (mirrored) {
+            finalPublicUrl = mirrored;
+            isPermanent = true;
+          }
         }
-      } catch {
-        // Keep normalized rawImageUrl if remote download times out
+
+        // Secondary fallback: ask ProTalk TGF server to fetch & persist the URL directly
+        if (!isPermanent) {
+          const ingestUrl = await mirrorRemoteUrlViaTgfIngest(normalizedCandidate);
+          if (ingestUrl) {
+            finalPublicUrl = ingestUrl;
+            isPermanent = true;
+          }
+        }
       }
     } else if (rawImageUrl.startsWith('/')) {
-      finalPublicUrl = normalizeProTalkMediaUrl(rawImageUrl) || `${resolvedProtocol}://${resolvedHost}${rawImageUrl}`;
+      finalPublicUrl =
+        normalizeProTalkMediaUrl(rawImageUrl) || `${resolvedProtocol}://${resolvedHost}${rawImageUrl}`;
+      isPermanent = isPermanentProTalkTgfUrl(finalPublicUrl);
+    }
+
+    // Never register temporary /s3f/ URLs or raw data URIs as permanent records in file_storage/files
+    if (!finalPublicUrl || isTemporaryS3Url(finalPublicUrl) || /^data:/i.test(finalPublicUrl)) {
+      console.warn(
+        `[persistGeneratedImageToGallery] Skipped registering non-permanent URL for fn=${fnNum}:`,
+        finalPublicUrl.slice(0, 120)
+      );
+      return {
+        publicUrl: finalPublicUrl,
+        isPermanent: false
+      };
     }
 
     const pgDb = await getPgDB();
@@ -193,10 +329,11 @@ export async function persistGeneratedImageToGallery(
     return {
       publicUrl: finalPublicUrl,
       galleryShortUrl: record?.short_url,
-      fileId: record?.id
+      fileId: record?.id,
+      isPermanent: true
     };
   } catch (err: any) {
     console.warn('[persistGeneratedImageToGallery] Warning:', err?.message || err);
-    return { publicUrl: finalPublicUrl };
+    return { publicUrl: finalPublicUrl, isPermanent };
   }
 }

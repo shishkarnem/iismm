@@ -240,6 +240,66 @@ export async function runFullScenarioGraphExecution(
   let totalChargedCost = 0;
   let deliveryError: string | null = null;
 
+  const isAutoRun = Boolean(cronMeta?.scheduledSlotKey || cronMeta?.initialContext?.rssPreparedByPoller);
+  const existingTestResults: Record<string, ScenarioNodeTestRecord> =
+    scenario.testResults && typeof scenario.testResults === 'object' ? scenario.testResults : {};
+  const resumeCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+  const isFreshRec = (rec?: ScenarioNodeTestRecord) => {
+    if (!rec?.testedAt) return false;
+    const ts = Date.parse(rec.testedAt);
+    return Number.isFinite(ts) && ts >= resumeCutoffMs;
+  };
+  const canResumeInterruptedRun =
+    !isAutoRun &&
+    scenario.lastStatus === 'failed' &&
+    Boolean(scenario.lastRunAt && Date.parse(scenario.lastRunAt) >= resumeCutoffMs);
+  const lastRunMs = scenario.lastRunAt ? Date.parse(scenario.lastRunAt) : 0;
+  const neverSkipTypes = new Set(['publish_post', 'publish_telegram', 'save_draft', 'notify_author']);
+  let resumeBroken = false;
+
+  const hydrateContextFromSavedOutput = (saved: Record<string, any>, nodeType: string) => {
+    if (!saved || typeof saved !== 'object') return;
+    if (saved.topic) runningContext.topic = saved.topic;
+    if (saved.title) runningContext.title = saved.title;
+    if (saved.category) runningContext.category = saved.category;
+    if (saved.text) runningContext.text = saved.text;
+    if (saved.parsedText) {
+      runningContext.parsedText = saved.parsedText;
+      if (!runningContext.text) runningContext.text = saved.parsedText;
+    }
+    if (saved.sourceUrl) runningContext.sourceUrl = saved.sourceUrl;
+    if (saved.postUrl) runningContext.postUrl = saved.postUrl;
+    if (nodeType === 'trigger_rss_feed') runningContext.parsedFromRssFeed = true;
+    if (saved.detectedFormat) runningContext.detectedFormat = saved.detectedFormat;
+    if (saved.imagePrompt || saved.prompt) {
+      runningContext.imagePrompt = saved.imagePrompt || saved.prompt;
+    }
+    if (saved.imageUrl) runningContext.imageUrl = saved.imageUrl;
+    if (Array.isArray(saved.imageUrls) && saved.imageUrls.length > 0) {
+      runningContext.imageUrls = saved.imageUrls;
+    } else if (Array.isArray(saved.attachmentUrls) && saved.attachmentUrls.length > 0) {
+      runningContext.imageUrls = saved.attachmentUrls;
+      runningContext.attachmentUrls = saved.attachmentUrls;
+    }
+    if (Array.isArray(saved.generatedImageUrls) && saved.generatedImageUrls.length > 0) {
+      runningContext.generatedImageUrls = saved.generatedImageUrls;
+    }
+    if (Array.isArray(saved.mediaItems) && saved.mediaItems.length > 0) {
+      runningContext.mediaItems = saved.mediaItems;
+    }
+    if (Array.isArray(saved.parts) && saved.parts.length > 0) {
+      runningContext.parts = saved.parts;
+    }
+    if (saved.mediaType) runningContext.mediaType = saved.mediaType;
+    if (saved.attachmentType) runningContext.attachmentType = saved.attachmentType;
+    if (saved.signature) runningContext.signature = saved.signature;
+    if (saved.inlineButtons) runningContext.inlineButtons = saved.inlineButtons;
+    if (saved.outputFormatMode) runningContext.targetFormatOverride = saved.outputFormatMode;
+    if (saved.targetFormatOverride) runningContext.targetFormatOverride = saved.targetFormatOverride;
+    if (saved.messageFormat) runningContext.messageFormat = saved.messageFormat;
+    if (saved.richAssembled) runningContext.richAssembled = true;
+  };
+
   const totalSteps = Math.max(1, activeNodes.length);
   let completedOrSkippedCount = 0;
   let highestPct = 2;
@@ -265,6 +325,58 @@ export async function runFullScenarioGraphExecution(
   const runAndRecordNode = async (node: any, stepIdx: number, edgesForStep: any[]) => {
     throwIfAborted(signal);
     const stepTitle = node.title || 'Шаг сценария';
+
+    const savedRec = existingTestResults[node.id];
+    const savedTs = savedRec?.testedAt ? Date.parse(savedRec.testedAt) : 0;
+    const isFromSameFailedRun =
+      canResumeInterruptedRun &&
+      !resumeBroken &&
+      savedRec &&
+      savedRec.mode === 'full' &&
+      savedRec.output &&
+      !savedRec.output.partial &&
+      !savedRec.output.skippedNoNewItems &&
+      isFreshRec(savedRec) &&
+      (lastRunMs <= 0 || Math.abs(lastRunMs - savedTs) <= 2 * 60 * 60 * 1000) &&
+      !neverSkipTypes.has(node.type);
+
+    if (isFromSameFailedRun) {
+      hydrateContextFromSavedOutput(savedRec.output, node.type);
+      nodeOutputsMap[node.id] = savedRec.output;
+      patchResults[node.id] = savedRec;
+      const resumeMsg = `Продолжено с сохранённого шага «${stepTitle}» (повторная оплата не нужна: 0 Иирок)`;
+      logDetails.push(resumeMsg);
+      completedOrSkippedCount += 1;
+      onEvent?.({
+        type: 'step_done',
+        stepIndex: stepIdx,
+        totalSteps,
+        nodeId: node.id,
+        nodeTitle: stepTitle,
+        stepPercent: 100,
+        percent: monotonicPct((completedOrSkippedCount / totalSteps) * 100),
+        cost: 0,
+        message: resumeMsg,
+        record: savedRec
+      });
+      return {
+        output: savedRec.output,
+        message: resumeMsg,
+        actualCost: 0,
+        branchTaken: 'yes' as const
+      };
+    }
+    resumeBroken = true;
+
+    const resumeImageUrls =
+      !isAutoRun &&
+      savedRec?.output?.partial === true &&
+      isFreshRec(savedRec) &&
+      Array.isArray(savedRec.output.generatedImageUrls) &&
+      savedRec.output.generatedImageUrls.length > 0
+        ? savedRec.output.generatedImageUrls
+        : undefined;
+
     onEvent?.({
       type: 'step_start',
       stepIndex: stepIdx,
@@ -274,7 +386,9 @@ export async function runFullScenarioGraphExecution(
       nodeType: node.type,
       stepPercent: 8,
       percent: monotonicPct(((completedOrSkippedCount + 0.08) / totalSteps) * 100),
-      detail: `Выполняется шаг ${stepIdx + 1} из ${totalSteps}: «${stepTitle}»...`
+      detail: resumeImageUrls
+        ? `Продолжаем шаг «${stepTitle}» с готовыми кадрами (${resumeImageUrls.length} шт.)...`
+        : `Выполняется шаг ${stepIdx + 1} из ${totalSteps}: «${stepTitle}»...`
     });
 
     let currentStepPct = 8;
@@ -294,6 +408,36 @@ export async function runFullScenarioGraphExecution(
       });
     };
 
+    const handleCardGenerated = (generatedUrls: string[], cardIndex: number, totalCards: number) => {
+      const partialRec: ScenarioNodeTestRecord = {
+        nodeId: node.id,
+        nodeTitle: stepTitle,
+        nodeType: node.type,
+        output: {
+          partial: true,
+          cardIndex,
+          totalCards,
+          imageUrl: generatedUrls[0] || '',
+          imageUrls: generatedUrls,
+          generatedImageUrls: generatedUrls
+        },
+        cost: 0,
+        mode: 'full',
+        testedAt: new Date().toISOString()
+      };
+      patchResults[node.id] = partialRec;
+      try {
+        const partialMerged = saveScenarioTestResultsInDb(
+          sqlDb,
+          scenario.id,
+          { [node.id]: partialRec },
+          scenario
+        );
+        savePgDB();
+        DB.updateScenario(scenario.id, { testResults: partialMerged });
+      } catch {}
+    };
+
     const stopTicker = startSmoothStepTicker(emitSubProgress, stepTitle, node.type);
     let stepRes;
     try {
@@ -309,6 +453,8 @@ export async function runFullScenarioGraphExecution(
         runStartedAt,
         scenarioMeta: scenario,
         onSubProgress: emitSubProgress,
+        onCardGenerated: handleCardGenerated,
+        resumeGeneratedUrls: resumeImageUrls,
         signal
       });
     } finally {
@@ -380,7 +526,9 @@ export async function runFullScenarioGraphExecution(
             node.type === 'trigger_telegram_webhook'
               ? `Цепочка остановлена фильтром парсера (${stepRes.output?.filterReason || 'не прошёл условия'}).`
               : node.type === 'trigger_rss_feed'
-              ? `Новых записей в Rss-ленте пока нет — запуск пропущен без списания Иирок.`
+              ? stepRes.output?.filterReason
+                ? `RSS-лента пропущена: ${stepRes.output.filterReason} — запуск пропущен без списания ИИрок.`
+                : `Новых записей в RSS-ленте пока нет — запуск пропущен без списания ИИрок.`
               : 'Цепочка остановлена блоком условия (ветка «Нет»).';
           if (node.type !== 'logic_filter') {
             triggerSkippedReason = skipMsg;
@@ -484,7 +632,9 @@ export async function runFullScenarioGraphExecution(
         ) {
           const skipMsg =
             currentNode.type === 'trigger_rss_feed'
-              ? `Новых записей в Rss-ленте пока нет — запуск пропущен без списания Иирок.`
+              ? stepRes.output?.filterReason
+                ? `RSS-лента пропущена: ${stepRes.output.filterReason} — запуск пропущен без списания ИИрок.`
+                : `Новых записей в RSS-ленте пока нет — запуск пропущен без списания ИИрок.`
               : `Цепочка остановлена фильтром парсера (${stepRes.output?.filterReason || 'не прошёл условия'}).`;
           triggerSkippedReason = skipMsg;
           logDetails.push(skipMsg);
@@ -555,6 +705,27 @@ export async function runFullScenarioGraphExecution(
       const stopErr = isScenarioAbortedError(chainErr)
         ? chainErr
         : new ScenarioAbortedError(reasonMsg);
+      const stopTgId = resolveUserTelegramId(sqlDb, targetUid, telegramId || user?.telegramId);
+      if (stopTgId) {
+        const savedStepsCount = Object.keys(patchResults).length;
+        await sendPrivateTelegramNotification(
+          Number(stopTgId),
+          `<b>Сценарий «${escapeTgHtml(scenario.name)}» остановлен</b>\n\n` +
+            `Причина: ${escapeTgHtml(stopErr.message)}\n` +
+            (savedStepsCount > 0 ? `Сохранено шагов для продолжения: ${savedStepsCount}.\n` : '') +
+            `Списано: 0 Иирок (резерв возвращён на баланс).` +
+            (releasedErrSnapshot ? `\n${escapeTgHtml(formatScenarioBalanceLine(releasedErrSnapshot))}` : ''),
+          buildTelegramCabinetButtons({ includeScenarios: true }),
+          {
+            userId: targetUid,
+            category: 'publish',
+            type: 'publish',
+            title: `Сценарий «${scenario.name}» остановлен`,
+            link: '/scenarios',
+            dedupKey: `scen_stop_tg:${scenario.id}:${buildActionDedupHash([stopErr.message, savedStepsCount])}`
+          }
+        ).catch(() => null);
+      }
       onEvent?.({
         type: 'stopped',
         message: stopErr.message,
@@ -579,10 +750,12 @@ export async function runFullScenarioGraphExecution(
 
     const errTgId = resolveUserTelegramId(sqlDb, targetUid, telegramId || user?.telegramId);
     if (errTgId) {
+      const savedStepsCount = Object.keys(patchResults).length;
       await sendPrivateTelegramNotification(
         Number(errTgId),
         `<b>Ошибка выполнения сценария «${escapeTgHtml(scenario.name)}»</b>\n\n` +
           `Причина ошибки: ${escapeTgHtml(reasonMsg)}\n` +
+          (savedStepsCount > 0 ? `Сохранено шагов для продолжения: ${savedStepsCount}.\n` : '') +
           `Списание: 0 Иирок (резерв возвращён на баланс).` +
           (releasedErrSnapshot ? `\n${escapeTgHtml(formatScenarioBalanceLine(releasedErrSnapshot))}` : ''),
         buildTelegramCabinetButtons({ includeScenarios: true }),
@@ -738,26 +911,34 @@ export async function runFullScenarioGraphExecution(
       }
     }
 
-    if (targetTgId && !triggerSkippedReason && !isDuplicateBlocked && (notifyRan || activeNodes.length > 0)) {
+    if (targetTgId && !isDuplicateBlocked && (notifyRan || activeNodes.length > 0)) {
       const topicTitle = String(runningContext.title || runningContext.topic || scenario.name);
       const reportDedupKey = deliveryError
         ? `scen_delivery_err_tg:${scenario.id}:${buildActionDedupHash([deliveryError])}`
+        : triggerSkippedReason
+        ? `scen_skip_tg:${scenario.id}:${buildActionDedupHash([triggerSkippedReason])}`
         : `scen_report_tg:${scenario.id}:${buildActionDedupHash([deliveryStatusText, topicTitle])}`;
 
       await sendPrivateTelegramNotification(
         Number(targetTgId),
-        `<b>${deliveryError ? 'Ошибка доставки в сценарии' : 'Отчет о выполнении сценария'} «${escapeTgHtml(scenario.name)}»</b>\n\n` +
+        `<b>${
+          deliveryError
+            ? 'Ошибка доставки в сценарии'
+            : triggerSkippedReason
+            ? 'Сценарий пропущен'
+            : 'Отчет о выполнении сценария'
+        } «${escapeTgHtml(scenario.name)}»</b>\n\n` +
           `Статус: ${escapeTgHtml(deliveryStatusText)}\n` +
-          `Тема: ${escapeTgHtml(topicTitle)}\n` +
-          `Формат: ${runningContext.messageFormat === 'rich' ? 'Rich' : 'Markdown v2'}\n` +
-          `Списано: ${deliveryError ? '0 Иирок (резерв возвращён на баланс)' : `${totalChargedCost} Иирок`}\n` +
+          (triggerSkippedReason ? '' : `Тема: ${escapeTgHtml(topicTitle)}\n`) +
+          (triggerSkippedReason ? '' : `Формат: ${runningContext.messageFormat === 'rich' ? 'Rich' : 'Markdown v2'}\n`) +
+          `Списано: ${deliveryError || triggerSkippedReason ? '0 Иирок (резерв возвращён на баланс)' : `${totalChargedCost} Иирок`}\n` +
           `${escapeTgHtml(formatScenarioBalanceLine(balanceReportInfo))}`,
         reportButtons,
         {
           userId: targetUid,
-          category: deliveryError ? 'publish' : 'balance',
-          type: deliveryError ? 'publish' : 'balance',
-          title: `Отчет о выполнении сценария «${scenario.name}»`,
+          category: deliveryError || triggerSkippedReason ? 'publish' : 'balance',
+          type: deliveryError || triggerSkippedReason ? 'publish' : 'balance',
+          title: `${triggerSkippedReason ? 'Сценарий пропущен' : 'Отчет о выполнении сценария'} «${scenario.name}»`,
           link: reportLink,
           dedupKey: reportDedupKey
         }

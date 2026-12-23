@@ -16,7 +16,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Неожиданный случай из практики или дня, из которого получился честный вывод',
       postStyleId: 'life_incident',
       v2LayoutPreset: 'story_emotion_v2',
-      visualStylePrompt: 'Живое естественное фото на телефон в тёплом свете без пластикового глянца',
+      imageStyleId: 'img_preset_photo_realistic',
+      visualStylePrompt: 'Реалистичная живая фотография с естественным дневным светом, снято на 50mm f/1.8, без мультяшности и без глянца',
       functionMode: 'func_829',
       maxChars: 1000
     },
@@ -40,7 +41,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Как я делал это сам с нуля и какие выводы вынес после промахов',
       postStyleId: 'how_i_did_it_tips',
       v2LayoutPreset: 'expert_cards_v2',
-      visualStylePrompt: 'Рабочий стол автора, живой кадр с ноутбуком, заметками и утренним светом',
+      imageStyleId: 'img_preset_minimal_modern',
+      visualStylePrompt: 'Минималистичная современная фотография рабочего стола у окна, светлый воздух и мягкие утренние тени',
       functionMode: 'func_829',
       maxChars: 2200
     },
@@ -64,7 +66,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Неочевидный факт или привычка, которую мы каждый день понимаем не так',
       postStyleId: 'unknown_fact',
       v2LayoutPreset: 'fact_shock_v2',
-      visualStylePrompt: 'Удивительная бытовая деталь крупным планом, мягкий кинематографичный свет',
+      imageStyleId: 'img_preset_cinematic',
+      visualStylePrompt: 'Кинематографичный кадр на 35mm объектив, выразительный свет и глубокая перспектива',
       functionMode: 'func_829',
       maxChars: 1000
     },
@@ -112,7 +115,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Удачная находка или лайфхак, который неожиданно облегчил жизнь',
       postStyleId: 'look_what_i_found',
       v2LayoutPreset: 'find_review_v2',
-      visualStylePrompt: 'Тёплое фото находки в руках на телефон, уютный дневной свет',
+      imageStyleId: 'img_preset_studio_product',
+      visualStylePrompt: 'Премиальная студийная предметная фотография, мягкие отражения и чистый фон',
       functionMode: 'func_829',
       maxChars: 1000
     },
@@ -136,7 +140,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Что изменится в привычной работе и общении в ближайшие 12 месяцев',
       postStyleId: 'predict_future',
       v2LayoutPreset: 'forecast_v2',
-      visualStylePrompt: 'Атмосферный современный кадр будущего в городе, закатный свет, эстетика',
+      imageStyleId: 'img_preset_cyberpunk_neon',
+      visualStylePrompt: 'Футуристичная вечерняя фотография с мягкими отражениями голубого, розового и персикового неона',
       functionMode: 'func_829',
       maxChars: 2000
     },
@@ -161,7 +166,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       postStyleId: 'micro_observation',
       v2LayoutPreset: 'none',
       v2BeautyEnabled: false,
-      visualStylePrompt: 'Минималистичная живая иллюстрация без текста',
+      imageStyleId: 'img_preset_3d_glass',
+      visualStylePrompt: 'Эстетичный объёмный 3D-рендер с прозрачным матовым стеклом и мягким преломлением света',
       functionMode: 'func_829',
       maxChars: 900
     },
@@ -185,7 +191,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Честные мысли о балансе, сомнениях и принятии себя',
       postStyleId: 'confessions_friends',
       v2LayoutPreset: 'confession_v2',
-      visualStylePrompt: 'Что-то милое и нежное: тёплый плед, кружка какао, свет из окна',
+      imageStyleId: 'img_preset_watercolor_art',
+      visualStylePrompt: 'Живая акварельная живопись на фактурной бумаге, нежные пастельные переходы',
       functionMode: 'func_829',
       maxChars: 1000
     },
@@ -209,7 +216,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Ожидание и реальность в моих экспериментах за последний месяц',
       postStyleId: 'expectation_reality',
       v2LayoutPreset: 'expectation_reality_v2',
-      visualStylePrompt: 'Контрастный кадр до и после на реальном рабочем столе',
+      imageStyleId: 'img_preset_editorial_magazine',
+      visualStylePrompt: 'Журнальная редакционная фотография с продуманной композицией и мягким дневным светом',
       functionMode: 'func_829',
       maxChars: 2400
     },
@@ -233,7 +241,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Короткий диалог из жизни или работы, который сказал больше любой лекции',
       postStyleId: 'overheard_dialogue',
       v2LayoutPreset: 'dialogue_v2',
-      visualStylePrompt: 'Два человека разговаривают за столиком в уютном кафе, тёплая атмосфера',
+      imageStyleId: 'img_preset_retro_film',
+      visualStylePrompt: 'Атмосферное ретро-фото на 35mm плёнку 90-х, мягкое зерно и тёплые оттенки',
       functionMode: 'func_829',
       maxChars: 980
     },
@@ -283,7 +292,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Мой реальный путь с нуля: как я это делал и какие уроки вынес',
       postStyleId: 'how_i_did_it_tips',
       richLayoutPreset: 'step_by_step_guide',
-      visualStylePrompt: 'Атмосферные живые иллюстрации к главам истории, тёплый естественный свет',
+      imageStyleId: 'img_preset_editorial_magazine',
+      visualStylePrompt: 'Журнальная редакционная фотография к главам истории, естественный свет, без мультяшности',
       functionMode: 'func_829',
       maxChars: 6500
     },
@@ -307,7 +317,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Глубокий личный рассказ с неочевидными открытиями',
       postStyleId: 'unknown_fact',
       richLayoutPreset: 'editorial_longread',
-      visualStylePrompt: 'Завораживающая кинематографичная обложка по смыслу истории',
+      imageStyleId: 'img_preset_cinematic',
+      visualStylePrompt: 'Кинематографичный кадр 35mm по смыслу истории, глубокая перспектива и плёночное зерно',
       functionMode: 'func_829',
       maxChars: 5500
     },
@@ -355,7 +366,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Неожиданный факт или миф, который я решил проверить на себе',
       postStyleId: 'unknown_fact',
       richLayoutPreset: 'investigation_fact_rich',
-      visualStylePrompt: 'Живые документальные кадры эксперимента, дневной свет',
+      imageStyleId: 'img_preset_photo_realistic',
+      visualStylePrompt: 'Реалистичная документальная фотография эксперимента, естественный дневной свет',
       functionMode: 'func_829',
       maxChars: 4800
     },
@@ -379,7 +391,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Что выбрать на практике: честное сравнение по своему опыту',
       postStyleId: 'expectation_reality',
       richLayoutPreset: 'analytical_review',
-      visualStylePrompt: 'Чистая наглядная иллюстрация выбора двух путей',
+      imageStyleId: 'img_preset_3d_glass',
+      visualStylePrompt: 'Чистый объёмный 3D-рендер с прозрачным стеклом на светлом фоне',
       functionMode: 'func_829',
       maxChars: 5200
     },
@@ -403,7 +416,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Мои лучшие находки за последнее время: честно рассказываю что зашло',
       postStyleId: 'look_what_i_found',
       richLayoutPreset: 'finds_guide_rich',
-      visualStylePrompt: 'Эстетичный коллаж тёплых повседневных деталей и находок',
+      imageStyleId: 'img_preset_studio_product',
+      visualStylePrompt: 'Премиальная предметная фотография в светлой студии, мягкие тени',
       functionMode: 'func_829',
       maxChars: 4800
     },
@@ -427,7 +441,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Как я ошибся и что из этого вынес на будущее',
       postStyleId: 'my_epic_fail',
       richLayoutPreset: 'fail_case_rich',
-      visualStylePrompt: 'Атмосферный драматичный кадр переломного момента в тёплых тонах',
+      imageStyleId: 'img_preset_retro_film',
+      visualStylePrompt: 'Атмосферное ретро-фото на 35mm плёнку с мягким зерном и живой эмоцией',
       functionMode: 'func_829',
       maxChars: 5000
     },
@@ -475,7 +490,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Признания без фильтров: о чём я долго молчала, и стало легче',
       postStyleId: 'confessions_friends',
       richLayoutPreset: 'girls_club_rich',
-      visualStylePrompt: 'Что-то милое и уютное: утренний чай, цветы, мягкий солнечный свет',
+      imageStyleId: 'img_preset_luxury_architectural',
+      visualStylePrompt: 'Светлая архитектурная фотография уютного интерьера с утренним солнцем',
       functionMode: 'func_829',
       maxChars: 4200
     },
@@ -499,7 +515,8 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       topicAngle: 'Вангую на ближайший год: что точно поменяется у нас на глазах',
       postStyleId: 'predict_future',
       richLayoutPreset: 'forecast_essay_rich',
-      visualStylePrompt: 'Что-то красивое и завораживающее: панорама рассвета над современным городом',
+      imageStyleId: 'img_preset_cyberpunk_neon',
+      visualStylePrompt: 'Футуристичная вечерняя фотография современного города с мягким неоновым светом',
       functionMode: 'func_829',
       maxChars: 6000
     },
@@ -620,7 +637,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     configJson: {
       format: 'v2',
       triggerMode: 'rss_feed',
-      badge: 'Rss новости v2',
+      badge: 'RSS новости v2',
       topicAngle: 'Свежие новости из внешних Rss-источников',
       postStyleId: 'news',
       v2LayoutPreset: 'concise_digest_v2',
@@ -682,7 +699,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     configJson: {
       format: 'v2',
       triggerMode: 'rss_feed',
-      badge: 'Rss юмор v2',
+      badge: 'RSS юмор v2',
       topicAngle: 'Лучшие анекдоты и наблюдения дня',
       postStyleId: 'standup_attempt',
       v2LayoutPreset: 'standup_monologue_v2',
@@ -710,7 +727,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     configJson: {
       format: 'rich',
       triggerMode: 'rss_feed',
-      badge: 'Rss дайджест Rich',
+      badge: 'RSS дайджест Rich',
       topicAngle: 'Ежедневный дайджест ИИ, науки и технологий',
       postStyleId: 'expert',
       richLayoutPreset: 'editorial_longread',
@@ -744,11 +761,12 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       triggerMode: 'rss_feed',
       includeIllustrations: true,
       partsCount: 2,
-      badge: 'Rss Rich + 2 фото',
-      topicAngle: 'Ии, будущее, технологии и наука',
+      badge: 'RSS Rich + 2 фото',
+      topicAngle: 'ИИ, будущее, технологии и наука',
       postStyleId: 'expert',
       richLayoutPreset: 'visual_story_rich',
-      visualStylePrompt: 'Современная редакционная иллюстрация по смыслу главы, мягкий свет, без текста и водяных знаков',
+      imageStyleId: 'img_preset_editorial_magazine',
+      visualStylePrompt: 'Журнальная редакционная фотография по смыслу главы, естественный свет, без текста и водяных знаков',
       functionMode: 'func_829',
       maxChars: 5500,
       rssUrls: [
@@ -769,5 +787,91 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
     sortOrder: 23.5,
     exampleText:
       'Правильная архитектура Rich + Rss + ИИ-картинки: Rss (нейро-отбор 24 ч.) → Рерайт → Разделение на главы → Картинка к части Rich → Сборка в Rich-пост → Красивое оформление → Публикация.'
+  },
+  {
+    id: 'rich_rss_infopovod_24h',
+    category: 'scenario_rich',
+    title: 'Подбор инфоповода за последние сутки из RSS (2 Иирки) → Rich',
+    description:
+      'Нейросеть сканирует главные новостные RSS-ленты за последние 24 часа, выбирает самый острый инфоповод под вашу нишу (2 Иирки) и оформляет аналитический Rich-разбор.',
+    prompt:
+      'Возьми самый острый и обсуждаемый инфоповод за последние 24 часа из RSS-лент. Дай жёсткий, живой и предметный разбор: что произошло, почему это задевает людей, в чём скрытый конфликт и что будет дальше.',
+    configJson: {
+      format: 'rich',
+      triggerMode: 'rss_feed',
+      badge: 'Инфоповод 24 ч. · 2 Иирки',
+      topicAngle: 'Главные новости и острые инфоповоды за последние 24 часа',
+      postStyleId: 'rich_fact_check',
+      richLayoutPreset: 'editorial_longread',
+      imageStyleId: 'img_preset_photo_realistic',
+      functionMode: 'func_829',
+      maxChars: 5500,
+      rssUrls: [
+        'https://lenta.ru/rss/news/russia',
+        'https://ria.ru/export/rss2/archive/index.xml',
+        'https://rssexport.rbc.ru/rbcnews/news/30/full.rss',
+        'https://tass.ru/rss/v2.xml'
+      ],
+      rssTriggerMode: 'on_update',
+      rssAiSelectBest: true,
+      rssAiAllowOffTopic: true,
+      rssMaxAgeDays: 1,
+      rssMaxAgeHours: 24,
+      rssOutputFormat: 'rich',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 24,
+    exampleText:
+      'Идеально для ежедневных разборов новостей: берёт свежие ленты за 24 ч., отбирает лучший повод за 2 Иирки и адаптирует под ваш канал даже если новость смежная.'
+  },
+  {
+    id: 'rich_rss_podcast_interview_829',
+    category: 'scenario_rich',
+    title: 'Подкаст-интервью по инфоповоду (Rich 7000 симв., 3 фото 829: автор + журналист)',
+    description:
+      'Выбирает главный инфоповод за 24 ч. из RSS (2 Иирки), пишет провокационное студийное интервью на ~7000 символов в формате Rich и создаёт 3 реалистичных фото в func_829 с аватаром автора и журналистом в студии подкаста.',
+    prompt:
+      'По отобранному инфоповоду за последние 24 часа напиши развёрнутое скандальное и провокационное интервью в студии подкаста (~7000 символов, строго формат Rich с главами ##, <aside>, <details>, цитатой > и разделителями ---). Диалог между автором канала и въедливым журналистом: жёсткие вопросы, спор вокруг цифр и двойных стандартов, честные острые ответы автора без воды и без ИИ-штампов.',
+    configJson: {
+      format: 'rich',
+      triggerMode: 'rss_feed',
+      includeIllustrations: true,
+      partsCount: 3,
+      badge: 'Подкаст Rich · 3 фото 829',
+      topicAngle: 'Острое подкаст-интервью по главному инфоповоду суток',
+      postStyleId: 'rich_podcast_scandal_interview',
+      richLayoutPreset: 'visual_story_rich',
+      useSourceImageReferences: true,
+      useAuthorAvatarAsReference: true,
+      imageStyleId: 'img_preset_cinematic',
+      visualStylePrompt:
+        'Фотореалистичный кадр из современной студии видеоподкаста: два студийных микрофона Shure на пантографах, уютный тёплый и неоновый контровой свет, живые эмоции спора. В кадре главный герой (точное портретное сходство с аватаром автора из референсов) даёт острое интервью харизматичному журналисту-расследователю, обсуждая свежий инфоповод. Киношная глубина резкости 35mm, естественная кожа, без текста и водяных знаков.',
+      functionMode: 'func_829',
+      aspectRatio: '16:9',
+      background: 'opaque',
+      maxChars: 7000,
+      rssUrls: [
+        'https://lenta.ru/rss/news/russia',
+        'https://ria.ru/export/rss2/archive/index.xml',
+        'https://rssexport.rbc.ru/rbcnews/news/30/full.rss',
+        'https://tass.ru/rss/v2.xml'
+      ],
+      rssTriggerMode: 'on_update',
+      rssAiSelectBest: true,
+      rssAiAllowOffTopic: true,
+      rssMaxAgeDays: 1,
+      rssMaxAgeHours: 24,
+      rssOutputFormat: 'rich',
+      rssItemsCount: 1,
+      rssDigestCombine: false
+    },
+    isPublic: true,
+    isSystem: true,
+    sortOrder: 25,
+    exampleText:
+      'Цепочка: RSS инфоповод 24 ч. (2 Иирки) → Острое интервью Rich (~7000 симв.) → Разделение на 3 главы → 3 реалистичных фото в 829 (аватар автора + журналист в студии подкаста) → Сборка Rich → Красивое оформление → Публикация.'
   }
 ];

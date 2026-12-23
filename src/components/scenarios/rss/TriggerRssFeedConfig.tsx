@@ -23,6 +23,7 @@ import { ResponsiveActionBtn } from '../../ui-kit/ResponsiveActionBtn';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { RssPostPreviewModal, RssPreviewModalItem } from './RssPostPreviewModal';
 import { RssPollerStatusPanel } from './RssPollerStatusPanel';
+import { RssHunterPanel } from './RssHunterPanel';
 
 interface TriggerRssFeedConfigProps {
   config: Record<string, any>;
@@ -180,10 +181,10 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-2 items-end">
           <GradientSelect
-            label="Добавить из 10 проверенных готовых Rss-источников"
+            label={`Добавить из ${RSS_PRESET_FEEDS.length} проверенных готовых Rss-источников`}
             value={selectedPresetUrl}
             searchable
-            placeholder="Выберите готовую ленту (Lenta, Anekdot, Habr, Риа, Рбк, N+1, Тасс)"
+            placeholder="Выберите готовую ленту (Habr, HNRSS, OpenAI, Lenta, NASA, N+1, РБК)"
             onChange={(val) => {
               setSelectedPresetUrl(val);
               if (val) handleAddUrl(val);
@@ -445,6 +446,15 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
           </span>
         </label>
 
+        <RssHunterPanel
+          activeUserId={activeUserId}
+          currentUrls={norm.urls}
+          aiSelectMode={norm.aiSelectMode === 'viral_hunter' ? 'viral_hunter' : 'channel_match'}
+          includeKeywords={norm.includeKeywords}
+          excludeKeywords={norm.excludeKeywords}
+          onUpdateConfig={onUpdateConfig}
+        />
+
         {norm.aiSelectBest && (
           <div className="space-y-3 p-3 rounded-xl bg-white/85 border border-pink-200">
             {(scenarioCategory || (targetChannels && targetChannels.length > 0)) && (
@@ -517,6 +527,18 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
                 className="w-full accent-pink-500 cursor-pointer"
               />
             </div>
+
+            <label className="flex items-start gap-3 p-3 rounded-xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 to-orange-50/85 border border-pink-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(norm.aiAllowOffTopic)}
+                onChange={(e) => onUpdateConfig({ rssAiAllowOffTopic: e.target.checked }, true)}
+                className="w-4 h-4 mt-1 rounded border-pink-300 text-pink-600 shrink-0"
+              />
+              <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+                Брать любые записи (даже не по теме) для адаптации нейросетью — если точных совпадений или свежих постов по фильтру нет, триггер подберёт лучшую запись из архива до 7 дней
+              </span>
+            </label>
 
             <div className="text-[14px] text-slate-700 leading-snug">
               Кнопка проверки примера ниже остается бесплатной (0 Иирок). При запуске сценария или тесте этого блока срабатывает нейроанализ и списываются 2 Иирки — только если найдены свежие записи.

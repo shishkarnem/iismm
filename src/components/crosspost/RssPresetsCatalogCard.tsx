@@ -141,6 +141,7 @@ export const RssPresetsCatalogCard: React.FC<RssPresetsCatalogCardProps> = ({
       useSourceImageReferences?: boolean;
       rssMaxAgeDays?: number;
       rssAiSelectBest?: boolean;
+      rssAiAllowOffTopic?: boolean;
       rssAiTopic?: string;
       rssSourceMediaMode?: RssSourceMediaMode;
     }
@@ -189,6 +190,7 @@ export const RssPresetsCatalogCard: React.FC<RssPresetsCatalogCardProps> = ({
       if (
         patch.rssMaxAgeDays !== undefined ||
         patch.rssAiSelectBest !== undefined ||
+        patch.rssAiAllowOffTopic !== undefined ||
         patch.rssAiTopic !== undefined ||
         patch.rssSourceMediaMode !== undefined
       ) {
@@ -213,6 +215,9 @@ export const RssPresetsCatalogCard: React.FC<RssPresetsCatalogCardProps> = ({
                 : {}),
               ...(patch.rssAiSelectBest !== undefined
                 ? { rssAiSelectBest: patch.rssAiSelectBest }
+                : {}),
+              ...(patch.rssAiAllowOffTopic !== undefined
+                ? { rssAiAllowOffTopic: patch.rssAiAllowOffTopic }
                 : {}),
               ...(patch.rssAiTopic !== undefined ? { rssAiTopic: patch.rssAiTopic } : {}),
               ...(patch.rssSourceMediaMode !== undefined
@@ -637,18 +642,36 @@ export const RssPresetsCatalogCard: React.FC<RssPresetsCatalogCardProps> = ({
                           </span>
                         </label>
                         {rssNorm.aiSelectBest && (
-                          <input
-                            type="text"
-                            defaultValue={rssNorm.aiSelectChannelTopic || ''}
-                            onBlur={(e) => {
-                              const nextVal = e.target.value.trim();
-                              if (nextVal !== (rssNorm.aiSelectChannelTopic || '')) {
-                                void handleLiveUpdateScenario(scen, { rssAiTopic: nextVal });
-                              }
-                            }}
-                            placeholder="Тематика отбора (например: смешные жизненные анекдоты без повторов)"
-                            className="w-full bg-white border border-pink-300 rounded-xl px-3 py-1.5 text-[14px] text-slate-900"
-                          />
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              defaultValue={rssNorm.aiSelectChannelTopic || ''}
+                              onBlur={(e) => {
+                                const nextVal = e.target.value.trim();
+                                if (nextVal !== (rssNorm.aiSelectChannelTopic || '')) {
+                                  void handleLiveUpdateScenario(scen, { rssAiTopic: nextVal });
+                                }
+                              }}
+                              placeholder="Тематика отбора (например: смешные жизненные анекдоты без повторов)"
+                              className="w-full bg-white border border-pink-300 rounded-xl px-3 py-1.5 text-[14px] text-slate-900"
+                            />
+                            <label className="flex items-start gap-2.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                disabled={isBusy}
+                                checked={Boolean(rssNorm.aiAllowOffTopic)}
+                                onChange={(e) =>
+                                  void handleLiveUpdateScenario(scen, {
+                                    rssAiAllowOffTopic: e.target.checked
+                                  })
+                                }
+                                className="w-4 h-4 mt-1 rounded border-pink-300 text-pink-600 shrink-0"
+                              />
+                              <span className="text-[14px] font-semibold text-slate-900 leading-snug">
+                                Брать любые записи (даже не по теме) для адаптации нейросетью
+                              </span>
+                            </label>
+                          </div>
                         )}
                       </div>
 

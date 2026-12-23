@@ -148,7 +148,7 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
           const displayLabel =
             row.username || row.first_name || row.email || `Пользователь ${userId}`;
 
-          const hasManualCustom = isUserCustomManualAvatar(db, row.user_avatar, row.photo_url);
+          const hasManualCustom = isUserCustomManualAvatar(db, row.user_avatar, row.photo_url, userId);
           const expandedUserAvatar =
             expandShortGalleryUrlToFull(db, row.user_avatar) || normalizeProTalkMediaUrl(row.user_avatar);
           const cleanUserAvatar = hasManualCustom ? expandedUserAvatar : '';
@@ -277,7 +277,7 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
                    bio = ?,
                    photo_url = ?,
                    user_avatar = ?
-               WHERE id = ? OR telegram_id = ?`,
+               WHERE id = ?`,
               [
                 nextStatus,
                 parsedFirst,
@@ -286,8 +286,7 @@ export function registerTelegramUsersBatchRoutes(app: Express) {
                 parsedBio,
                 currentPhoto,
                 cleanUserAvatar,
-                userId,
-                tgNum
+                userId
               ]
             );
           } catch {}

@@ -517,7 +517,7 @@ export async function executeBeautyPostNode(params: {
       ? 'Все ссылки и URL (включая ссылку на источник) оформляй аккуратными гиперссылками [понятный текст](https://...) — никогда не оставляй голые URL подряд или сломанные скобки вида [текст]https://...'
       : 'Сохраняй исходные ссылки без искажения адресов.',
     config.richIncludeButtons !== false
-      ? 'Если в посте есть реальная ссылка на источник, ключевой сервис или призыв к действию (и нет запрета на кнопки в эталонном примере), вставь в подходящем месте блок встроенных кнопок Telegram Bot API (<tg-button-row align="center">\\n  <tg-button type="url" style="primary" url="https://...">Открыть источник</tg-button>\\n</tg-button-row>; поддерживаются style="primary"|"success"|"danger", type="url" и type="copy_text" text="...", только реальные URL без капслока).'
+      ? 'Если в посте есть реальная ссылка на источник, ключевой сервис или призыв к действию (и нет запрета на кнопки в эталонном примере), вставь в подходящем месте блок встроенных кнопок Telegram Bot API (<tg-button-row align="center">\\n  <tg-button type="url" style="primary" url="https://...">Открыть источник</tg-button>\\n</tg-button-row>; поддерживаются style="primary"|"success"|"danger", type="url" и type="copy_text" text="...", только реальные URL).'
       : 'Не добавляй теги <tg-button-row> и <tg-button> внутрь текста.'
   ].join('\n- ');
 

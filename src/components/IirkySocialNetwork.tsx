@@ -7,7 +7,7 @@ import {
   SendHorizontal, Coins, FolderPlus, Settings, AlertCircle, Search, HelpCircle, 
   Lock, RefreshCw, Star, CheckSquare, ChevronLeft, ChevronRight, Paperclip, Bot, Edit3, Mic,
   Bold, Italic, Strikethrough, Code, Eye, EyeOff, Quote, Link2, Compass, FolderHeart, Clock, TrendingUp, LogOut,
-  Table, Sliders, Hash, Layers, Reply, Forward, Download, Loader2
+  Table, Sliders, Hash, Layers, Reply, Forward, Download, Loader2, ArrowUp, ArrowDown, ArrowUpDown
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserAccount } from '../types';
@@ -136,13 +136,72 @@ interface SocialPost {
     author: string;
     avatar: string;
     text: string;
+    likesCount?: number;
     createdAt: string;
   }>;
+  commentsCount?: number;
+  topComment?: {
+    id: string;
+    authorName: string;
+    authorAvatar?: string;
+    authorUserId?: string;
+    authorUsername?: string;
+    text: string;
+    likesCount?: number;
+    createdAt: string;
+  };
   sharesCount: number;
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html' | 'auto';
   views?: number;
   inlineButtons?: Array<Array<{ text: string; url?: string; callback_data?: string; callbackData?: string; style?: string; color?: string; type?: string }>>;
 }
+
+const SOCIAL_FEED_BATCH_SIZE = 10;
+
+const getCanonicalMediaKey = (rawUrl?: string): string => {
+  if (!rawUrl) return '';
+  const norm = (normalizeProTalkMediaUrl(rawUrl) || rawUrl).trim();
+  if (!norm) return '';
+  const tgfMatch = norm.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/);
+  if (tgfMatch?.[1]) return `tgf:${tgfMatch[1]}`;
+  return norm.split('#')[0].replace(/\/+$/, '');
+};
+
+const isMediaUrlEmbeddedInContent = (content: string, rawUrl?: string): boolean => {
+  if (!content || !rawUrl) return false;
+  const norm = (normalizeProTalkMediaUrl(rawUrl) || rawUrl).trim();
+  if (!norm) return false;
+  const tgfToken = norm.match(/\/tgf\/([A-Za-z0-9_\-=.]+)/)?.[1] || '';
+
+  const embeddedCandidates: string[] = [];
+  const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+  const hiddenImgRe = /\[[\u200B\s]*\]\((https?:\/\/[^)\s]+)\)/gi;
+  const htmlImgRe = /<(?:img|source)\b[^>]*\bsrc=["']([^"']+)["']/gi;
+  const tgMediaBlockRe = /<(?:tg-collage|tg-slideshow|tg-carousel)\b[^>]*>([\s\S]*?)<\/(?:tg-collage|tg-slideshow|tg-carousel)>/gi;
+
+  let m: RegExpExecArray | null;
+  while ((m = mdImgRe.exec(content)) !== null) embeddedCandidates.push(m[1]);
+  while ((m = hiddenImgRe.exec(content)) !== null) embeddedCandidates.push(m[1]);
+  while ((m = htmlImgRe.exec(content)) !== null) embeddedCandidates.push(m[1]);
+  while ((m = tgMediaBlockRe.exec(content)) !== null) {
+    const inner = m[1] || '';
+    const urlRe = /https?:\/\/[^\s"'<>)]+|\/(?:api\/[^\s"'<>)]+|tgf\/[A-Za-z0-9_\-=.]+)/gi;
+    let um: RegExpExecArray | null;
+    while ((um = urlRe.exec(inner)) !== null) embeddedCandidates.push(um[0]);
+  }
+
+  const targetKey = getCanonicalMediaKey(norm);
+  for (const cand of embeddedCandidates) {
+    if (!cand) continue;
+    if (getCanonicalMediaKey(cand) === targetKey) return true;
+    if (tgfToken && cand.includes(tgfToken)) return true;
+  }
+
+  if (tgfToken && content.includes(tgfToken)) {
+    return /!\[|\[[\u200B\s]*\]\(https?:|<tg-(?:collage|slideshow|carousel)|<img\b/i.test(content);
+  }
+  return false;
+};
 
 const AlbumGrid = ({ images }: { images?: string[] }) => {
   if (!images || images.length === 0) return null;
@@ -150,18 +209,18 @@ const AlbumGrid = ({ images }: { images?: string[] }) => {
   const count = images.length;
   let gridCols = "grid-cols-2";
   if (count === 1) gridCols = "grid-cols-1";
-  else if (count === 3) gridCols = "grid-cols-3";
+  else if (count === 3) gridCols = "grid-cols-1 sm:grid-cols-3";
   else if (count >= 4) gridCols = "grid-cols-2";
 
   return (
-    <div className={`mt-2.5 grid ${gridCols} gap-2 rounded-xl overflow-hidden max-w-lg border border-slate-200 p-1 bg-slate-50`}>
+    <div className={`mt-2.5 grid ${gridCols} items-start gap-2 rounded-xl overflow-hidden max-w-2xl border border-pink-200/80 p-1.5 bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70`}>
       {images.slice(0, 4).map((img, index) => {
         const isLastAndMore = index === 3 && count > 4;
         return (
-          <div key={index} className="relative aspect-video rounded-lg overflow-hidden border border-slate-200">
-            <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-full object-cover" alt="Attached album detail" />
+          <div key={index} className="relative rounded-lg overflow-hidden border border-pink-200/80 bg-white/75 flex items-center justify-center">
+            <img src={toBrowserMediaProxyUrl(img) || img} className="w-full h-auto max-h-[460px] object-contain mx-auto block" alt="Attached album detail" />
             {isLastAndMore && (
-              <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-white font-black text-sm select-none">
+              <div className="absolute inset-0 bg-gradient-to-br from-sky-500/80 via-pink-500/80 to-orange-500/80 flex items-center justify-center text-white font-black text-[16px] select-none">
                 +{count - 4}
               </div>
             )}
@@ -247,7 +306,17 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
   // --- Feed Mode & Sorting States ---
   const [feedMode, setFeedMode] = useState<'all' | 'subscriptions'>('all');
   const [feedSort, setFeedSort] = useState<'date' | 'popularity' | 'author'>('date');
+  const [feedSortDir, setFeedSortDir] = useState<'asc' | 'desc'>('desc');
   const [isCreateGroupModalOpen, setIsCreateGroupModalOpen] = useState(false);
+
+  const handleSelectFeedSort = (sortKey: 'date' | 'popularity' | 'author') => {
+    if (feedSort === sortKey) {
+      setFeedSortDir(prev => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setFeedSort(sortKey);
+      setFeedSortDir(sortKey === 'author' ? 'asc' : 'desc');
+    }
+  };
 
   // Check URL query for tab=subscriptions or /social/feeds
   useEffect(() => {
@@ -256,8 +325,14 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     }
   }, [currentPath]);
 
-  // --- Dynamic posts state (only real posts from DB) ---
+  // --- Dynamic posts state (only real posts from DB, loaded in batches of 10) ---
   const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [feedPage, setFeedPage] = useState<number>(1);
+  const [feedTotalPages, setFeedTotalPages] = useState<number>(1);
+  const [feedTotalCount, setFeedTotalCount] = useState<number>(0);
+  const [feedLoading, setFeedLoading] = useState<boolean>(true);
+  const [feedLoadingMore, setFeedLoadingMore] = useState<boolean>(false);
+  const feedLoadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const [isPromoteGateOpen, setIsPromoteGateOpen] = useState(false);
   const [promotingPostId, setPromotingPostId] = useState<string | null>(null);
   const hasOtryvSocialAccess = canUseOtryv(activeUser?.tariff, (activeUser as any)?.role);
@@ -318,66 +393,91 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     fetchMySubscriptions();
   }, [currentUser?.id, user.id]);
 
-  // Load duplicated and public blog posts into social feed (excluding banned bots)
-  useEffect(() => {
-    const fetchBlogPosts = async () => {
-      try {
-        const res = await fetch('/api/blog/posts?limit=12&page=1');
-        const data = await res.json();
-        if (data.success && Array.isArray(data.posts) && data.posts.length > 0) {
-          const mappedPosts: SocialPost[] = data.posts
-            .filter((p: any) => !isBannedAuthor(p.author?.name, p.author?.username))
-            .map((p: any) => {
-              const authorName = p.author?.name || 'Автор ИИSMM';
-              let authorUsername = p.author?.username;
-              if (authorUsername) {
-                authorUsername = authorUsername.startsWith('@') ? authorUsername : `@${authorUsername}`;
-              } else {
-                authorUsername = `@${authorName.toLowerCase().replace(/\s+/g, '_')}`;
-              }
+  // Blog post mapping helper (deduplicates cover vs album media so V2/Rich images never render twice)
+  const mapBlogPostToSocialPost = useCallback((p: any): SocialPost => {
+    const authorName = p.author?.name || 'Автор ИИSMM';
+    let authorUsername = p.author?.username;
+    if (authorUsername) {
+      authorUsername = authorUsername.startsWith('@') ? authorUsername : `@${authorUsername}`;
+    } else {
+      authorUsername = `@${authorName.toLowerCase().replace(/\s+/g, '_')}`;
+    }
 
-              return {
-                id: p.id,
-                title: p.title || p.promptTitle || '',
-                userId: p.author?.id || p.author_id || p.userId,
-                slug: p.slug,
-                isPromoted: Boolean(p.isPromoted || p.is_promoted),
-                isPinned: Boolean(p.isPinned || p.is_pinned),
-                author: {
-                  id: p.author?.id || p.author_id,
-                  name: authorName,
-                  username: authorUsername,
-                  avatar: normalizeProTalkMediaUrl(p.author?.avatar) || BRAND_ASSETS.logo,
-                  role: p.author?.role,
-                  tariff: p.author?.tariff,
-                  hasRainbowHeart: Boolean(p.author?.hasRainbowHeart)
-                },
-                content: p.content || p.desc || '',
-                image: p.attachmentUrl || p.image,
-                images: p.attachmentUrls || (p.album ? p.album.map((a: any) => a.url) : undefined),
-                createdAt: p.dateStr || 'Недавно',
-                likes: p.reactions || { like: p.likes || 1 },
-                myReaction: p.myReaction,
-                comments: (p.comments || []).filter((c: any) => !isBannedAuthor(c.author)),
-                sharesCount: Number(p.sharesCount || p.shares || 0),
-                views: Number(p.views || 0),
-                messageFormat: detectPostFormat(p.content || p.desc, p.messageFormat),
-                inlineButtons: p.inlineButtons || p.inline_buttons || (p.inline_buttons_json ? (typeof p.inline_buttons_json === 'string' ? JSON.parse(p.inline_buttons_json) : p.inline_buttons_json) : undefined)
-              };
-            });
-
-          setPosts(prev => {
-            const existingIds = new Set(prev.map(item => item.id));
-            const newOnes = mappedPosts.filter(m => !existingIds.has(m.id));
-            return [...newOnes, ...prev];
-          });
-        }
-      } catch (err) {
-        console.error('Failed to load blog posts into social feed:', err);
+    const rawCandidates: string[] = [];
+    if (Array.isArray(p.attachmentUrls)) {
+      for (const u of p.attachmentUrls) {
+        if (typeof u === 'string' && u.trim()) rawCandidates.push(u.trim());
       }
-    };
-    fetchBlogPosts();
+    }
+    if (Array.isArray(p.album)) {
+      for (const a of p.album) {
+        const u = typeof a === 'string' ? a : a?.url;
+        if (typeof u === 'string' && u.trim()) rawCandidates.push(u.trim());
+      }
+    }
+    if (typeof p.attachmentUrl === 'string' && p.attachmentUrl.trim()) {
+      rawCandidates.push(p.attachmentUrl.trim());
+    }
+    if (typeof p.image === 'string' && p.image.trim()) {
+      rawCandidates.push(p.image.trim());
+    }
+
+    const uniqueMediaUrls: string[] = [];
+    const seenKeys = new Set<string>();
+    for (const u of rawCandidates) {
+      const key = getCanonicalMediaKey(u);
+      if (key && !seenKeys.has(key)) {
+        seenKeys.add(key);
+        uniqueMediaUrls.push(u);
+      }
+    }
+
+    const contentText = p.content || p.desc || '';
+    const parsedButtons = p.inlineButtons || p.inline_buttons || (
+      p.inline_buttons_json
+        ? (() => {
+            try {
+              return typeof p.inline_buttons_json === 'string' ? JSON.parse(p.inline_buttons_json) : p.inline_buttons_json;
+            } catch {
+              return undefined;
+            }
+          })()
+        : undefined
+    );
+
+    return {
+      id: p.id,
+      title: p.title || p.promptTitle || '',
+      userId: p.author?.id || p.author_id || p.userId,
+      slug: p.slug,
+      isPromoted: Boolean(p.isPromoted || p.is_promoted),
+      isPinned: Boolean(p.isPinned || p.is_pinned),
+      author: {
+        id: p.author?.id || p.author_id,
+        name: authorName,
+        username: authorUsername,
+        avatar: normalizeProTalkMediaUrl(p.author?.avatar) || BRAND_ASSETS.logo,
+        role: p.author?.role,
+        tariff: p.author?.tariff,
+        hasRainbowHeart: Boolean(p.author?.hasRainbowHeart)
+      },
+      content: contentText,
+      image: uniqueMediaUrls.length === 1 ? uniqueMediaUrls[0] : undefined,
+      images: uniqueMediaUrls.length > 1 ? uniqueMediaUrls : undefined,
+      createdAt: p.date || p.dateStr || 'Недавно',
+      createdAtMs: p.createdAt ? new Date(p.createdAt).getTime() : 0,
+      likes: p.reactions || { like: p.likes || 1 },
+      myReaction: p.myReaction,
+      comments: (p.comments || []).filter((c: any) => !isBannedAuthor(c.author)),
+      commentsCount: Number(p.commentsCount ?? (Array.isArray(p.comments) ? p.comments.length : 0)),
+      topComment: p.topComment || undefined,
+      sharesCount: Number(p.sharesCount || p.shares || 0),
+      views: Number(p.views || 0),
+      messageFormat: detectPostFormat(contentText, p.messageFormat),
+      inlineButtons: parsedButtons
+    } as SocialPost & { createdAtMs?: number; slug?: string };
   }, []);
+
 
   // --- Friends and Chats Database ---
   const [virtualFriends, setVirtualFriends] = useState<VirtualFriend[]>([
@@ -1772,6 +1872,107 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
     }
   }, [currentPath, virtualFriends]);
 
+  // Paginated feed fetcher for BOTH social feed and profile feed (10 posts per batch)
+  const feedFilterKey = feedFilterUser
+    ? `${feedFilterUser.id || ''}|${feedFilterUser.username || ''}|${feedFilterUser.name || ''}`
+    : '';
+  const feedRequestSeqRef = useRef<number>(0);
+
+  const fetchSocialFeedBatch = useCallback(async (targetPage: number, append: boolean) => {
+    const reqId = ++feedRequestSeqRef.current;
+    if (append) {
+      setFeedLoadingMore(true);
+    } else {
+      setFeedLoading(true);
+    }
+
+    try {
+      const params = new URLSearchParams();
+      params.set('limit', String(SOCIAL_FEED_BATCH_SIZE));
+      params.set('page', String(targetPage));
+      params.set('sort', feedSort);
+      params.set('sortDir', feedSortDir);
+
+      if (feedFilterUser) {
+        const rawId = String(feedFilterUser.id || '').trim();
+        if (rawId && !rawId.startsWith('temp-')) {
+          params.set('authorId', rawId);
+        }
+        const rawUsername = String(feedFilterUser.username || '').replace(/^@/, '').trim();
+        if (rawUsername && !/^id\d+$/i.test(rawUsername)) {
+          params.set('authorUsername', rawUsername);
+        }
+        const rawName = String(feedFilterUser.name || '').trim();
+        if (rawName && !rawName.startsWith('Профиль #')) {
+          params.set('authorName', rawName);
+        }
+      } else if (feedMode === 'subscriptions') {
+        params.set('tab', 'subscriptions');
+        const viewerId = String(currentUser?.id || user.id || '16926299042');
+        params.set('userId', viewerId);
+      }
+
+      const res = await fetch(`/api/blog/posts?${params.toString()}`);
+      const data = await res.json();
+      if (reqId !== feedRequestSeqRef.current) return;
+
+      if (data.success && Array.isArray(data.posts)) {
+        const mappedPosts = data.posts
+          .filter((p: any) => !isBannedAuthor(p.author?.name, p.author?.username))
+          .map(mapBlogPostToSocialPost);
+
+        setPosts(prev => {
+          if (!append) {
+            const localOnes = prev.filter(item => item.id.startsWith('my-post-'));
+            const seen = new Set(localOnes.map(item => item.id));
+            return [...localOnes, ...mappedPosts.filter((m: SocialPost) => !seen.has(m.id))];
+          }
+          const seen = new Set(prev.map(item => item.id));
+          return [...prev, ...mappedPosts.filter((m: SocialPost) => !seen.has(m.id))];
+        });
+
+        setFeedTotalPages(Number(data.totalPages || 1));
+        setFeedTotalCount(Number(data.totalCount || mappedPosts.length));
+      }
+    } catch (err) {
+      if (reqId === feedRequestSeqRef.current) {
+        console.error('Failed to load blog posts into social feed:', err);
+      }
+    } finally {
+      if (reqId === feedRequestSeqRef.current) {
+        setFeedLoading(false);
+        setFeedLoadingMore(false);
+      }
+    }
+  }, [feedMode, feedSort, feedSortDir, feedFilterUser, currentUser?.id, user.id, mapBlogPostToSocialPost]);
+
+  useEffect(() => {
+    setFeedPage(1);
+    fetchSocialFeedBatch(1, false);
+  }, [feedMode, feedSort, feedSortDir, feedFilterKey, fetchSocialFeedBatch]);
+
+  const handleLoadMoreSocialPosts = useCallback(() => {
+    if (feedLoading || feedLoadingMore || feedPage >= feedTotalPages) return;
+    const nextPage = feedPage + 1;
+    setFeedPage(nextPage);
+    fetchSocialFeedBatch(nextPage, true);
+  }, [feedLoading, feedLoadingMore, feedPage, feedTotalPages, fetchSocialFeedBatch]);
+
+  useEffect(() => {
+    if (activeSocialTab !== 'feed') return;
+    if (feedLoading || feedLoadingMore || feedPage >= feedTotalPages || !feedLoadMoreSentinelRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          handleLoadMoreSocialPosts();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    observer.observe(feedLoadMoreSentinelRef.current);
+    return () => observer.disconnect();
+  }, [activeSocialTab, feedLoading, feedLoadingMore, feedPage, feedTotalPages, handleLoadMoreSocialPosts]);
+
   // Active hovering post ID for reaction bar
   const [hoveringPostId, setHoveringPostId] = useState<string | null>(null);
 
@@ -2432,15 +2633,14 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
               </div>
             )}
 
-            {/* Filter and Sort Control Bar */}
-            {!feedFilterUser && (
-              <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-2xl p-3 sm:p-4 border border-pink-300 shadow-md flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-left">
-                {/* Feed Mode: Все публикации vs Подписки */}
-                <div className="flex items-center gap-2 bg-white/80 backdrop-blur-sm p-1 rounded-xl border border-pink-200">
+            {/* Filter and Sort Control Bar (shown in both main social feed and profile feed) */}
+            <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-2xl p-3 sm:p-4 border border-pink-300 shadow-md flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 text-left">
+              {!feedFilterUser && (
+                <div className="flex flex-wrap items-center gap-2 bg-white/80 backdrop-blur-sm p-1 rounded-xl border border-pink-200">
                   <button
                     type="button"
                     onClick={() => setFeedMode('all')}
-                    className={`px-3.5 py-1.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-lg text-[14px] font-bold transition-all cursor-pointer ${
                       feedMode === 'all'
                         ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
                         : 'text-slate-700 hover:bg-white/80'
@@ -2452,101 +2652,78 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                   <button
                     type="button"
                     onClick={() => setFeedMode('subscriptions')}
-                    className={`px-3.5 py-1.5 rounded-lg text-sm font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    className={`px-3.5 py-1.5 rounded-lg text-[14px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                       feedMode === 'subscriptions'
                         ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
                         : 'text-slate-700 hover:bg-white/80'
                     }`}
                   >
-                    <FolderHeart className="w-4 h-4 text-pink-500" />
+                    <FolderHeart className={`w-4 h-4 ${feedMode === 'subscriptions' ? 'text-white' : 'text-pink-500'}`} />
                     <span>Подписки</span>
                     {subscribedTargetIds.size > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full text-xs font-mono font-bold bg-pink-500 text-white leading-none">
+                      <span className="px-1.5 py-0.5 rounded-full text-[14px] font-mono font-bold bg-pink-500 text-white leading-none">
                         {subscribedTargetIds.size}
                       </span>
                     )}
                   </button>
                 </div>
+              )}
 
-                {/* Sorting options */}
-                <div className="flex items-center gap-1.5 bg-white/80 backdrop-blur-sm p-1 rounded-xl border border-pink-200 overflow-x-auto no-scrollbar">
-                  <span className="text-sm font-bold text-slate-700 px-2 shrink-0">Сортировка:</span>
-                  <button
-                    type="button"
-                    onClick={() => setFeedSort('date')}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-all cursor-pointer shrink-0 ${
-                      feedSort === 'date'
-                        ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
-                        : 'text-slate-700 hover:bg-white/80'
-                    }`}
-                  >
-                    По новизне
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFeedSort('popularity')}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-all cursor-pointer shrink-0 ${
-                      feedSort === 'popularity'
-                        ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
-                        : 'text-slate-700 hover:bg-white/80'
-                    }`}
-                  >
-                    По популярности
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFeedSort('author')}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-all cursor-pointer shrink-0 ${
-                      feedSort === 'author'
-                        ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
-                        : 'text-slate-700 hover:bg-white/80'
-                    }`}
-                  >
-                    По авторам
-                  </button>
-                </div>
+              {/* Sorting options (wrap cleanly on mobile, no horizontal scroll, toggle asc/desc with arrow icons) */}
+              <div className="flex flex-wrap items-center gap-1.5 bg-white/80 backdrop-blur-sm p-1.5 rounded-xl border border-pink-200">
+                <span className="text-[14px] font-bold text-slate-700 px-2 shrink-0">Сортировка:</span>
+                {([
+                  { key: 'date', label: 'По новизне' },
+                  { key: 'popularity', label: 'По популярности' },
+                  { key: 'author', label: 'По авторам' }
+                ] as const).map((opt) => {
+                  const isActive = feedSort === opt.key;
+                  const dirTitle = isActive
+                    ? feedSortDir === 'desc'
+                      ? 'По убыванию — нажмите для сортировки по возрастанию'
+                      : 'По возрастанию — нажмите для сортировки по убыванию'
+                    : 'Нажмите для сортировки';
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      title={dirTitle}
+                      onClick={() => handleSelectFeedSort(opt.key)}
+                      className={`px-3 py-1.5 rounded-lg text-[14px] font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                        isActive
+                          ? 'bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white/80'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {isActive ? (
+                        feedSortDir === 'asc' ? (
+                          <ArrowUp className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <ArrowDown className="w-4 h-4 shrink-0" />
+                        )
+                      ) : (
+                        <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-            )}
+            </div>
 
             {/* Dynamic Posts */}
             <div className="space-y-5">
               {(() => {
-                let rawList: SocialPost[] = [];
-                if (feedFilterUser) {
-                  const filterUsername = (feedFilterUser.username || '').replace('@', '').toLowerCase();
-                  const filterName = (feedFilterUser.name || '').toLowerCase();
-                  const filterId = String(feedFilterUser.id || '').toLowerCase();
-
-                  rawList = posts.filter(p => {
-                    const pUsername = (p.author?.username || '').replace('@', '').toLowerCase();
-                    const pName = (p.author?.name || '').toLowerCase();
-                    const pUserId = String((p as any).userId || p.author?.id || '').toLowerCase();
-
-                    const matchUsername = filterUsername && pUsername && (filterUsername === pUsername || filterUsername.includes(pUsername) || pUsername.includes(filterUsername));
-                    const matchName = filterName && pName && (filterName === pName || filterName.includes(pName) || pName.includes(filterName));
-                    const matchId = filterId && pUserId && (filterId === pUserId || filterId.includes(pUserId) || pUserId.includes(filterId));
-
-                    return matchUsername || matchName || matchId;
-                  });
-                } else if (feedMode === 'subscriptions') {
-                  rawList = buildSubscribedFeed();
-                } else {
-                  rawList = buildInterleavedFeed();
+                if (feedLoading && posts.length === 0) {
+                  return (
+                    <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-2xl p-8 text-center border border-pink-300 shadow-md flex items-center justify-center gap-2 text-[14px] font-bold text-slate-800">
+                      <Loader2 className="w-5 h-5 animate-spin text-pink-600" />
+                      <span>Загрузка публикаций...</span>
+                    </div>
+                  );
                 }
 
-                rawList = rawList.filter(p => !isBannedAuthor(p.author?.name, p.author?.username));
-
-                if (feedSort === 'popularity') {
-                  const getReactionsCount = (p: SocialPost) => {
-                    const likesSum = Object.values(p.likes || {}).reduce<number>((acc, cur) => acc + (cur as number), 0);
-                    return likesSum * 2 + (p.views || 0) + (p.comments?.length || 0) * 3;
-                  };
-                  rawList = [...rawList].sort((a, b) => getReactionsCount(b) - getReactionsCount(a));
-                } else if (feedSort === 'author') {
-                  rawList = [...rawList].sort((a, b) => (a.author?.name || '').localeCompare(b.author?.name || ''));
-                }
-
-                const postsToRender = rawList;
+                const postsToRender = posts.filter(p => !isBannedAuthor(p.author?.name, p.author?.username));
 
                 if (postsToRender.length === 0) {
                   if (feedMode === 'subscriptions') {
@@ -2721,17 +2898,37 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                         </div>
                       )}
 
-                      {/* Attached visual */}
-                      {post.image && (
-                        <div className="rounded-2xl overflow-hidden border max-h-80 shadow-xs">
-                          <img src={toBrowserMediaProxyUrl(post.image) || post.image} alt="Attachment" className="w-full h-full object-cover" />
-                        </div>
-                      )}
+                      {/* Attached visual (skip cover/album images already embedded inside V2/Rich body text) */}
+                      {(() => {
+                        const rawSingleImg = post.image && !isMediaUrlEmbeddedInContent(post.content || '', post.image)
+                          ? post.image
+                          : undefined;
+                        const remainingAlbum = Array.isArray(post.images)
+                          ? post.images.filter((u) => !isMediaUrlEmbeddedInContent(post.content || '', u))
+                          : [];
+                        const dedupedOutside: string[] = [];
+                        const seenOutside = new Set<string>();
+                        for (const u of [rawSingleImg, ...remainingAlbum]) {
+                          if (!u) continue;
+                          const k = getCanonicalMediaKey(u);
+                          if (k && !seenOutside.has(k)) {
+                            seenOutside.add(k);
+                            dedupedOutside.push(u);
+                          }
+                        }
 
-                      {/* Album Grid Support */}
-                      {post.images && post.images.length > 0 && (
-                        <AlbumGrid images={post.images} />
-                      )}
+                        if (dedupedOutside.length === 1) {
+                          return (
+                            <div className="rounded-2xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/70 via-pink-50/70 to-orange-50/70 p-1 shadow-xs flex justify-center">
+                              <img src={toBrowserMediaProxyUrl(dedupedOutside[0]) || dedupedOutside[0]} alt="Attachment" className="w-auto h-auto max-w-full max-h-[75vh] object-contain rounded-xl mx-auto block" />
+                            </div>
+                          );
+                        }
+                        if (dedupedOutside.length > 1) {
+                          return <AlbumGrid images={dedupedOutside} />;
+                        }
+                        return null;
+                      })()}
 
                       {/* Counts row */}
                       <div className="flex items-center justify-between border-b pb-2 text-[11px] text-slate-400 font-bold">
@@ -2745,8 +2942,8 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                           </div>
                           <span>{totalReactions} соавторов оценили</span>
                         </div>
-                        <div className="flex gap-2 text-[10px]">
-                          <span>{post.comments.length} комм.</span>
+                        <div className="flex gap-2 text-[14px] text-slate-600">
+                          <span>{Math.max(Number(post.commentsCount || 0), post.comments.length)} комм.</span>
                           <span>•</span>
                           <span>{post.sharesCount} репостов</span>
                         </div>
@@ -2832,7 +3029,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                             title="Обсудить (Комментарии)"
                           >
                             <MessageCircle className="w-4.5 h-4.5 text-orange-500" />
-                            <span className="text-[10px] font-black text-slate-700 font-mono">{post.comments.length}</span>
+                            <span className="text-[14px] font-bold text-slate-700">{Math.max(Number(post.commentsCount || 0), post.comments.length)}</span>
                           </button>
 
                           {/* Info popover tooltip */}
@@ -2865,6 +3062,41 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                           </div>
                         </div>
                       </div>
+
+                      {/* Most popular comment preview in social feed */}
+                      {post.comments.length === 0 && post.topComment && (
+                        <div
+                          onClick={() => {
+                            const slugOrId = (post as any).slug || post.id;
+                            window.history.pushState(null, '', `/posts/${slugOrId}#comment-${post.topComment!.id}`);
+                            window.dispatchEvent(new Event('popstate'));
+                          }}
+                          className="p-3 rounded-2xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 to-sky-50/85 border border-pink-200/90 hover:border-pink-400 cursor-pointer transition-all space-y-1.5 text-left"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={toBrowserMediaProxyUrl(post.topComment.authorAvatar || '') || post.topComment.authorAvatar || BRAND_ASSETS.heartAvatar}
+                                alt={post.topComment.authorName}
+                                className="w-6 h-6 rounded-full object-cover border border-pink-300 shrink-0"
+                              />
+                              <span className="text-[14px] font-bold text-slate-900 truncate">
+                                {post.topComment.authorName}
+                              </span>
+                              <span className="text-[14px] text-pink-700 font-semibold shrink-0">
+                                Популярный комментарий
+                              </span>
+                            </div>
+                            <span className="flex items-center gap-1 text-[14px] font-bold text-pink-600 shrink-0">
+                              <Heart className="w-4 h-4 fill-pink-500 text-pink-600" />
+                              <span>{Number(post.topComment.likesCount || 0)}</span>
+                            </span>
+                          </div>
+                          <p className="text-[14px] text-slate-800 line-clamp-2 leading-snug">
+                            {post.topComment.text}
+                          </p>
+                        </div>
+                      )}
 
                       {/* Comments list box */}
                       <div className="space-y-3 bg-slate-50/80 p-4 rounded-2xl border border-slate-100">
@@ -2958,6 +3190,36 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                 });
               })()}
               </div>
+
+              {feedPage < feedTotalPages && (
+                <div
+                  ref={feedLoadMoreSentinelRef}
+                  className="p-3 sm:p-4 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 via-pink-100/80 to-sky-100/80 backdrop-blur-md border border-pink-300 flex flex-wrap items-center justify-between gap-2.5 shadow-sm"
+                >
+                  <span className="text-[14px] font-semibold text-slate-800">
+                    Показано {posts.filter(p => !isBannedAuthor(p.author?.name, p.author?.username)).length} из {feedTotalCount} публикаций
+                  </span>
+                  <button
+                    type="button"
+                    disabled={feedLoadingMore}
+                    onClick={handleLoadMoreSocialPosts}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white text-[14px] font-bold shadow-xs hover:opacity-95 transition-opacity disabled:opacity-60 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {feedLoadingMore ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <ArrowDown className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{feedLoadingMore ? 'Загружаем ещё 10...' : 'Показать ещё 10'}</span>
+                  </button>
+                </div>
+              )}
+
+              {!feedLoading && !feedLoadingMore && feedTotalCount > 0 && feedPage >= feedTotalPages && (
+                <div className="p-3 rounded-2xl bg-gradient-to-r from-sky-100/70 via-pink-100/70 via-orange-100/70 via-pink-100/70 to-sky-100/70 border border-pink-200 text-center text-[14px] font-medium text-slate-700">
+                  Показаны все публикации ({posts.filter(p => !isBannedAuthor(p.author?.name, p.author?.username)).length})
+                </div>
+              )}
             </section>
         )}
 

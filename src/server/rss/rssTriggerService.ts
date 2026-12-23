@@ -18,6 +18,7 @@ import {
 import { reuploadExternalMediaToCloud } from './media/rssMediaValidator';
 import {
   resolveChannelTopicContextForRss,
+  RssHunterMeta,
   selectBestRssArticleWithAi
 } from './rssAiSelector';
 import {
@@ -54,6 +55,14 @@ export interface RssFormattedPayload {
   author?: string;
   selectionReason?: string;
   aiCandidatesCount?: number;
+  viralScore?: number;
+  whyShare?: string;
+  whatToShow?: string;
+  discussionHook?: string;
+  coverIdea?: string;
+  signalLabel?: string;
+  discussionUrl?: string;
+  independentSourcesCount?: number;
 }
 
 function normalizeChKeyForHistory(raw: string): string {
@@ -294,6 +303,7 @@ export async function buildRssItemPayload(params: {
   reuploadMedia?: boolean;
   selectionReason?: string;
   aiCandidatesCount?: number;
+  hunterMeta?: RssHunterMeta;
   allNodes?: any[];
   scenarioMeta?: any;
 }): Promise<RssFormattedPayload> {
@@ -446,7 +456,10 @@ export async function buildRssItemPayload(params: {
     pubDateIso: single.pubDateIso,
     author: single.author || '',
     ...(params.selectionReason ? { selectionReason: params.selectionReason } : {}),
-    ...(params.aiCandidatesCount ? { aiCandidatesCount: params.aiCandidatesCount } : {})
+    ...(params.aiCandidatesCount ? { aiCandidatesCount: params.aiCandidatesCount } : {}),
+    ...(params.hunterMeta ? { viralScore: params.hunterMeta.viralScore, whyShare: params.hunterMeta.whyShare, whatToShow: params.hunterMeta.whatToShow, discussionHook: params.hunterMeta.discussionHook, coverIdea: params.hunterMeta.coverIdea, signalLabel: params.hunterMeta.signalLabel } : {}),
+    ...(single.discussionUrl ? { discussionUrl: single.discussionUrl } : {}),
+    ...(single.independentSourcesCount ? { independentSourcesCount: single.independentSourcesCount } : {})
   };
 }
 
@@ -659,7 +672,10 @@ export async function executeTriggerRssFeedNode(params: {
         messageFormat: activeFmt,
         outputFormatMode: cfg.outputFormatMode,
         ...(runningContext.selectionReason ? { selectionReason: runningContext.selectionReason } : {}),
-        ...(runningContext.aiCandidatesCount ? { aiCandidatesCount: runningContext.aiCandidatesCount } : {})
+        ...(runningContext.aiCandidatesCount ? { aiCandidatesCount: runningContext.aiCandidatesCount } : {}),
+        ...(runningContext.viralScore !== undefined ? { viralScore: runningContext.viralScore, whyShare: runningContext.whyShare, whatToShow: runningContext.whatToShow, discussionHook: runningContext.discussionHook, coverIdea: runningContext.coverIdea, signalLabel: runningContext.signalLabel } : {}),
+        ...(runningContext.discussionUrl ? { discussionUrl: runningContext.discussionUrl } : {}),
+        ...(runningContext.independentSourcesCount ? { independentSourcesCount: runningContext.independentSourcesCount } : {})
       },
       message: runningContext.selectionReason
         ? `Нейро-отбор Rss (${formatIirkyCount(preCost)}): «${String(runningContext.title || 'Без заголовка').slice(0, 65)}»`
@@ -674,8 +690,8 @@ export async function executeTriggerRssFeedNode(params: {
   const scenId = String(scenarioId || '');
   const prevState = scenId ? await getRssFeedStateForScenario(scenId).catch(() => null) : null;
   const fetched = await fetchAndMergeRssFeeds(cfg.urls);
-  const filtered = applyItemFilters(fetched.items, cfg);
-  const seenRes = isTestRun
+  let filtered = applyItemFilters(fetched.items, cfg);
+  let seenRes = isTestRun
     ? { unseen: filtered, seenCount: 0, keys: [] }
     : await filterUnseenRssItems(
         filtered,
@@ -685,16 +701,65 @@ export async function executeTriggerRssFeedNode(params: {
         prevState?.last_item_pub_date_ms || 0
       );
 
+  let usedWidenedPool = false;
+  if (
+    seenRes.unseen.length === 0 &&
+    fetched.items.length > 0 &&
+    (cfg.aiAllowOffTopic || filtered.length === 0)
+  ) {
+    const widenedCfg = {
+      ...cfg,
+      maxAgeHours: Math.max(168, Number(cfg.maxAgeHours || 0)),
+      includeKeywords: cfg.aiAllowOffTopic ? '' : cfg.includeKeywords
+    };
+    const widenedFiltered = applyItemFilters(fetched.items, widenedCfg);
+    const widenedSeen = isTestRun
+      ? { unseen: widenedFiltered, seenCount: 0, keys: [] }
+      : await filterUnseenRssItems(
+          widenedFiltered,
+          cfg.dedupScope,
+          scenId,
+          cleanUserId,
+          0
+        );
+    if (widenedSeen.unseen.length > 0) {
+      filtered = widenedFiltered;
+      seenRes = widenedSeen;
+      usedWidenedPool = true;
+    } else if (cfg.aiAllowOffTopic) {
+      const allTimeCfg = {
+        ...cfg,
+        maxAgeHours: 0,
+        includeKeywords: ''
+      };
+      const allTimeFiltered = applyItemFilters(fetched.items, allTimeCfg);
+      const allTimeSeen = isTestRun
+        ? { unseen: allTimeFiltered, seenCount: 0, keys: [] }
+        : await filterUnseenRssItems(
+            allTimeFiltered,
+            cfg.dedupScope,
+            scenId,
+            cleanUserId,
+            0
+          );
+      if (allTimeSeen.unseen.length > 0) {
+        filtered = allTimeFiltered;
+        seenRes = allTimeSeen;
+        usedWidenedPool = true;
+      }
+    }
+  }
+
   const availablePool = seenRes.unseen.length > 0 ? seenRes.unseen : isTestRun ? filtered : [];
   if (availablePool.length === 0) {
+    const filterReason =
+      fetched.feedErrors.length > 0 && fetched.items.length === 0
+        ? `Ошибка загрузки Rss: ${fetched.feedErrors[0]?.error}`
+        : filtered.length === 0 && fetched.items.length > 0
+        ? `В ленте ${fetched.items.length} зап., но свежих по фильтру (${cfg.maxAgeHours} ч.) не найдено`
+        : `Проверено ${fetched.items.length} зап. (свежих ${filtered.length}, уже в истории ${seenRes.seenCount}) — новых записей нет`;
     if (!isTestRun && scenId) {
       const topItem = filtered[0] || fetched.items[0];
-      const decisionMsg =
-        fetched.feedErrors.length > 0 && fetched.items.length === 0
-          ? `Ошибка загрузки Rss: ${fetched.feedErrors[0]?.error}`
-          : filtered.length === 0 && fetched.items.length > 0
-          ? `В ленте ${fetched.items.length} зап., но свежих по фильтру (${cfg.maxAgeHours} ч.) не найдено`
-          : `Проверено ${fetched.items.length} зап. (свежих ${filtered.length}, уже в истории ${seenRes.seenCount}) — новых записей нет`;
       await upsertRssFeedStateBothHosts({
         scenarioId: scenId,
         feedUrl: cfg.urls[0] || '',
@@ -706,7 +771,7 @@ export async function executeTriggerRssFeedNode(params: {
         freshItemsCount: filtered.length,
         unseenItemsCount: 0,
         seenItemsCount: seenRes.seenCount,
-        lastPollDecision: decisionMsg,
+        lastPollDecision: filterReason,
         nowMs: Date.now(),
         lastError: fetched.feedErrors[0]?.error || ''
       });
@@ -714,7 +779,7 @@ export async function executeTriggerRssFeedNode(params: {
     return {
       output: {
         skippedNoNewItems: true,
-        filterReason: 'Новых записей в Rss-ленте не найдено',
+        filterReason,
         topic: '',
         text: ''
       },
@@ -722,7 +787,7 @@ export async function executeTriggerRssFeedNode(params: {
       message:
         fetched.feedErrors.length > 0 && fetched.items.length === 0
           ? `Не удалось загрузить Rss: ${fetched.feedErrors[0]?.error}`
-          : 'Новых записей в Rss-ленте пока нет — пропуск без списания',
+          : `${filterReason} — пропуск без списания`,
       actualCost: 0
     };
   }
@@ -731,6 +796,7 @@ export async function executeTriggerRssFeedNode(params: {
   let actualCost = 0;
   let selectionReason: string | undefined;
   let aiCandidatesCount: number | undefined;
+  let hunterMeta: RssHunterMeta | undefined;
 
   if (cfg.aiSelectBest) {
     const channelTopicContext = resolveChannelTopicContextForRss({
@@ -753,11 +819,16 @@ export async function executeTriggerRssFeedNode(params: {
       totalFreshCount: filtered.length,
       alreadySeenCount: seenRes.seenCount,
       historyTitles,
-      daysWindow: cfg.maxAgeDays,
+      daysWindow: usedWidenedPool ? 7 : cfg.maxAgeDays,
+      allowOffTopic: Boolean(cfg.aiAllowOffTopic),
+      selectMode: cfg.aiSelectMode,
       signal
     });
     batch = [picked.chosenItem];
-    selectionReason = picked.selectionReason;
+    hunterMeta = picked.hunterMeta;
+    selectionReason = usedWidenedPool
+      ? `${picked.selectionReason} (взят расширенный архив за 7 дн., т.к. за ${cfg.maxAgeHours} ч. необработанных записей не осталось)`
+      : picked.selectionReason;
     aiCandidatesCount = picked.candidatesCount;
     actualCost = picked.aiCalled
       ? Number(getPricingConfigFromDb().scenarioAi.rssAiSelectBest ?? 2)
@@ -774,6 +845,7 @@ export async function executeTriggerRssFeedNode(params: {
     reuploadMedia: true,
     selectionReason,
     aiCandidatesCount,
+    hunterMeta,
     allNodes,
     scenarioMeta
   });

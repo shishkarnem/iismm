@@ -56,7 +56,7 @@ function renderVideoOrLargeCard(
           controls
           playsInline
           preload="auto"
-          className={`w-full max-w-full object-contain bg-white/40 ${isCompact ? 'max-h-56' : 'max-h-96'}`}
+          className={`w-full h-auto max-w-full object-contain bg-white/40 mx-auto block ${isCompact ? 'max-h-[420px]' : 'max-h-[75vh]'}`}
         />
         {item.caption && (
           <figcaption className="px-3 py-2 text-[14px] text-slate-800 font-medium break-words border-t border-pink-200/70">
@@ -80,7 +80,7 @@ function renderVideoOrLargeCard(
           <CachedMediaImage
             src={posterUrl}
             alt={item.caption || 'Превью видео'}
-            className={`w-full max-w-full object-contain ${isCompact ? 'max-h-48' : 'max-h-80'}`}
+            className={`w-auto h-auto max-w-full object-contain mx-auto block ${isCompact ? 'max-h-[420px]' : 'max-h-[75vh]'}`}
           />
         </div>
       )}
@@ -140,7 +140,7 @@ export const TgGalleryBlock: React.FC<{
         <ImageIcon size={15} className="text-pink-600 shrink-0" />
         <span>Медиагалерея ({items.length})</span>
       </div>
-      <div className={`grid gap-2.5 ${gridCols}`}>
+      <div className={`grid items-start gap-2.5 ${gridCols}`}>
         {items.map((item, idx) => {
           if (item.type === 'video' || item.type === 'animation') {
             return renderVideoOrLargeCard(item, isCompact, idx, onImageClick);
@@ -159,7 +159,7 @@ export const TgGalleryBlock: React.FC<{
                 <CachedMediaImage
                   src={imgUrl}
                   alt={item.caption || `Фото ${idx + 1}`}
-                  className={`w-full max-w-full object-contain mx-auto ${isCompact ? 'max-h-44' : 'max-h-80'}`}
+                  className={`w-auto h-auto max-w-full object-contain mx-auto block ${isCompact ? 'max-h-[420px]' : 'max-h-[70vh]'}`}
                 />
               </div>
               {item.caption && (

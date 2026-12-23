@@ -708,7 +708,7 @@ export async function callProTalkFunction621(options: {
 
           return {
             imageUrl: finalPublicUrl,
-            originalUrl,
+            originalUrl: finalPublicUrl,
             downloadUrl: finalPublicUrl,
             width: imgObj?.width || defaultW,
             height: imgObj?.height || defaultH,

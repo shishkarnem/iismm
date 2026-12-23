@@ -458,7 +458,7 @@ export function buildFallbackScenarioFromIntent(params: {
         config: {
           promptSourceMode: 'each_rich_part',
           handoffMode: 'parts_stream',
-          promptVisualStyle: 'Современная редакционная иллюстрация, мягкий объемный свет'
+          promptVisualStyle: ''
         }
       });
       if (needSlideshow) {
@@ -494,7 +494,7 @@ export function buildFallbackScenarioFromIntent(params: {
         config: {
           promptSourceMode: 'previous_step',
           handoffMode: 'summary',
-          promptVisualStyle: 'Современная редакционная иллюстрация, мягкий свет'
+          promptVisualStyle: ''
         }
       },
       {

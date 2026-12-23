@@ -70,7 +70,7 @@ export const CascadingCarouselPanel: React.FC<CascadingCarouselPanelProps> = ({
     {
       value: 'func_829',
       label: `829 🍌🍌🍌 (1к · jpg) · ${cost829} Иирок/кадр`,
-      sublabel: 'Основная модель: до 14 референсов, чёткие русские надписи без капслока и плотный фон jpg'
+      sublabel: 'Основная модель: до 14 референсов, чёткие русские надписи и плотный фон jpg'
     },
     {
       value: 'func_791',

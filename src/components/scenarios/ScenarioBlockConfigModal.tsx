@@ -28,6 +28,7 @@ import { CollapsibleSection } from '../ui-kit/CollapsibleSection';
 import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveActionBtn';
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { TriggerScheduleConfig } from './schedule/TriggerScheduleConfig';
+import { VkScenarioNodeConfig } from './vk/VkScenarioNodeConfig';
 import { BeautyPostConfig } from './styling/BeautyPostConfig';
 import { ParserWebhookAndRewriteConfig } from './parser/ParserWebhookAndRewriteConfig';
 import { TriggerRssFeedConfig } from './rss/TriggerRssFeedConfig';
@@ -298,6 +299,14 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
                 scenarioCategory={currentScenario.topicCategory || currentScenario.category}
                 targetChannels={currentScenario.targetChannels}
                 onToggleScenarioEnabled={onToggleScenarioEnabled}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* VKontakte community parser & publisher blocks (in development) */}
+            {(selectedNode.type === 'trigger_vk_community' || selectedNode.type === 'action_publish_vk') && (
+              <VkScenarioNodeConfig
+                node={selectedNode}
                 onUpdateConfig={updateConfig}
               />
             )}

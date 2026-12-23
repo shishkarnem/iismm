@@ -23,6 +23,7 @@ import { formatAbsoluteUrl, isVideoMediaUrl } from '../../../utils/urlUtils';
 import { toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 import { resolveRichExternalAttachmentDisplay } from '../../../utils/formatting/richAttachmentPreviewSync';
 import type { RichMediaInsertTab } from '../modals/EditorMediaModal';
+import { VideoCompressControl } from '../video/VideoCompressControl';
 
 export type PostAttachmentType =
   | 'none'
@@ -51,6 +52,7 @@ interface EditorAttachmentsSectionProps {
   onOpenImageBuilderForAlbum: () => void;
   onOpenMediaModal?: (tab?: RichMediaInsertTab) => void;
   onMoveAttachmentToText?: () => void;
+  userId?: string;
 }
 
 function getAttachmentOptions(isRich: boolean): { value: PostAttachmentType; label: string; sublabel: string }[] {
@@ -135,7 +137,8 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
   onOpenImageBuilderForCover,
   onOpenImageBuilderForAlbum,
   onOpenMediaModal,
-  onMoveAttachmentToText
+  onMoveAttachmentToText,
+  userId
 }) => {
   const isRich = messageFormat === 'rich';
   const options = getAttachmentOptions(isRich);
@@ -298,8 +301,15 @@ export const EditorAttachmentsSection: React.FC<EditorAttachmentsSectionProps> =
             )}
 
             {attachmentType === 'video' && attachmentUrl && (
-              <div className="rounded-xl overflow-hidden border border-pink-300/80 max-w-sm bg-white/75">
-                <video src={toBrowserMediaProxyUrl(attachmentUrl)} controls className="w-full max-h-56 object-contain" />
+              <div className="space-y-3">
+                <div className="rounded-xl overflow-hidden border border-pink-300/80 max-w-sm bg-white/75">
+                  <video src={toBrowserMediaProxyUrl(attachmentUrl)} controls className="w-full max-h-56 object-contain" />
+                </div>
+                <VideoCompressControl
+                  videoUrl={attachmentUrl}
+                  userId={userId}
+                  onCompressedReady={(url) => onChangeAttachmentUrl(url)}
+                />
               </div>
             )}
 

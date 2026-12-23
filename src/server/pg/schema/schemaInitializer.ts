@@ -647,6 +647,8 @@ export async function ensurePostgresSchemaInCloud(targetBaseUrl?: string): Promi
         'sbp_scenario_architect_edit'
       ])
     );
+
+    await upsertPromptSeedsWithMarker('scenario_prompts_v15_allow_caps_no_forced_style', null);
   } catch (seedErr) {
     console.warn('[PostgreSQL ProTalk] Non-fatal scenario_block_prompts seed warning:', seedErr);
   }
@@ -703,22 +705,45 @@ export async function ensurePostgresSchemaInCloud(targetBaseUrl?: string): Promi
   // Seed & upgrade lively human templates catalog into Cloud PG generation_templates
   if (existingTables.has('generation_templates')) {
     try {
-      const tplV7Marker = await pgQuery<{ setting_value: string }>(
-        `SELECT setting_value FROM app_settings WHERE setting_key = 'human_templates_v7_banana_829_202612' LIMIT 1`,
+      const tplV8Marker = await pgQuery<{ setting_value: string }>(
+        `SELECT setting_value FROM app_settings WHERE setting_key = 'human_templates_v8_image_styles_no_caps_202612' LIMIT 1`,
         [],
         { safeMode: true }
       );
-      if (!tplV7Marker?.rows?.length) {
+      if (!tplV8Marker?.rows?.length) {
         const failedTpl = await syncSystemTemplatesToCloudPg({ overwriteSystem: true });
         await pgQuery(
           `UPDATE generation_templates
            SET config_json = REPLACE(config_json, 'func_784', 'func_826')
            WHERE is_system = 1 AND config_json LIKE '%func_784%'`
         ).catch(() => null);
+        // Remove any lingering caps-lock bans and fix Иирк*/Rss casing in live DB templates & scenarios
+        await pgQuery(
+          `UPDATE generation_templates
+           SET prompt = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(prompt, 'без капслока', ''), 'не используй капслок', ''), 'Не используй капслок', ''), 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок'), 'Иирка', 'ИИрка'),
+               description = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(description, 'без капслока', ''), 'не используй капслок', ''), 'Не используй капслок', ''), 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок'), 'Иирка', 'ИИрка'),
+               title = REPLACE(REPLACE(REPLACE(title, 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок'), 'Иирка', 'ИИрка')
+           WHERE prompt LIKE '%капслок%' OR description LIKE '%капслок%' OR prompt LIKE '%Иир%' OR description LIKE '%Иир%' OR title LIKE '%Иир%'`
+        ).catch(() => null);
+        if (existingTables.has('scenario_block_prompts')) {
+          await pgQuery(
+            `UPDATE scenario_block_prompts
+             SET system_prompt = REPLACE(REPLACE(REPLACE(REPLACE(system_prompt, 'без капслока', ''), 'не используй капслок', ''), 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок'),
+                 user_prompt_template = REPLACE(REPLACE(REPLACE(REPLACE(user_prompt_template, 'без капслока', ''), 'не используй капслок', ''), 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок')
+             WHERE system_prompt LIKE '%капслок%' OR user_prompt_template LIKE '%капслок%' OR system_prompt LIKE '%Иир%' OR user_prompt_template LIKE '%Иир%'`
+          ).catch(() => null);
+        }
+        if (existingTables.has('sceneries')) {
+          await pgQuery(
+            `UPDATE sceneries
+             SET nodes_json = REPLACE(REPLACE(REPLACE(REPLACE(nodes_json, 'без капслока', ''), 'не используй капслок', ''), 'Иирки', 'ИИрки'), 'Иирок', 'ИИрок')
+             WHERE nodes_json LIKE '%капслок%' OR nodes_json LIKE '%Иир%'`
+          ).catch(() => null);
+        }
         if (failedTpl === 0) {
           await pgQuery(
             `INSERT INTO app_settings (setting_key, setting_value, updated_at)
-             VALUES ('human_templates_v1_seeded', '1', $1), ('human_templates_v2_deep_202612', '1', $1), ('human_templates_v3_muse_818_202612', '1', $1), ('human_templates_v4_muse_carousel_202612', '1', $1), ('human_templates_v5_flux_826_202612', '1', $1), ('human_templates_v6_rss_763_202612', '1', $1), ('human_templates_v7_banana_829_202612', '1', $1)
+             VALUES ('human_templates_v1_seeded', '1', $1), ('human_templates_v2_deep_202612', '1', $1), ('human_templates_v3_muse_818_202612', '1', $1), ('human_templates_v4_muse_carousel_202612', '1', $1), ('human_templates_v5_flux_826_202612', '1', $1), ('human_templates_v6_rss_763_202612', '1', $1), ('human_templates_v7_banana_829_202612', '1', $1), ('human_templates_v8_image_styles_no_caps_202612', '1', $1)
              ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
             [nowIso]
           ).catch(() => null);

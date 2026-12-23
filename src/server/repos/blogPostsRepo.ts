@@ -15,6 +15,11 @@ import {
 export function fetchAllBlogPostsFromPg(options?: {
   tab?: 'recommendations' | 'subscriptions' | 'yours' | 'new';
   userId?: string;
+  authorId?: string;
+  authorUsername?: string;
+  authorName?: string;
+  sort?: 'date' | 'popularity' | 'author';
+  sortDir?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
 }): any[] {
@@ -150,6 +155,18 @@ export function fetchAllBlogPostsFromPg(options?: {
     } catch {}
 
     const commentsCountMap = new Map<string, number>();
+    const topCommentMap = new Map<string, {
+      id: string;
+      postId: string;
+      parentCommentId: string | null;
+      authorName: string;
+      authorAvatar: string;
+      authorUserId?: string;
+      authorUsername?: string;
+      text: string;
+      likesCount: number;
+      createdAt: string;
+    }>();
     try {
       const cBulkRes = dbInstance.exec('SELECT post_id, COUNT(*) FROM post_comments GROUP BY post_id');
       if (cBulkRes[0]?.values) {
@@ -157,6 +174,32 @@ export function fetchAllBlogPostsFromPg(options?: {
           if (row[0]) {
             commentsCountMap.set(String(row[0]), Number(row[1]) || 0);
           }
+        }
+      }
+      const cTopRes = dbInstance.exec(
+        `SELECT id, post_id, parent_comment_id, author_name, author_avatar, author_user_id, author_username, text, COALESCE(likes_count, 0), created_at
+         FROM post_comments
+         ORDER BY COALESCE(likes_count, 0) DESC, created_at DESC`
+      );
+      if (cTopRes[0]?.values) {
+        for (const row of cTopRes[0].values) {
+          const pid = row[1] ? String(row[1]) : '';
+          if (!pid || topCommentMap.has(pid)) continue;
+          const uid = row[5] ? String(row[5]) : '';
+          const matchedUser = uid ? userMap.get(uid) || null : null;
+          topCommentMap.set(pid, {
+            id: String(row[0]),
+            postId: pid,
+            parentCommentId: row[2] ? String(row[2]) : null,
+            authorName: matchedUser?.name || String(row[3] || 'Пользователь'),
+            authorAvatar:
+              normalizeProTalkMediaUrl(matchedUser?.avatar || String(row[4] || '')) || BRAND_ASSETS.heartAvatar,
+            authorUserId: uid || undefined,
+            authorUsername: matchedUser?.username || (row[6] ? String(row[6]) : undefined),
+            text: String(row[7] || ''),
+            likesCount: Number(row[8]) || 0,
+            createdAt: String(row[9] || '')
+          });
         }
       }
     } catch {}
@@ -211,6 +254,14 @@ export function fetchAllBlogPostsFromPg(options?: {
       const commentsCount =
         (commentsCountMap.get(idKey) || 0) +
         (slugKey && slugKey !== idKey ? commentsCountMap.get(slugKey) || 0 : 0);
+      const topById = topCommentMap.get(idKey) || null;
+      const topBySlug = slugKey && slugKey !== idKey ? topCommentMap.get(slugKey) || null : null;
+      const topComment =
+        topById && topBySlug
+          ? topBySlug.likesCount > topById.likesCount
+            ? topBySlug
+            : topById
+          : topById || topBySlug || undefined;
 
       const reactions: Record<string, number> = { like: 0, love: 0, fire: 0, haha: 0, wow: 0 };
       const rById = reactionsCountMap.get(idKey);
@@ -291,6 +342,7 @@ export function fetchAllBlogPostsFromPg(options?: {
         sharesCount: r.shares_count || 0,
         reactions,
         commentsCount,
+        topComment,
         image: r.image_url || undefined,
         videoUrl: r.video_url || undefined,
         album: album.length > 0 ? album : undefined,
@@ -311,15 +363,11 @@ export function fetchAllBlogPostsFromPg(options?: {
       };
     });
 
-    if (options?.tab === 'recommendations') {
-      posts = posts.sort((a, b) => {
-        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
-        if (Boolean(a.isPromoted) !== Boolean(b.isPromoted)) return a.isPromoted ? -1 : 1;
-        const scoreA = (a.views || 0) * 0.5 + (a.likes || 0) * 2 + (a.commentsCount || 0) * 3;
-        const scoreB = (b.views || 0) * 0.5 + (b.likes || 0) * 2 + (b.commentsCount || 0) * 3;
-        return scoreB - scoreA;
-      });
-    } else if (options?.tab === 'subscriptions') {
+    const filterAuthorId = (options?.authorId || '').trim().toLowerCase();
+    const filterAuthorUsername = (options?.authorUsername || '').replace(/^@/, '').trim().toLowerCase();
+    const filterAuthorName = (options?.authorName || '').trim().toLowerCase();
+
+    if (options?.tab === 'subscriptions') {
       if (options?.userId) {
         try {
           const subRes = dbInstance.exec('SELECT target_id FROM user_subscriptions WHERE follower_id = ?', [
@@ -333,14 +381,53 @@ export function fetchAllBlogPostsFromPg(options?: {
       } else {
         posts = [];
       }
+    } else if (options?.tab === 'yours' && options?.userId) {
+      posts = posts.filter((p) => p.userId === String(options.userId));
+    }
+
+    if (filterAuthorId || filterAuthorUsername || filterAuthorName) {
+      posts = posts.filter((p) => {
+        const pUid = String(p.userId || p.author?.id || '').toLowerCase();
+        const pUsername = String(p.author?.username || '').replace(/^@/, '').toLowerCase();
+        const pName = String(p.author?.name || '').toLowerCase();
+        const matchId = Boolean(filterAuthorId && pUid && (filterAuthorId === pUid || filterAuthorId.includes(pUid) || pUid.includes(filterAuthorId)));
+        const matchUsername = Boolean(filterAuthorUsername && pUsername && (filterAuthorUsername === pUsername || filterAuthorUsername.includes(pUsername) || pUsername.includes(filterAuthorUsername)));
+        const matchName = Boolean(filterAuthorName && pName && (filterAuthorName === pName || filterAuthorName.includes(pName) || pName.includes(filterAuthorName)));
+        return matchId || matchUsername || matchName;
+      });
+    }
+
+    const explicitSort = options?.sort;
+    const dirMul = options?.sortDir === 'asc' ? 1 : -1;
+
+    if (explicitSort === 'popularity') {
+      const getPopScore = (p: any) => {
+        const likesSum = Object.values(p.reactions || {}).reduce<number>((acc, cur) => acc + (Number(cur) || 0), 0);
+        const effLikes = Math.max(likesSum, Number(p.likes || 0));
+        return effLikes * 2 + (Number(p.views) || 0) + (Number(p.commentsCount) || 0) * 3;
+      };
+      posts = posts.sort((a, b) => (getPopScore(a) - getPopScore(b)) * dirMul);
+    } else if (explicitSort === 'author') {
       posts = posts.sort((a, b) => {
-        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        const cmp = String(a.author?.name || '').localeCompare(String(b.author?.name || ''), 'ru');
+        if (cmp !== 0) return cmp * dirMul;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-    } else if (options?.tab === 'yours') {
-      if (options?.userId) {
-        posts = posts.filter((p) => p.userId === String(options.userId));
-      }
+    } else if (explicitSort === 'date') {
+      posts = posts.sort((a, b) => {
+        if (dirMul === -1 && Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        if (dirMul === -1 && Boolean(a.isPromoted) !== Boolean(b.isPromoted)) return a.isPromoted ? -1 : 1;
+        return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dirMul;
+      });
+    } else if (options?.tab === 'recommendations') {
+      posts = posts.sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        if (Boolean(a.isPromoted) !== Boolean(b.isPromoted)) return a.isPromoted ? -1 : 1;
+        const scoreA = (a.views || 0) * 0.5 + (a.likes || 0) * 2 + (a.commentsCount || 0) * 3;
+        const scoreB = (b.views || 0) * 0.5 + (b.likes || 0) * 2 + (b.commentsCount || 0) * 3;
+        return scoreB - scoreA;
+      });
+    } else if (options?.tab === 'subscriptions' || options?.tab === 'yours') {
       posts = posts.sort((a, b) => {
         if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
@@ -532,30 +619,54 @@ export function incrementBlogPostSharesInPg(slugOrId: string, shareData?: any): 
   return 0;
 }
 
-export function fetchCommentsForPostFromPg(postId: string, postSlug?: string): any[] {
+export function fetchCommentsForPostFromPg(postIdOrSlug: string, postSlug?: string): any[] {
   const dbInstance = getSyncPgDB();
   if (!dbInstance) return [];
   try {
+    const candidateKeys = new Set<string>();
+    const rawKey = String(postIdOrSlug || '').trim();
+    if (rawKey) candidateKeys.add(rawKey);
+    if (postSlug && String(postSlug).trim()) candidateKeys.add(String(postSlug).trim());
+
+    try {
+      const pRes = dbInstance.exec(
+        'SELECT id, slug FROM posts WHERE id = ? OR slug = ? LIMIT 1',
+        [rawKey, postSlug || rawKey]
+      );
+      const pRow = pRes?.[0]?.values?.[0];
+      if (pRow) {
+        if (pRow[0]) candidateKeys.add(String(pRow[0]).trim());
+        if (pRow[1]) candidateKeys.add(String(pRow[1]).trim());
+      }
+    } catch {}
+
+    const keys = Array.from(candidateKeys).filter(Boolean);
+    if (keys.length === 0) return [];
+    const placeholders = keys.map(() => '?').join(', ');
+
     const res = dbInstance.exec(
-      'SELECT id, post_id, parent_comment_id, author_name, author_avatar, author_user_id, author_username, text, likes_count, created_at, audio_url FROM post_comments WHERE post_id = ? OR post_id = ? ORDER BY created_at ASC',
-      [postId, postSlug || postId]
+      `SELECT id, post_id, parent_comment_id, author_name, author_avatar, author_user_id, author_username, text, COALESCE(likes_count, 0) AS likes_count, created_at, audio_url FROM post_comments WHERE post_id IN (${placeholders}) ORDER BY created_at ASC`,
+      keys
     );
     if (!res[0]) return [];
     const columns = res[0].columns;
 
     const userMap: Record<string, { name: string; avatar: string; username?: string }> = {};
     try {
-      const uRes = dbInstance.exec('SELECT id, first_name, last_name, photo_url, username, telegram_id FROM users');
+      const uRes = dbInstance.exec(
+        'SELECT id, first_name, last_name, user_avatar, photo_url, username, telegram_id FROM users'
+      );
       if (uRes[0] && uRes[0].values) {
         uRes[0].values.forEach((uRow: any[]) => {
           const fullName = `${uRow[1] || ''} ${uRow[2] || ''}`.trim();
+          const avatarCandidate = uRow[3] || uRow[4];
           const uInfo = {
-            name: fullName || uRow[4] || 'Пользователь',
-            avatar: normalizeProTalkMediaUrl(uRow[3]) || BRAND_ASSETS.heartAvatar,
-            username: uRow[4] || undefined
+            name: fullName || uRow[5] || 'Пользователь',
+            avatar: normalizeProTalkMediaUrl(avatarCandidate) || BRAND_ASSETS.heartAvatar,
+            username: uRow[5] || undefined
           };
           if (uRow[0]) userMap[String(uRow[0])] = uInfo;
-          if (uRow[5]) userMap[String(uRow[5])] = uInfo;
+          if (uRow[6]) userMap[String(uRow[6])] = uInfo;
         });
       }
     } catch {}
@@ -608,12 +719,36 @@ export function addCommentToPostInPg(params: {
   text: string;
   audioUrl?: string;
   audio_url?: string;
+  likesCount?: number;
+  createdAt?: string;
+  skipNotifications?: boolean;
+  skipSave?: boolean;
 }): any {
   const dbInstance = getSyncPgDB();
   if (!dbInstance) return null;
   const newId = `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const createdAt = new Date().toISOString();
+  const createdAt = params.createdAt || new Date().toISOString();
   const effectiveAudioUrl = params.audioUrl || params.audio_url || null;
+  const initialLikes = Math.max(0, Math.round(Number(params.likesCount) || 0));
+
+  let canonicalPostId = String(params.postId || '').trim();
+  let postAuthorId: string | null = null;
+  let postTitle = 'публикация';
+  let postSlug = canonicalPostId;
+
+  try {
+    const pLookup = dbInstance.exec('SELECT id, slug, user_id, title FROM posts WHERE id = ? OR slug = ? LIMIT 1', [
+      canonicalPostId,
+      canonicalPostId
+    ]);
+    if (pLookup?.[0]?.values?.[0]) {
+      const row = pLookup[0].values[0];
+      canonicalPostId = String(row[0]);
+      postSlug = row[1] ? String(row[1]) : canonicalPostId;
+      postAuthorId = row[2] ? String(row[2]) : null;
+      postTitle = row[3] ? String(row[3]) : 'публикация';
+    }
+  } catch {}
 
   let effectiveAuthorName = params.authorName || 'Пользователь';
   let effectiveAuthorAvatar = normalizeProTalkMediaUrl(params.authorAvatar) || BRAND_ASSETS.heartAvatar;
@@ -623,7 +758,7 @@ export function addCommentToPostInPg(params: {
   if (params.authorUserId) {
     try {
       const uRes = dbInstance.exec(
-        'SELECT id, first_name, last_name, username, photo_url, telegram_id FROM users WHERE id = ? OR telegram_id = ? LIMIT 1',
+        'SELECT id, first_name, last_name, username, user_avatar, photo_url, telegram_id FROM users WHERE id = ? OR telegram_id = ? LIMIT 1',
         [params.authorUserId, params.authorUserId]
       );
       if (uRes[0] && uRes[0].values && uRes[0].values[0]) {
@@ -632,7 +767,8 @@ export function addCommentToPostInPg(params: {
         const fullName = `${uRow[1] || ''} ${uRow[2] || ''}`.trim();
         if (fullName) effectiveAuthorName = fullName;
         if (uRow[3]) effectiveAuthorUsername = String(uRow[3]);
-        if (uRow[4]) effectiveAuthorAvatar = String(uRow[4]);
+        const resolvedAvatar = normalizeProTalkMediaUrl(uRow[4] || uRow[5]);
+        if (resolvedAvatar) effectiveAuthorAvatar = resolvedAvatar;
       }
     } catch {}
   }
@@ -643,36 +779,18 @@ export function addCommentToPostInPg(params: {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       newId,
-      params.postId,
+      canonicalPostId,
       params.parentCommentId || null,
       effectiveAuthorName,
       effectiveAuthorAvatar,
       effectiveAuthorUserId,
       effectiveAuthorUsername,
       params.text,
-      0,
+      initialLikes,
       createdAt,
       effectiveAudioUrl
     ]
   );
-
-  let postAuthorId: string | null = null;
-  let postTitle = 'публикация';
-  let postSlug = params.postId;
-
-  try {
-    const pRes = dbInstance.exec('SELECT id, slug, user_id, title FROM posts WHERE id = ? OR slug = ? LIMIT 1', [
-      params.postId,
-      params.postId
-    ]);
-    if (pRes[0] && pRes[0].values && pRes[0].values[0]) {
-      const row = pRes[0].values[0];
-      const pId = String(row[0]);
-      postSlug = row[1] ? String(row[1]) : pId;
-      postAuthorId = row[2] ? String(row[2]) : null;
-      postTitle = row[3] ? String(row[3]) : 'публикация';
-    }
-  } catch {}
 
   let parentAuthorId: string | null = null;
   if (params.parentCommentId) {
@@ -686,38 +804,42 @@ export function addCommentToPostInPg(params: {
     } catch {}
   }
 
-  if (params.parentCommentId && parentAuthorId && String(parentAuthorId) !== String(effectiveAuthorUserId)) {
-    try {
-      createNotificationInDb(dbInstance as any, {
-        userId: String(parentAuthorId),
-        type: 'social',
-        title: '💬 Ответ на ваш комментарий',
-        message: `${effectiveAuthorName} ответил(а) на ваш комментарий к публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
-        link: `/posts/${postSlug}#comment-${newId}`
-      });
-    } catch {}
+  if (!params.skipNotifications) {
+    if (params.parentCommentId && parentAuthorId && String(parentAuthorId) !== String(effectiveAuthorUserId)) {
+      try {
+        createNotificationInDb(dbInstance as any, {
+          userId: String(parentAuthorId),
+          type: 'social',
+          title: '💬 Ответ на ваш комментарий',
+          message: `${effectiveAuthorName} ответил(а) на ваш комментарий к публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
+          link: `/posts/${postSlug}#comment-${newId}`
+        });
+      } catch {}
+    }
+
+    if (
+      postAuthorId &&
+      String(postAuthorId) !== String(effectiveAuthorUserId) &&
+      String(postAuthorId) !== String(parentAuthorId)
+    ) {
+      try {
+        createNotificationInDb(dbInstance as any, {
+          userId: String(postAuthorId),
+          type: 'social',
+          title: '💬 Новый комментарий к публикации',
+          message: `${effectiveAuthorName} оставил(а) комментарий к вашей публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
+          link: `/posts/${postSlug}#comment-${newId}`
+        });
+      } catch {}
+    }
   }
 
-  if (
-    postAuthorId &&
-    String(postAuthorId) !== String(effectiveAuthorUserId) &&
-    String(postAuthorId) !== String(parentAuthorId)
-  ) {
-    try {
-      createNotificationInDb(dbInstance as any, {
-        userId: String(postAuthorId),
-        type: 'social',
-        title: '💬 Новый комментарий к публикации',
-        message: `${effectiveAuthorName} оставил(а) комментарий к вашей публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
-        link: `/posts/${postSlug}#comment-${newId}`
-      });
-    } catch {}
+  if (!params.skipSave) {
+    savePgDB();
   }
-
-  savePgDB();
   return {
     id: newId,
-    postId: params.postId,
+    postId: canonicalPostId,
     parentCommentId: params.parentCommentId || null,
     author: {
       name: effectiveAuthorName,
@@ -732,9 +854,55 @@ export function addCommentToPostInPg(params: {
     text: params.text,
     audioUrl: effectiveAudioUrl || undefined,
     audio_url: effectiveAudioUrl || undefined,
-    likesCount: 0,
+    likesCount: initialLikes,
     createdAt
   };
+}
+
+export function likeCommentInPg(commentId: string, delta = 1): { id: string; likesCount: number } | null {
+  const dbInstance = getSyncPgDB();
+  if (!dbInstance) return null;
+  const cleanId = String(commentId || '').trim();
+  if (!cleanId) return null;
+  const safeDelta = delta < 0 ? -1 : 1;
+  try {
+    dbInstance.run(
+      'UPDATE post_comments SET likes_count = GREATEST(0, COALESCE(likes_count, 0) + ?) WHERE id = ?',
+      [safeDelta, cleanId]
+    );
+    const res = dbInstance.exec('SELECT COALESCE(likes_count, 0) FROM post_comments WHERE id = ? LIMIT 1', [cleanId]);
+    if (!res?.[0]?.values?.[0]) return null;
+    savePgDB();
+    return { id: cleanId, likesCount: Number(res[0].values[0][0]) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+export function backfillRandomLikesOnCommentsInPg(options?: { onlyZero?: boolean }): number {
+  const dbInstance = getSyncPgDB();
+  if (!dbInstance) return 0;
+  const onlyZero = options?.onlyZero !== false;
+  try {
+    const sql = onlyZero
+      ? 'SELECT id FROM post_comments WHERE COALESCE(likes_count, 0) <= 0'
+      : 'SELECT id FROM post_comments';
+    const res = dbInstance.exec(sql);
+    const rows = res?.[0]?.values || [];
+    let updated = 0;
+    for (const row of rows) {
+      const id = String(row[0] || '').trim();
+      if (!id) continue;
+      const randomLikes = 1 + Math.floor(Math.random() * 5);
+      dbInstance.run('UPDATE post_comments SET likes_count = ? WHERE id = ?', [randomLikes, id]);
+      updated += 1;
+    }
+    if (updated > 0) savePgDB();
+    return updated;
+  } catch (err) {
+    console.warn('[Comments Backfill Likes] Error:', err);
+    return 0;
+  }
 }
 
 export function fetchReactionsForPostFromPg(

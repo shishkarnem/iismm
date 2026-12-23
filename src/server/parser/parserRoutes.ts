@@ -43,7 +43,10 @@ import {
   parseChannelHandleInput,
   updateMonitoredChannelWithRenameReset
 } from './sync/parserChannelMatcher';
-import { previewRssTriggerFeed, runSingleRssScenarioPoll } from '../rss/rssTriggerService';
+import { applyItemFilters, previewRssTriggerFeed, runSingleRssScenarioPoll } from '../rss/rssTriggerService';
+import { fetchAndMergeRssFeeds } from '../rss/rssFeedParser';
+import { rankRssHunterDigestWithAi } from '../rss/rssAiSelector';
+import { normalizeRssTriggerConfig, RSS_HUNTER_PACK_URLS } from '../../shared/rssFeedPresets';
 import {
   getRecentRssSeenHistory,
   getRssFeedStateForScenario,
@@ -775,6 +778,49 @@ export function registerParserAndCrosspostRoutes(app: Express): void {
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Не удалось сбросить историю Rss' });
+    }
+  });
+
+  // Ranked TOP-5 viral tech stories digest (ТАКС | RSS Hunter)
+  app.post('/api/rss-trigger/hunter-digest', async (req: Request, res: Response) => {
+    try {
+      const uid = resolveRequestUserId(req);
+      if (!uid) {
+        res.status(401).json({ error: 'Требуется авторизация пользователя' });
+        return;
+      }
+      const rawUrls = Array.isArray(req.body?.rssUrls)
+        ? req.body.rssUrls.map((u: any) => String(u || '').trim()).filter((u: string) => /^https?:\/\//i.test(u))
+        : [];
+      const urls = rawUrls.length > 0 ? rawUrls : RSS_HUNTER_PACK_URLS;
+      const windowHours = Math.max(1, Math.min(168, Number(req.body?.windowHours || 24) || 24));
+      const fetched = await fetchAndMergeRssFeeds(urls);
+      const filterCfg = normalizeRssTriggerConfig({
+        rssUrls: urls,
+        rssMaxAgeHours: windowHours,
+        rssMaxAgeDays: Math.max(1, Math.min(7, Math.ceil(windowHours / 24))),
+        rssIncludeKeywords: req.body?.rssIncludeKeywords || '',
+        rssExcludeKeywords: req.body?.rssExcludeKeywords || ''
+      });
+      const fresh24 = applyItemFilters(fetched.items, filterCfg);
+      const usedArchiveFallback = fresh24.length === 0 && fetched.items.length > 0;
+      const pool = usedArchiveFallback
+        ? applyItemFilters(fetched.items, { ...filterCfg, maxAgeHours: 0, includeKeywords: '' })
+        : fresh24;
+      const digest = await rankRssHunterDigestWithAi({
+        items: pool,
+        totalFeeds: fetched.totalFeeds,
+        respondedFeeds: fetched.respondedCount,
+        notModifiedCount: fetched.notModifiedCount,
+        feedErrors: fetched.feedErrors,
+        totalRawCount: fetched.totalRawCount,
+        windowHours,
+        usedArchiveFallback,
+        userId: normalizeUserId(uid)
+      });
+      res.json(digest);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Не удалось собрать дайджест RSS Hunter' });
     }
   });
 }

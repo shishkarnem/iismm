@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CornerDownRight, MessageCircle, Send } from 'lucide-react';
+import { CornerDownRight, MessageCircle, Send, Sparkles, Loader2, Heart } from 'lucide-react';
 import type { BlogPostComment, BlogPostData } from '../PostCardRenderer';
 import AudioField from '../AudioField';
 import GradientAudioPlayer from '../GradientAudioPlayer';
@@ -53,6 +53,79 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
   const [commentAudioUrl, setCommentAudioUrl] = useState<string>('');
   const [replyingToCommentId, setReplyingToCommentId] = useState<string | null>(null);
   const [isSubmittingComment, setIsSubmittingComment] = useState<boolean>(false);
+  const [aiCommentsCount, setAiCommentsCount] = useState<number>(15);
+  const [isGeneratingAiComments, setIsGeneratingAiComments] = useState<boolean>(false);
+  const [aiCommentsMessage, setAiCommentsMessage] = useState<string>('');
+  const [likedCommentIds, setLikedCommentIds] = useState<Record<string, boolean>>({});
+
+  const handleLikeComment = async (commentId: string) => {
+    const alreadyLiked = Boolean(likedCommentIds[commentId]);
+    const delta = alreadyLiked ? -1 : 1;
+    setLikedCommentIds((prev) => ({ ...prev, [commentId]: !alreadyLiked }));
+    setComments((prev) =>
+      prev.map((c) =>
+        c.id === commentId
+          ? { ...c, likesCount: Math.max(0, Number(c.likesCount || 0) + delta) }
+          : c
+      )
+    );
+    try {
+      const res = await fetch(`/api/blog/comments/${encodeURIComponent(commentId)}/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta })
+      });
+      const data = await res.json();
+      if (data?.success && typeof data.likesCount === 'number') {
+        setComments((prev) =>
+          prev.map((c) => (c.id === commentId ? { ...c, likesCount: data.likesCount } : c))
+        );
+      }
+    } catch {}
+  };
+
+  const handleGenerateAiComments = async () => {
+    if (!currentUser?.id) {
+      onRequireAuth?.('Войдите, чтобы запускать генерацию PR-комментариев');
+      return;
+    }
+    setIsGeneratingAiComments(true);
+    setAiCommentsMessage('');
+    try {
+      const safeCount = Math.min(50, Math.max(10, Number(aiCommentsCount) || 15));
+      const res = await fetch(`/api/blog/posts/${postSlugOrId}/generate-ai-comments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': String(currentUser.id)
+        },
+        body: JSON.stringify({
+          count: safeCount,
+          tone: 'pr_debate',
+          userId: String(currentUser.id)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Не удалось сгенерировать комментарии');
+      }
+      await loadComments();
+      setAiCommentsMessage(`Добавлено ${data.generatedCount || safeCount} живых комментариев и ответов`);
+      onPostUpdated?.({
+        ...post,
+        commentsCount: (post.commentsCount || comments.length) + Number(data.generatedCount || 0)
+      });
+    } catch (err: any) {
+      onModerationAlert({
+        isOpen: true,
+        title: 'Ошибка генерации комментариев',
+        message: err?.message || 'Попробуйте ещё раз чуть позже.',
+        type: 'comment'
+      });
+    } finally {
+      setIsGeneratingAiComments(false);
+    }
+  };
 
   const loadComments = async () => {
     setLoadingComments(true);
@@ -212,10 +285,51 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
           exit={{ opacity: 0, height: 0 }}
           className="p-4 md:p-6 bg-white/60 border-t border-pink-200/80 space-y-4"
         >
-          <h3 className="text-[15px] font-bold text-slate-900 flex items-center space-x-2">
-            <MessageCircle className="w-4 h-4 text-pink-600" />
-            <span>Комментарии к публикации ({comments.length})</span>
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[15px] font-bold text-slate-900 flex items-center space-x-2">
+              <MessageCircle className="w-4 h-4 text-pink-600" />
+              <span>Комментарии к публикации ({comments.length})</span>
+            </h3>
+            {currentUser?.id && (
+              <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-gradient-to-r from-sky-50/90 via-pink-50/90 via-orange-50/90 to-sky-50/90 border border-pink-300">
+                <label
+                  htmlFor={`ai-cmt-count-${post.id}`}
+                  className="text-[14px] font-semibold text-slate-700 pl-1"
+                >
+                  PR-ветка:
+                </label>
+                <input
+                  id={`ai-cmt-count-${post.id}`}
+                  type="number"
+                  min={10}
+                  max={50}
+                  value={aiCommentsCount}
+                  onChange={(e) =>
+                    setAiCommentsCount(Math.min(50, Math.max(10, Number(e.target.value) || 10)))
+                  }
+                  className="w-16 px-2 py-1 rounded-xl bg-white/95 border border-pink-300 text-[14px] font-bold text-slate-900 text-center focus:outline-none focus:border-pink-500"
+                />
+                <button
+                  type="button"
+                  disabled={isGeneratingAiComments}
+                  onClick={handleGenerateAiComments}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white text-[14px] font-bold shadow-2xs hover:opacity-90 disabled:opacity-60 transition-all flex items-center gap-1.5 cursor-pointer border border-white/40"
+                >
+                  {isGeneratingAiComments ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isGeneratingAiComments ? 'Пишем ветку...' : 'PR-комментарии (ИИ)'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+          {aiCommentsMessage && (
+            <p className="text-[14px] font-semibold text-pink-700">{aiCommentsMessage}</p>
+          )}
 
           <form
             onSubmit={handleSubmitComment}
@@ -369,7 +483,22 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                         </div>
                       )}
 
-                      <div className="pl-9 pt-1">
+                      <div className="pl-9 pt-1 flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() => handleLikeComment(comment.id)}
+                          className={`text-[14px] font-semibold flex items-center space-x-1 cursor-pointer transition-colors ${
+                            likedCommentIds[comment.id] ? 'text-pink-600' : 'text-slate-600 hover:text-pink-600'
+                          }`}
+                          title="Нравится комментарий"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${
+                              likedCommentIds[comment.id] ? 'fill-pink-500 text-pink-600' : 'text-pink-500'
+                            }`}
+                          />
+                          <span>{Number(comment.likesCount || 0)}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -453,6 +582,24 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                                 />
                               </div>
                             )}
+
+                            <div className="pl-8 pt-0.5 flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => handleLikeComment(reply.id)}
+                                className={`text-[14px] font-semibold flex items-center space-x-1 cursor-pointer transition-colors ${
+                                  likedCommentIds[reply.id] ? 'text-pink-600' : 'text-slate-600 hover:text-pink-600'
+                                }`}
+                                title="Нравится ответ"
+                              >
+                                <Heart
+                                  className={`w-3.5 h-3.5 ${
+                                    likedCommentIds[reply.id] ? 'fill-pink-500 text-pink-600' : 'text-pink-500'
+                                  }`}
+                                />
+                                <span>{Number(reply.likesCount || 0)}</span>
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>

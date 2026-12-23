@@ -11,7 +11,8 @@ import {
   Smartphone,
   FileText,
   Sparkles,
-  Square
+  Square,
+  Shuffle
 } from 'lucide-react';
 import { Channel } from '../../types';
 import { createDefaultWorkflow } from '../scenarios/views/scenarioTemplates';
@@ -25,6 +26,9 @@ import {
   V2_LAYOUT_PRESETS,
   hasConfiguredV2BeautyStep
 } from '../../shared/beautyPostPresets';
+import { SCENARIO_HUMAN_TEMPLATES } from '../../shared/humanPrompts/scenarioAndOnboardingSeed';
+import { HUMAN_IMAGE_STYLES } from '../../shared/humanPrompts/visualAndPlanTemplates';
+import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export interface OnboardingStep4ScenarioRunnerProps {
   userId: string;
@@ -81,7 +85,9 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
     ['scenario_v2', 'scenario_rich'],
     userId
   );
+  const { items: dbImageStyles } = useTemplatesCatalog('image_style', userId);
   const [scenarioTplId, setScenarioTplId] = useState<string>('none');
+  const [selectedImageStyleId, setSelectedImageStyleId] = useState<string>('none');
   const [scenarioName, setScenarioName] = useState<string>('Мой автосценарий контента');
   const [scenarioTopicCategory, setScenarioTopicCategory] = useState<string>(
     'Полезные разборы, кейсы и новости сферы'
@@ -93,6 +99,18 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   const [v2LayoutPreset, setV2LayoutPreset] = useState<string>('none');
   const [beautyExampleTemplate, setBeautyExampleTemplate] = useState<string>('');
   const [showBeautyOptions, setShowBeautyOptions] = useState<boolean>(false);
+
+  const availableImageStyles = React.useMemo(() => {
+    const merged = [
+      ...dbImageStyles,
+      ...HUMAN_IMAGE_STYLES.filter(
+        (seed) => !dbImageStyles.some((dbItem) => dbItem.id === seed.id)
+      )
+    ];
+    const presets = merged.filter((s) => s.id.startsWith('img_preset_'));
+    const custom = merged.filter((s) => !s.isSystem);
+    return [...presets, ...custom];
+  }, [dbImageStyles]);
 
   const defaultChannelObj =
     channels.find((c) => c.id === selectedChannelId) || channels[0] || null;
@@ -119,10 +137,16 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
   const runningScenarioIdRef = React.useRef<string>('');
 
   const buildConfiguredScenario = () => {
+    const allTemplates = [
+      ...dbScenarioTemplates,
+      ...SCENARIO_HUMAN_TEMPLATES.filter(
+        (seed) => !dbScenarioTemplates.some((dbItem) => dbItem.id === seed.id)
+      )
+    ];
     const tpl =
       scenarioTplId === 'none'
         ? null
-        : dbScenarioTemplates.find((t) => t.id === scenarioTplId) || null;
+        : allTemplates.find((t) => t.id === scenarioTplId) || null;
     const tplFormat: 'v2' | 'rich' =
       tpl?.category === 'scenario_rich' || tpl?.configJson?.format === 'rich' ? 'rich' : 'v2';
 
@@ -210,6 +234,35 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           config: {
             ...n.config,
             formatExampleRich: beautyExampleTemplate.trim()
+          }
+        };
+      }
+      if (
+        n.type === 'ai_generate_image' ||
+        n.type === 'rich_part_image' ||
+        n.type === 'ai_generate_image_prompt'
+      ) {
+        const chosenStyle =
+          selectedImageStyleId && selectedImageStyleId !== 'none'
+            ? availableImageStyles.find((s) => s.id === selectedImageStyleId) ||
+              HUMAN_IMAGE_STYLES.find((s) => s.id === selectedImageStyleId) ||
+              null
+            : null;
+        if (n.type === 'ai_generate_image_prompt') {
+          return {
+            ...n,
+            config: {
+              ...n.config,
+              promptVisualStyle: chosenStyle ? chosenStyle.prompt : ''
+            }
+          };
+        }
+        return {
+          ...n,
+          config: {
+            ...n.config,
+            styleHint: chosenStyle ? chosenStyle.prompt : '',
+            ...(chosenStyle ? { imageStyleId: chosenStyle.id } : { imageStyleId: undefined })
           }
         };
       }
@@ -526,6 +579,66 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
           </div>
         </div>
 
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-bold text-slate-800">
+            Популярные готовые сценарии (в 1 клик):
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {[
+              {
+                id: 'rich_rss_infopovod_24h',
+                title: 'Инфоповод за 24 ч. из RSS',
+                desc: 'Нейро-отбор новостей за сутки (2 Иирки) → Rich-разбор'
+              },
+              {
+                id: 'rich_rss_podcast_interview_829',
+                title: 'Подкаст-интервью Rich (7000 симв.)',
+                desc: 'Инфоповод 24 ч. + 3 фото 829 (ваш аватар и журналист)'
+              }
+            ].map((preset) => {
+              const isSelected = scenarioTplId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    const seedTpl =
+                      dbScenarioTemplates.find((t) => t.id === preset.id) ||
+                      SCENARIO_HUMAN_TEMPLATES.find((t) => t.id === preset.id);
+                    setScenarioTplId(preset.id);
+                    setActiveFormatOverride('rich');
+                    setV2LayoutPreset('none');
+                    if (seedTpl) {
+                      setScenarioName(seedTpl.title);
+                      if (seedTpl.configJson?.topicAngle) {
+                        setScenarioTopicCategory(String(seedTpl.configJson.topicAngle));
+                      }
+                      if (seedTpl.prompt) {
+                        setScenarioCustomTextTemplate(seedTpl.prompt);
+                      }
+                      if (seedTpl.configJson?.imageStyleId) {
+                        setSelectedImageStyleId(String(seedTpl.configJson.imageStyleId));
+                      }
+                    }
+                  }}
+                  className={`text-left p-3 rounded-2xl border transition-all cursor-pointer space-y-1 min-w-0 ${
+                    isSelected
+                      ? 'bg-gradient-to-r from-sky-100/95 via-pink-100/95 to-orange-100/95 border-pink-500 ring-2 ring-pink-300/60'
+                      : 'bg-white/90 border-pink-200 hover:border-pink-400'
+                  }`}
+                >
+                  <div className="text-[14px] font-extrabold text-slate-900 break-words">
+                    {preset.title}
+                  </div>
+                  <div className="text-[14px] text-slate-700 font-medium leading-snug break-words">
+                    {preset.desc}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <GradientSelect
           label="Шаблон стиля и цепочки сценария из базы данных (v2 или Rich, необязательно)"
           value={scenarioTplId}
@@ -535,7 +648,9 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
               setV2LayoutPreset('none');
               return;
             }
-            const foundTpl = dbScenarioTemplates.find((t) => t.id === nextId);
+            const foundTpl =
+              dbScenarioTemplates.find((t) => t.id === nextId) ||
+              SCENARIO_HUMAN_TEMPLATES.find((t) => t.id === nextId);
             if (foundTpl) {
               const fmt: 'v2' | 'rich' =
                 foundTpl.category === 'scenario_rich' || foundTpl.configJson?.format === 'rich'
@@ -545,6 +660,11 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
               setV2LayoutPreset(
                 fmt === 'v2' ? String(foundTpl.configJson?.v2LayoutPreset || 'none') : 'none'
               );
+              setSelectedImageStyleId(
+                foundTpl.configJson?.imageStyleId
+                  ? String(foundTpl.configJson.imageStyleId)
+                  : 'none'
+              );
             }
           }}
           options={[
@@ -553,13 +673,87 @@ export const OnboardingStep4ScenarioRunner: React.FC<OnboardingStep4ScenarioRunn
               label: 'Без шаблона стиля (свободный сценарий)',
               hint: 'Нейросеть пишет свободно по вашему заданию без привязки к шаблону стиля'
             },
-            ...dbScenarioTemplates.map((t) => ({
+            ...[
+              ...dbScenarioTemplates,
+              ...SCENARIO_HUMAN_TEMPLATES.filter(
+                (seed) => !dbScenarioTemplates.some((dbItem) => dbItem.id === seed.id)
+              )
+            ].map((t) => ({
               value: t.id,
               label: t.title,
               hint: t.description
             }))
           ]}
         />
+
+        <div className="space-y-2 min-w-0">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[14px] font-extrabold text-slate-800">
+              Стиль картинок для сценария (по умолчанию без стиля):
+            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setSelectedImageStyleId('none')}
+                className={`px-3 py-1 rounded-xl text-[14px] font-bold border cursor-pointer transition-all ${
+                  selectedImageStyleId === 'none'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white border-transparent'
+                    : 'bg-white border-pink-200 text-slate-700 hover:border-pink-400'
+                }`}
+              >
+                Без стиля
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!availableImageStyles.length) return;
+                  const pool = availableImageStyles.filter((s) => s.id !== selectedImageStyleId);
+                  const source = pool.length ? pool : availableImageStyles;
+                  const pick = source[Math.floor(Math.random() * source.length)];
+                  setSelectedImageStyleId(pick.id);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-pink-300 text-[14px] font-bold text-pink-700 hover:bg-pink-50 cursor-pointer"
+              >
+                <Shuffle className="w-4 h-4" />
+                <span>Случайный стиль</span>
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {availableImageStyles.slice(0, 10).map((styleItem) => {
+              const isSelected = selectedImageStyleId === styleItem.id;
+              const thumb = styleItem.exampleMediaUrls?.[0]
+                ? toBrowserMediaProxyUrl(styleItem.exampleMediaUrls[0])
+                : '';
+              return (
+                <button
+                  key={styleItem.id}
+                  type="button"
+                  onClick={() => setSelectedImageStyleId(isSelected ? 'none' : styleItem.id)}
+                  className={`text-left rounded-xl overflow-hidden border transition-all cursor-pointer bg-white/95 min-w-0 ${
+                    isSelected
+                      ? 'border-pink-500 ring-2 ring-pink-300/70 shadow-sm'
+                      : 'border-pink-200 hover:border-pink-400'
+                  }`}
+                >
+                  {thumb ? (
+                    <img
+                      src={thumb}
+                      alt={styleItem.title}
+                      className="w-full h-16 object-cover"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="w-full h-16 bg-gradient-to-r from-sky-100 via-pink-100 to-orange-100" />
+                  )}
+                  <div className="px-2 py-1.5 text-[14px] font-bold text-slate-800 leading-tight truncate">
+                    {styleItem.title}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
           <div className="min-w-0">

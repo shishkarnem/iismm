@@ -71,10 +71,21 @@ export function isRealNonDefaultGalleryUrl(rawUrl?: string | null): boolean {
  * Determines if a user's `user_avatar` field represents a genuine manually uploaded or AI-generated custom avatar,
  * rather than a default heart/logo placeholder or an automatically synced Telegram profile photo.
  */
+function isSameAvatarOwner(fileUserId: string, ownerUserId: string): boolean {
+  const f = String(fileUserId || '').trim().toLowerCase();
+  const o = String(ownerUserId || '').trim().toLowerCase();
+  if (!f || !o) return true;
+  if (f === o) return true;
+  const adminAliases = new Set(['16926299042', '169262990', 'admin']);
+  if (adminAliases.has(f) && adminAliases.has(o)) return true;
+  return false;
+}
+
 export function isUserCustomManualAvatar(
   db: any,
   userAvatar?: string | null,
-  photoUrl?: string | null
+  photoUrl?: string | null,
+  ownerUserId?: string | null
 ): boolean {
   if (!userAvatar || typeof userAvatar !== 'string') return false;
   const trimmed = userAvatar.trim();
@@ -92,11 +103,15 @@ export function isUserCustomManualAvatar(
   if (db) {
     try {
       const fsRows = db.exec(
-        `SELECT filename, name FROM file_storage WHERE original_url = ? LIMIT 1`,
+        `SELECT filename, name, user_id FROM file_storage WHERE original_url = ? LIMIT 1`,
         [expandedUA]
       );
       const fname = String(fsRows[0]?.values?.[0]?.[0] || fsRows[0]?.values?.[0]?.[1] || '').toLowerCase();
+      const fileOwner = String(fsRows[0]?.values?.[0]?.[2] || '').trim();
       if (fname.startsWith('tg_profile_')) {
+        return false;
+      }
+      if (ownerUserId && fileOwner && !isSameAvatarOwner(fileOwner, ownerUserId)) {
         return false;
       }
       if (fname) {
@@ -570,30 +585,50 @@ export async function ensureUserTelegramAvatarInGallery(
       }
     }
 
-    let resolvedUserId = String(userId || '').trim();
+    let resolvedUserId = '';
     let existingUserAvatar = '';
     let existingPhotoUrl = '';
     let existingUniqueId = '';
     let existingUsername = '';
+    const candidateUserId = String(userId || '').trim();
 
     try {
-      const rows = db.exec(
-        `SELECT id, photo_url, user_avatar, tg_photo_unique_id, username FROM users WHERE telegram_id = ? OR id = ? LIMIT 1`,
-        [tgNum, resolvedUserId || String(tgNum)]
+      // Strictly match by telegram_id FIRST so a mismatched/default userId (e.g. admin ID from initial client state)
+      // can NEVER read or overwrite another user's avatar!
+      let rows = db.exec(
+        `SELECT id, telegram_id, photo_url, user_avatar, tg_photo_unique_id, username FROM users WHERE telegram_id = ? LIMIT 1`,
+        [tgNum]
       );
+      if (!rows[0]?.values?.[0] && candidateUserId) {
+        const byId = db.exec(
+          `SELECT id, telegram_id, photo_url, user_avatar, tg_photo_unique_id, username FROM users WHERE id = ? LIMIT 1`,
+          [candidateUserId]
+        );
+        const byIdRow = byId[0]?.values?.[0];
+        const byIdTg = byIdRow ? Number(byIdRow[1] || 0) : 0;
+        // Only accept id fallback if that user has no conflicting telegram_id
+        if (byIdRow && (!byIdTg || byIdTg === tgNum)) {
+          rows = byId;
+        }
+      }
       if (rows[0]?.values?.[0]) {
         const dbId = String(rows[0].values[0][0] || '').trim();
-        existingPhotoUrl = String(rows[0].values[0][1] || '').trim();
-        existingUserAvatar = String(rows[0].values[0][2] || '').trim();
-        existingUniqueId = String(rows[0].values[0][3] || '').trim();
-        existingUsername = String(rows[0].values[0][4] || '').trim();
-        if (!resolvedUserId && dbId) resolvedUserId = dbId;
+        existingPhotoUrl = String(rows[0].values[0][2] || '').trim();
+        existingUserAvatar = String(rows[0].values[0][3] || '').trim();
+        existingUniqueId = String(rows[0].values[0][4] || '').trim();
+        existingUsername = String(rows[0].values[0][5] || '').trim();
+        resolvedUserId = dbId;
       }
     } catch {}
 
     const expandedExistingPhoto =
       expandShortGalleryUrlToFull(db, existingPhotoUrl) || normalizeProTalkMediaUrl(existingPhotoUrl);
-    const hasManualCustom = isUserCustomManualAvatar(db, existingUserAvatar, existingPhotoUrl);
+    const hasManualCustom = isUserCustomManualAvatar(
+      db,
+      existingUserAvatar,
+      existingPhotoUrl,
+      resolvedUserId || undefined
+    );
 
     if (!forceRefresh) {
       if (expandedExistingPhoto && isRealNonDefaultGalleryUrl(expandedExistingPhoto)) {
@@ -773,18 +808,29 @@ export async function ensureUserTelegramAvatarInGallery(
         if (uploadedUrl && isRealNonDefaultGalleryUrl(uploadedUrl)) {
           const nextUserAvatar = hasManualCustom ? existingUserAvatar : '';
           try {
-            db.run(
-              `UPDATE users SET photo_url = ?, user_avatar = ?, tg_photo_unique_id = ? WHERE telegram_id = ? OR id = ?`,
-              [uploadedUrl, nextUserAvatar, currentUniqueId, tgNum, resolvedUserId || String(tgNum)]
-            );
+            if (resolvedUserId) {
+              db.run(
+                `UPDATE users SET photo_url = ?, user_avatar = ?, tg_photo_unique_id = ? WHERE id = ?`,
+                [uploadedUrl, nextUserAvatar, currentUniqueId, resolvedUserId]
+              );
+            } else {
+              db.run(
+                `UPDATE users SET photo_url = ?, user_avatar = ?, tg_photo_unique_id = ? WHERE telegram_id = ?`,
+                [uploadedUrl, nextUserAvatar, currentUniqueId, tgNum]
+              );
+            }
             // Also refresh stale subscriptions target_avatar if empty or heart placeholder
             db.run(
               `UPDATE user_subscriptions SET target_avatar = ? WHERE target_id IN (?, ?) AND (target_avatar IS NULL OR target_avatar = '' OR target_avatar LIKE '%GgMpJwQ9JCkYKlJzP2IIL1oQCjoELmkj%')`,
               [nextUserAvatar || uploadedUrl, resolvedUserId || String(tgNum), String(tgNum)]
             );
+            const legacyByTg = DB.getUserByTelegramId(tgNum);
+            const legacyById = resolvedUserId ? DB.getUserById(resolvedUserId) : undefined;
             const legacyUser =
-              (resolvedUserId ? DB.getUserById(resolvedUserId) : undefined) ||
-              DB.getUserByTelegramId(tgNum);
+              legacyByTg ||
+              (legacyById && (!legacyById.telegramId || Number(legacyById.telegramId) === tgNum)
+                ? legacyById
+                : undefined);
             if (legacyUser) {
               DB.updateUser(legacyUser.id, {
                 photoUrl: uploadedUrl,
@@ -874,17 +920,29 @@ export async function syncTelegramUserProfileInBackground(
 
   const runPromise = (async (): Promise<BgProfileSyncResult> => {
     const db = await getPgDB();
-    const rows = db.exec(
+    let rows = db.exec(
       `SELECT id, telegram_id, first_name, last_name, username, bio, is_premium, photo_url, user_avatar, tg_photo_unique_id
-       FROM users WHERE telegram_id = ? OR id = ? LIMIT 1`,
-      [tgNum, String(userId || tgNum)]
+       FROM users WHERE telegram_id = ? LIMIT 1`,
+      [tgNum]
     );
+    if (!rows[0]?.values?.[0] && userId) {
+      const byId = db.exec(
+        `SELECT id, telegram_id, first_name, last_name, username, bio, is_premium, photo_url, user_avatar, tg_photo_unique_id
+         FROM users WHERE id = ? LIMIT 1`,
+        [String(userId).trim()]
+      );
+      const byIdRow = byId[0]?.values?.[0];
+      const byIdTg = byIdRow ? Number(byIdRow[1] || 0) : 0;
+      if (byIdRow && (!byIdTg || byIdTg === tgNum)) {
+        rows = byId;
+      }
+    }
     const rowVals = rows[0]?.values?.[0];
     if (!rowVals) {
       return { success: false, changed: false, changedFields: [] };
     }
 
-    const resolvedId = String(rowVals[0] || userId || '').trim();
+    const resolvedId = String(rowVals[0] || '').trim();
     const existingFirst = String(rowVals[2] || '').trim();
     const existingLast = String(rowVals[3] || '').trim();
     const existingUsername = String(rowVals[4] || '').trim();
@@ -897,7 +955,7 @@ export async function syncTelegramUserProfileInBackground(
     const cleanExistingPhoto = !isDefaultBrandAvatarUrl(rawPhotoUrl)
       ? expandShortGalleryUrlToFull(db, rawPhotoUrl) || normalizeProTalkMediaUrl(rawPhotoUrl)
       : '';
-    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl);
+    const hasManualCustom = isUserCustomManualAvatar(db, rawUserAvatar, rawPhotoUrl, resolvedId);
     const cleanCustomAvatar = hasManualCustom
       ? expandShortGalleryUrlToFull(db, rawUserAvatar) || normalizeProTalkMediaUrl(rawUserAvatar)
       : '';
@@ -1161,7 +1219,7 @@ export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<{ cleanedU
         const fullPhoto = expandShortGalleryUrlToFull(db, photoUrl) || normalizeProTalkMediaUrl(photoUrl);
         const fullAvatar = expandShortGalleryUrlToFull(db, userAvatar) || normalizeProTalkMediaUrl(userAvatar);
 
-        const hasManualCustom = isUserCustomManualAvatar(db, fullAvatar, fullPhoto);
+        const hasManualCustom = isUserCustomManualAvatar(db, fullAvatar, fullPhoto, id);
         let nextPhoto = isDefaultBrandAvatarUrl(fullPhoto) ? '' : fullPhoto;
         const nextAvatar = hasManualCustom ? fullAvatar : '';
 

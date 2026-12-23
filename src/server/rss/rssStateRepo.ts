@@ -100,14 +100,6 @@ export async function filterUnseenRssItems(
   const keys = items.map((it) => buildRssItemDedupKey(it, scope, scenarioId, userId));
 
   if (scope === 'none') {
-    if (watermarkPubDateMs > 0) {
-      const newer = items.filter((it) => !it.hasPubDate || it.pubDateMs > watermarkPubDateMs);
-      return {
-        unseen: newer,
-        seenCount: Math.max(0, items.length - newer.length),
-        keys
-      };
-    }
     return { unseen: items, seenCount: 0, keys };
   }
 

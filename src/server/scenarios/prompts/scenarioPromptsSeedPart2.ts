@@ -63,7 +63,7 @@ export const SCENARIO_PROMPTS_SEED_PART_2: ScenarioPromptSeedItem[] = [
     title: 'Картинка к части Rich (автопромпт)',
     description: 'Автопромпт иллюстрации к главе Rich.',
     system_prompt: '',
-    user_prompt_template: `Живая иллюстрация к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}. {{#if style_hint}}{{style_hint}}{{else}}Естественный тёплый свет, живая атмосфера сцены, без пластика{{/if}}. Формат кадра: {{aspect_ratio}}.`,
+    user_prompt_template: `Изображение к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}.{{#if style_hint}} Стиль: {{style_hint}}.{{/if}} Формат кадра: {{aspect_ratio}}.`,
     variables_hint: '{{part_index}}, {{parts_total}}, {{part_heading}}, {{part_text}}, {{topic}}, {{style_hint}}, {{aspect_ratio}}, {{function_mode}}',
     output_contract: 'Промпт изображения для главы Rich',
     is_active: 1
@@ -75,7 +75,7 @@ export const SCENARIO_PROMPTS_SEED_PART_2: ScenarioPromptSeedItem[] = [
     title: 'Слайдер к части Rich (кадр слайдшоу)',
     description: 'Промпт для каждого кадра интерактивного слайдера к главе Rich.',
     system_prompt: '',
-    user_prompt_template: `Кадр {{frame_index}} из {{frames_total}} единой живой истории к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}. {{#if style_hint}}{{style_hint}}{{else}}Единый визуальный стиль и мягкий свет{{/if}}. Ракурс #{{frame_index}}, формат {{aspect_ratio}}.`,
+    user_prompt_template: `Кадр {{frame_index}} из {{frames_total}} единой серии к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}.{{#if style_hint}} Стиль: {{style_hint}}.{{/if}} Ракурс #{{frame_index}}, формат {{aspect_ratio}}.`,
     variables_hint: '{{part_index}}, {{parts_total}}, {{part_heading}}, {{part_text}}, {{topic}}, {{style_hint}}, {{aspect_ratio}}, {{function_mode}}, {{frame_index}}, {{frames_total}}',
     output_contract: 'Промпт отдельного слайда для главы Rich',
     is_active: 1
@@ -87,7 +87,7 @@ export const SCENARIO_PROMPTS_SEED_PART_2: ScenarioPromptSeedItem[] = [
     title: 'Коллаж к части Rich (кадр коллажа)',
     description: 'Промпт для каждого кадра внутри фото-коллажа к главе Rich.',
     system_prompt: '',
-    user_prompt_template: `Элемент фото-коллажа ({{frame_index}} из {{frames_total}}) к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}. {{#if style_hint}}{{style_hint}}{{else}}Живые детали в единой тёплой цветовой гамме{{/if}}. Вариация кадра #{{frame_index}}, формат {{aspect_ratio}}.`,
+    user_prompt_template: `Элемент фото-коллажа ({{frame_index}} из {{frames_total}}) к главе «{{#if part_heading}}{{part_heading}}{{else}}{{topic}} (часть {{part_index}}){{/if}}»: {{part_text}}.{{#if style_hint}} Стиль: {{style_hint}}.{{/if}} Вариация кадра #{{frame_index}}, формат {{aspect_ratio}}.`,
     variables_hint: '{{part_index}}, {{parts_total}}, {{part_heading}}, {{part_text}}, {{topic}}, {{style_hint}}, {{aspect_ratio}}, {{function_mode}}, {{frame_index}}, {{frames_total}}',
     output_contract: 'Промпт отдельного кадра коллажа для главы Rich',
     is_active: 1

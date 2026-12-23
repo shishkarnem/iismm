@@ -4,6 +4,15 @@ import { registerFileInStorage } from '../../db/filesTable';
 import { flushPendingPgWrites, getPgDB, savePgDB } from '../../db/postgres';
 import { uploadBufferToProTalkTgf } from '../../pg/client/tgfUploadClient';
 import { isJunkRssMediaUrl } from '../rssFeedParser';
+import {
+  AUTO_COMPRESS_MAX_DURATION_SEC,
+  AUTO_COMPRESS_MAX_INPUT_BYTES,
+  TG_SAFE_VIDEO_MAX_BYTES,
+  TG_SAFE_VIDEO_TARGET_MB,
+  isTemporaryS3Url
+} from '../../media/s3TtlClient';
+import { processAndStoreCompressedVideo } from '../../media/videoCompressService';
+import { downloadMediaToTempFile, probeVideoFile, safeUnlink } from '../../vk/media/vkVideoProbe';
 
 export function inspectMediaBufferSafety(
   buffer: Buffer,
@@ -173,13 +182,51 @@ export async function reuploadExternalMediaToCloud(
 
   for (const rawUrl of rawUrls.slice(0, 8)) {
     const clean = String(rawUrl || '').trim();
-    if (isJunkRssMediaUrl(clean)) continue;
+    if (isJunkRssMediaUrl(clean) || isTemporaryS3Url(clean)) continue;
     const guessedKind: 'photo' | 'video' = isVideoMediaUrl(clean) ? 'video' : 'photo';
     if (clean.includes('file.pro-talk.ru/tgf/')) {
       pushItem(clean, guessedKind);
       continue;
     }
     try {
+      // Quick HEAD check for large RSS videos so we stream straight to disk instead of buffering in RAM
+      if (guessedKind === 'video') {
+        const headResp = await fetch(clean, {
+          method: 'HEAD',
+          redirect: 'follow',
+          signal: AbortSignal.timeout(8000)
+        }).catch(() => null);
+        const headLen = Number(headResp?.headers.get('content-length') || 0);
+        if (headLen > TG_SAFE_VIDEO_MAX_BYTES) {
+          if (headLen > AUTO_COMPRESS_MAX_INPUT_BYTES) {
+            continue;
+          }
+          let tempInput = '';
+          try {
+            const dl = await downloadMediaToTempFile(clean, AUTO_COMPRESS_MAX_INPUT_BYTES);
+            tempInput = dl.filePath;
+            const probe = await probeVideoFile(tempInput, 'auto', false).catch(() => null);
+            if (!probe || probe.durationSec <= 0 || probe.durationSec > AUTO_COMPRESS_MAX_DURATION_SEC) {
+              continue;
+            }
+            const compressed = await processAndStoreCompressedVideo({
+              inputPath: tempInput,
+              originalFilename: dl.filename,
+              userId,
+              targetMb: TG_SAFE_VIDEO_TARGET_MB,
+              autoMode: true
+            });
+            if (compressed.isPermanent && compressed.permanentUrl) {
+              pushItem(compressed.permanentUrl, 'video');
+              savedNewFilesToDb = true;
+            }
+          } finally {
+            await safeUnlink(tempInput);
+          }
+          continue;
+        }
+      }
+
       const fetchMediaWithFallback = async () => {
         const headers: Record<string, string> = {
           'User-Agent':
@@ -204,6 +251,34 @@ export async function reuploadExternalMediaToCloud(
         continue;
       }
       const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      const declaredLen = Number(resp.headers.get('content-length') || 0);
+      if (declaredLen > TG_SAFE_VIDEO_MAX_BYTES && (ctype.startsWith('video/') || guessedKind === 'video')) {
+        if (declaredLen > AUTO_COMPRESS_MAX_INPUT_BYTES) continue;
+        let tempInput = '';
+        try {
+          const dl = await downloadMediaToTempFile(clean, AUTO_COMPRESS_MAX_INPUT_BYTES);
+          tempInput = dl.filePath;
+          const probe = await probeVideoFile(tempInput, 'auto', false).catch(() => null);
+          if (!probe || probe.durationSec <= 0 || probe.durationSec > AUTO_COMPRESS_MAX_DURATION_SEC) {
+            continue;
+          }
+          const compressed = await processAndStoreCompressedVideo({
+            inputPath: tempInput,
+            originalFilename: dl.filename,
+            userId,
+            targetMb: TG_SAFE_VIDEO_TARGET_MB,
+            autoMode: true
+          });
+          if (compressed.isPermanent && compressed.permanentUrl) {
+            pushItem(compressed.permanentUrl, 'video');
+            savedNewFilesToDb = true;
+          }
+        } finally {
+          await safeUnlink(tempInput);
+        }
+        continue;
+      }
+
       const arr = await resp.arrayBuffer();
       const buffer = Buffer.from(arr);
       const checked = inspectMediaBufferSafety(buffer, ctype, clean);

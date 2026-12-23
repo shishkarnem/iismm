@@ -4,7 +4,8 @@ import { ScenarioRichPart } from '../../../types';
 import { getPricingConfigFromDb } from '../../pricing/pricingService';
 import { getRequiredScenarioPrompt, renderPromptTemplate } from '../prompts/scenarioPromptsRepo';
 import { throwIfAborted } from '../../protalk/protalkBotTransport';
-import { normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
+import { normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../../../constants/proTalkStorage';
+import { getSyncPgDB } from '../../pg/cache/pgMemAdapter';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
 import {
   clampAspectRatio829,
@@ -43,17 +44,52 @@ function toPublicReferenceUrl(raw: string): string {
   return '';
 }
 
+function resolveAuthorAvatarReferenceUrl(
+  userId: string | undefined,
+  runningContext: Record<string, any>
+): string {
+  const fromContext = toPublicReferenceUrl(
+    String(runningContext.authorAvatarUrl || runningContext.userAvatarUrl || '')
+  );
+  if (fromContext && !isDefaultBrandAvatarUrl(fromContext) && isLikelyPhotoReferenceUrl(fromContext)) {
+    return fromContext;
+  }
+
+  const cleanUid = String(userId || runningContext.userId || '').trim();
+  if (!cleanUid) return '';
+
+  try {
+    const dbInstance = getSyncPgDB();
+    if (!dbInstance) return '';
+    const res = dbInstance.exec(
+      'SELECT user_avatar, photo_url FROM users WHERE id = ? OR telegram_id = ? LIMIT 1',
+      [cleanUid, cleanUid]
+    );
+    const row = res?.[0]?.values?.[0];
+    if (!row) return '';
+    const rawCandidate = String(row[0] || row[1] || '').trim();
+    const pub = toPublicReferenceUrl(rawCandidate);
+    if (pub && !isDefaultBrandAvatarUrl(pub) && isLikelyPhotoReferenceUrl(pub)) {
+      return pub;
+    }
+  } catch (err) {
+    console.warn('[scenarioVisualRunner] Author avatar lookup failed:', err);
+  }
+  return '';
+}
+
 export function resolveSourcePhotoReferencesForGeneration(params: {
   genMode: ScenarioImageFnMode;
   config: Record<string, any>;
   runningContext: Record<string, any>;
+  userId?: string;
 }): {
   referenceList: string[];
   joinedRefs: string;
   sourceAutoRefs: string[];
   manualRefs: string[];
 } {
-  const { genMode, config, runningContext } = params;
+  const { genMode, config, runningContext, userId } = params;
   if (genMode === 'func_621') {
     return { referenceList: [], joinedRefs: '', sourceAutoRefs: [], manualRefs: [] };
   }
@@ -67,7 +103,12 @@ export function resolveSourcePhotoReferencesForGeneration(params: {
       ? 10
       : 4;
 
+  const authorAvatarRef = config.useAuthorAvatarAsReference
+    ? resolveAuthorAvatarReferenceUrl(userId, runningContext)
+    : '';
+
   const manualCandidates = [
+    authorAvatarRef,
     config.filesUrl,
     config.images_urls,
     config.imagesUrls818,
@@ -320,7 +361,8 @@ export async function executeRichPartVisualNode(params: {
   const resolvedRefs = resolveSourcePhotoReferencesForGeneration({
     genMode,
     config,
-    runningContext
+    runningContext,
+    userId: cleanUserId
   });
   const usedRefsSet = new Set<string>(resolvedRefs.referenceList);
 

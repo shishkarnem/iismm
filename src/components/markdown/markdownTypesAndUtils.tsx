@@ -180,6 +180,704 @@ function decodeSafeHtmlEntities(str: string): string {
   );
 }
 
+interface InlineStyleCtx {
+  bold?: boolean;
+  italic?: boolean;
+}
+
+const SAFE_LINK_SCHEME_RE = /^(?:https?:\/\/|tg:\/\/|mailto:|#|\/(?!\/))/i;
+
+function isSafeLinkUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  return SAFE_LINK_SCHEME_RE.test(trimmed);
+}
+
+const HTML_TAG_ALIASES: Record<string, string[]> = {
+  b: ['b', 'strong'],
+  strong: ['b', 'strong'],
+  i: ['i', 'em'],
+  em: ['i', 'em'],
+  u: ['u', 'ins'],
+  ins: ['u', 'ins'],
+  s: ['s', 'del', 'strike'],
+  del: ['s', 'del', 'strike'],
+  strike: ['s', 'del', 'strike'],
+  sup: ['sup'],
+  sub: ['sub'],
+  'tg-spoiler': ['tg-spoiler'],
+  a: ['a'],
+  'tg-emoji': ['tg-emoji'],
+  'tg-time': ['tg-time'],
+  'tg-button': ['tg-button'],
+};
+
+function findMatchingHtmlClose(
+  src: string,
+  contentStart: number,
+  tagName: string
+): { contentEnd: number; tagEnd: number } | null {
+  const lower = tagName.toLowerCase();
+  const aliases = HTML_TAG_ALIASES[lower] || [lower];
+  const escaped = aliases.map((a) => a.replace('-', '\\-')).join('|');
+  const scanRe = new RegExp(`<(\\/?)(${escaped})(?:\\s[^>]*)?>`, 'gi');
+  scanRe.lastIndex = contentStart;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = scanRe.exec(src)) !== null) {
+    if (m[1] === '/') {
+      depth--;
+      if (depth === 0) {
+        return { contentEnd: m.index, tagEnd: m.index + m[0].length };
+      }
+    } else {
+      depth++;
+    }
+  }
+  return null;
+}
+
+function parseMarkdownLinkAt(
+  src: string,
+  startIdx: number
+): { label: string; url: string; endIdx: number } | null {
+  if (src[startIdx] !== '[') return null;
+  let bracketDepth = 0;
+  let i = startIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\' && i + 1 < src.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const closeTick = src.indexOf('`', i + 1);
+      if (closeTick !== -1) {
+        i = closeTick + 1;
+        continue;
+      }
+    }
+    if (ch === '[') bracketDepth++;
+    else if (ch === ']') {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+    }
+    i++;
+  }
+  if (bracketDepth !== 0 || i >= src.length) return null;
+  const label = src.slice(startIdx + 1, i);
+  if (src[i + 1] !== '(') return null;
+
+  let parenDepth = 0;
+  let j = i + 1;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === '\\' && j + 1 < src.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) break;
+    }
+    j++;
+  }
+  if (parenDepth !== 0 || j >= src.length) return null;
+  const rawDest = src.slice(i + 2, j).trim();
+  const urlMatch = rawDest.match(/^(\S+)(?:\s+["'][\s\S]*["'])?$/);
+  const url = urlMatch ? urlMatch[1] : rawDest;
+  if (!url) return null;
+  return { label, url, endIdx: j + 1 };
+}
+
+function findClosingMdDelimiter(
+  src: string,
+  fromIdx: number,
+  delim: string,
+  allowNewline = false
+): number {
+  const len = delim.length;
+  let i = fromIdx;
+  while (i <= src.length - len) {
+    const ch = src[i];
+    if (!allowNewline && ch === '\n') return -1;
+
+    // Skip inline code spans
+    if (ch === '`') {
+      const closeTick = src.indexOf('`', i + 1);
+      if (closeTick !== -1 && (allowNewline || !src.slice(i + 1, closeTick).includes('\n'))) {
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Skip markdown links/images so _ or * inside URLs do not prematurely close formatting
+    if (ch === '[' || (ch === '!' && src[i + 1] === '[')) {
+      const linkStart = ch === '!' ? i + 1 : i;
+      const parsed = parseMarkdownLinkAt(src, linkStart);
+      if (parsed) {
+        i = parsed.endIdx;
+        continue;
+      }
+    }
+
+    // Skip HTML anchor/opening tags so _ or * inside href="..." do not break formatting
+    if (ch === '<') {
+      const tagEnd = src.indexOf('>', i + 1);
+      if (tagEnd !== -1 && (allowNewline || !src.slice(i, tagEnd).includes('\n'))) {
+        if (/^<[a-zA-Z\/]/.test(src.slice(i, tagEnd + 1))) {
+          i = tagEnd + 1;
+          continue;
+        }
+      }
+    }
+
+    if (src.startsWith(delim, i)) {
+      // Do not close single * or _ on the first char of ** or __ unless inside ***
+      if (len === 1 && (delim === '*' || delim === '_' || delim === '~')) {
+        if (src[i + 1] === delim) {
+          // Skip exact double run inside single-delimiter span (e.g. *[**bold**](url)*)
+          const innerDoubleEnd = src.indexOf(delim + delim, i + 2);
+          if (innerDoubleEnd !== -1 && (allowNewline || !src.slice(i + 2, innerDoubleEnd).includes('\n'))) {
+            i = innerDoubleEnd + 2;
+            continue;
+          }
+        }
+        // For single _, require non-word boundary after closing delimiter
+        if (delim === '_' && i + 1 < src.length && /[a-zA-Z0-9А-Яа-яЁё]/.test(src[i + 1])) {
+          i++;
+          continue;
+        }
+      }
+      if (i > fromIdx) return i;
+    }
+
+    i++;
+  }
+  return -1;
+}
+
+function getAnchorClassName(styleCtx?: InlineStyleCtx): string {
+  const weightClass = styleCtx?.bold ? 'font-extrabold' : 'font-semibold';
+  const italicClass = styleCtx?.italic ? 'italic' : '';
+  return `text-pink-600 ${weightClass} ${italicClass} underline decoration-pink-300 hover:text-pink-800 hover:decoration-pink-600 transition-colors inline-flex items-baseline gap-0.5 break-words`.replace(/\s+/g, ' ').trim();
+}
+
+function renderPlainSegmentWithUrls(
+  seg: string,
+  keyPrefix: string,
+  styleCtx?: InlineStyleCtx
+): React.ReactNode {
+  if (!seg) return null;
+  const urlSegments = seg.split(/(https?:\/\/[^\s<>"')]+)/g);
+  if (urlSegments.length === 1) {
+    return decodeSafeHtmlEntities(seg);
+  }
+  const weightClass = styleCtx?.bold ? 'font-extrabold' : 'font-semibold';
+  const italicClass = styleCtx?.italic ? 'italic' : '';
+  return (
+    <React.Fragment key={keyPrefix}>
+      {urlSegments.map((piece, sIdx) =>
+        /^https?:\/\//i.test(piece) && isSafeLinkUrl(piece) ? (
+          <a
+            key={`${keyPrefix}_u_${sIdx}`}
+            href={piece}
+            target="_blank"
+            rel="noreferrer"
+            className={`text-sky-700 hover:text-pink-600 underline decoration-pink-300 ${weightClass} ${italicClass} break-all`.replace(/\s+/g, ' ').trim()}
+          >
+            {piece}
+          </a>
+        ) : (
+          <React.Fragment key={`${keyPrefix}_t_${sIdx}`}>{decodeSafeHtmlEntities(piece)}</React.Fragment>
+        )
+      )}
+    </React.Fragment>
+  );
+}
+
+function parseTelegramInlineNodes(
+  input: string,
+  format: 'v2' | 'rich',
+  onImageClick?: (url: string, alt?: string) => void,
+  styleCtx?: InlineStyleCtx,
+  depth = 0
+): React.ReactNode[] {
+  if (!input || depth > 12) return input ? [decodeSafeHtmlEntities(input)] : [];
+
+  const nodes: React.ReactNode[] = [];
+  let plainBuf = '';
+  let i = 0;
+  let k = 0;
+
+  const flushPlain = () => {
+    if (!plainBuf) return;
+    nodes.push(
+      <React.Fragment key={`p_${depth}_${k++}`}>
+        {renderPlainSegmentWithUrls(plainBuf, `p_${depth}_${k}`, styleCtx)}
+      </React.Fragment>
+    );
+    plainBuf = '';
+  };
+
+  while (i < input.length) {
+    const ch = input[i];
+
+    // 1. Fenced code block ```...```
+    if (ch === '`' && input.startsWith('```', i)) {
+      const end = input.indexOf('```', i + 3);
+      if (end !== -1) {
+        flushPlain();
+        const innerCode = input.slice(i + 3, end);
+        const langMatch = innerCode.match(/^([a-zA-Z0-9_-]+)[ \t]*\n([\s\S]*)$/);
+        const codeLang = langMatch ? langMatch[1] : undefined;
+        const rawCode = (langMatch ? langMatch[2] : innerCode).replace(/^\n+|\n+$/g, '');
+        nodes.push(<LightTelegramCodeBlock key={`cb_${depth}_${k++}`} code={rawCode} lang={codeLang} />);
+        i = end + 3;
+        continue;
+      }
+    }
+
+    // 2. Inline code `...`
+    if (ch === '`') {
+      const end = input.indexOf('`', i + 1);
+      if (end !== -1 && end > i + 1 && !input.slice(i + 1, end).includes('\n')) {
+        flushPlain();
+        nodes.push(
+          <code
+            key={`c_${depth}_${k++}`}
+            className="bg-white/80 text-pink-700 font-mono text-[14px] px-2 py-0.5 rounded-lg border border-pink-300 shadow-2xs select-all font-semibold mx-0.5"
+          >
+            {input.slice(i + 1, end)}
+          </code>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 3. Markdown spoiler ||...||
+    if (ch === '|' && input.startsWith('||', i)) {
+      const end = findClosingMdDelimiter(input, i + 2, '||', true);
+      if (end !== -1) {
+        flushPlain();
+        const inner = input.slice(i + 2, end);
+        nodes.push(
+          <LightTelegramSpoiler key={`sp_${depth}_${k++}`}>
+            {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+          </LightTelegramSpoiler>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 4. HTML tags
+    if (ch === '<') {
+      // <br> / <br/>
+      const brMatch = input.slice(i).match(/^<br\s*\/?>/i);
+      if (brMatch) {
+        flushPlain();
+        nodes.push(<br key={`br_${depth}_${k++}`} />);
+        i += brMatch[0].length;
+        continue;
+      }
+
+      const openMatch = input
+        .slice(i)
+        .match(/^<(b|strong|i|em|u|ins|s|del|strike|sup|sub|tg-spoiler|tg-emoji|tg-time|tg-button|a)(\s[^>]*)?>/i);
+      if (openMatch) {
+        const tag = openMatch[1].toLowerCase();
+        const attrs = openMatch[2] || '';
+        const contentStart = i + openMatch[0].length;
+        const closed = findMatchingHtmlClose(input, contentStart, tag);
+        if (closed) {
+          const inner = input.slice(contentStart, closed.contentEnd);
+          flushPlain();
+          const key = `ht_${depth}_${k++}`;
+
+          if (tag === 'tg-spoiler') {
+            nodes.push(
+              <LightTelegramSpoiler key={key}>
+                {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+              </LightTelegramSpoiler>
+            );
+          } else if (tag === 'u' || tag === 'ins') {
+            nodes.push(
+              <span key={key} className="underline decoration-pink-500 decoration-2 font-medium">
+                {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+              </span>
+            );
+          } else if (tag === 'b' || tag === 'strong') {
+            nodes.push(
+              <strong key={key} className="font-extrabold text-slate-950">
+                {parseTelegramInlineNodes(inner, format, onImageClick, { ...styleCtx, bold: true }, depth + 1)}
+              </strong>
+            );
+          } else if (tag === 'i' || tag === 'em') {
+            nodes.push(
+              <em key={key} className="italic">
+                {parseTelegramInlineNodes(inner, format, onImageClick, { ...styleCtx, italic: true }, depth + 1)}
+              </em>
+            );
+          } else if (tag === 's' || tag === 'del' || tag === 'strike') {
+            nodes.push(
+              <del key={key} className="line-through text-slate-500 font-medium">
+                {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+              </del>
+            );
+          } else if (tag === 'sup') {
+            nodes.push(
+              <sup key={key} className="text-[14px] font-semibold">
+                {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+              </sup>
+            );
+          } else if (tag === 'sub') {
+            nodes.push(
+              <sub key={key} className="text-[14px] font-semibold">
+                {parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)}
+              </sub>
+            );
+          } else if (tag === 'tg-emoji') {
+            const idMatch = attrs.match(/emoji-id=["']?(\d+)["']?/i);
+            const emojiId = idMatch ? idMatch[1] : '';
+            const emojiChar = inner || '✨';
+            nodes.push(
+              <span
+                key={key}
+                className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-1.5 py-0.5 rounded-lg text-pink-700 font-bold text-[14px] shadow-2xs mx-0.5 align-middle"
+                title={`Telegram Premium Emoji ID: ${emojiId}`}
+              >
+                <span>{emojiChar}</span>
+                <span className="text-[14px] text-pink-500">💎</span>
+              </span>
+            );
+          } else if (tag === 'tg-time') {
+            nodes.push(
+              <span
+                key={key}
+                className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-2 py-0.5 rounded-lg text-pink-700 font-mono text-[14px] font-semibold shadow-2xs mx-0.5 align-middle"
+              >
+                <Clock size={14} className="text-pink-600 shrink-0" />
+                <span>{inner || 'Время'}</span>
+              </span>
+            );
+          } else if (tag === 'tg-button') {
+            const parsedBtn = parseTgButtonElement(input.slice(i, closed.tagEnd));
+            if (parsedBtn) {
+              nodes.push(<RichButtonChip key={key} btn={parsedBtn} inline />);
+            } else {
+              nodes.push(inner);
+            }
+          } else if (tag === 'a') {
+            const hrefMatch = attrs.match(/href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+            const url = (hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '').trim();
+            if (url && isSafeLinkUrl(url)) {
+              const renderedLabel = inner
+                ? parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1)
+                : url;
+              nodes.push(
+                <a
+                  key={key}
+                  href={url}
+                  target={url.startsWith('#') ? undefined : '_blank'}
+                  rel="noreferrer"
+                  className={getAnchorClassName(styleCtx)}
+                >
+                  <span>{renderedLabel}</span>
+                  <ExternalLink size={12} className="shrink-0 text-pink-500 self-center" />
+                </a>
+              );
+            } else {
+              nodes.push(...parseTelegramInlineNodes(inner, format, onImageClick, styleCtx, depth + 1));
+            }
+          }
+
+          i = closed.tagEnd;
+          continue;
+        }
+      }
+    }
+
+    // 5. Markdown images & custom emoji & links
+    if (ch === '!' && input[i + 1] === '[') {
+      const parsed = parseMarkdownLinkAt(input, i + 1);
+      if (parsed) {
+        if (parsed.url.startsWith('tg://emoji')) {
+          const emojiId = parsed.url.match(/id=(\d+)/)?.[1] || '';
+          flushPlain();
+          nodes.push(
+            <span
+              key={`em_${depth}_${k++}`}
+              className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-1.5 py-0.5 rounded-lg text-pink-700 font-bold text-[14px] shadow-2xs mx-0.5 align-middle"
+              title={`Telegram Premium Emoji ID: ${emojiId}`}
+            >
+              <span>{parsed.label || '✨'}</span>
+              <span className="text-[14px] text-pink-500">💎</span>
+            </span>
+          );
+          i = parsed.endIdx;
+          continue;
+        }
+        const imgUrl = normalizeProTalkMediaUrl(parsed.url) || parsed.url;
+        if (imgUrl && isSafeLinkUrl(imgUrl)) {
+          flushPlain();
+          nodes.push(
+            <ZoomableMarkdownImage
+              key={`im_${depth}_${k++}`}
+              url={imgUrl}
+              alt={parsed.label}
+              onImageClick={onImageClick}
+            />
+          );
+          i = parsed.endIdx;
+          continue;
+        }
+      }
+    }
+
+    if (ch === '[') {
+      const parsed = parseMarkdownLinkAt(input, i);
+      if (parsed) {
+        if (parsed.url.startsWith('tg://emoji')) {
+          const emojiId = parsed.url.match(/id=(\d+)/)?.[1] || '';
+          flushPlain();
+          nodes.push(
+            <span
+              key={`em2_${depth}_${k++}`}
+              className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-1.5 py-0.5 rounded-lg text-pink-700 font-bold text-[14px] shadow-2xs mx-0.5 align-middle"
+              title={`Telegram Premium Emoji ID: ${emojiId}`}
+            >
+              <span>{parsed.label || '✨'}</span>
+              <span className="text-[14px] text-pink-500">💎</span>
+            </span>
+          );
+          i = parsed.endIdx;
+          continue;
+        }
+        // Invisible-label image link: [​](https://...)
+        if (/^[\u200B\s]*$/.test(parsed.label) && /^https?:\/\//i.test(parsed.url)) {
+          const imgUrl = normalizeProTalkMediaUrl(parsed.url) || parsed.url;
+          flushPlain();
+          nodes.push(
+            <ZoomableMarkdownImage
+              key={`im2_${depth}_${k++}`}
+              url={imgUrl}
+              alt=""
+              onImageClick={onImageClick}
+            />
+          );
+          i = parsed.endIdx;
+          continue;
+        }
+        if (isSafeLinkUrl(parsed.url)) {
+          flushPlain();
+          const renderedLabel = parsed.label
+            ? parseTelegramInlineNodes(parsed.label, format, onImageClick, styleCtx, depth + 1)
+            : parsed.url;
+          nodes.push(
+            <a
+              key={`ml_${depth}_${k++}`}
+              href={parsed.url}
+              target={parsed.url.startsWith('#') ? undefined : '_blank'}
+              rel="noreferrer"
+              className={getAnchorClassName(styleCtx)}
+            >
+              <span>{renderedLabel}</span>
+              <ExternalLink size={12} className="shrink-0 text-pink-500 self-center" />
+            </a>
+          );
+          i = parsed.endIdx;
+          continue;
+        }
+      }
+    }
+
+    // 6. ***bold+italic***
+    if (ch === '*' && input.startsWith('***', i)) {
+      const end = findClosingMdDelimiter(input, i + 3, '***', false);
+      if (end !== -1) {
+        flushPlain();
+        nodes.push(
+          <strong key={`bi_${depth}_${k++}`} className="font-extrabold text-slate-950">
+            <em className="italic">
+              {parseTelegramInlineNodes(
+                input.slice(i + 3, end),
+                format,
+                onImageClick,
+                { bold: true, italic: true },
+                depth + 1
+              )}
+            </em>
+          </strong>
+        );
+        i = end + 3;
+        continue;
+      }
+    }
+
+    // 7. **bold**
+    if (ch === '*' && input.startsWith('**', i)) {
+      const end = findClosingMdDelimiter(input, i + 2, '**', false);
+      if (end !== -1) {
+        flushPlain();
+        nodes.push(
+          <strong key={`b_${depth}_${k++}`} className="font-extrabold text-slate-950">
+            {parseTelegramInlineNodes(
+              input.slice(i + 2, end),
+              format,
+              onImageClick,
+              { ...styleCtx, bold: true },
+              depth + 1
+            )}
+          </strong>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 8. __underline__
+    if (ch === '_' && input.startsWith('__', i)) {
+      const end = findClosingMdDelimiter(input, i + 2, '__', false);
+      if (end !== -1) {
+        flushPlain();
+        nodes.push(
+          <span key={`u_${depth}_${k++}`} className="underline decoration-pink-500 decoration-2 font-medium">
+            {parseTelegramInlineNodes(input.slice(i + 2, end), format, onImageClick, styleCtx, depth + 1)}
+          </span>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 9. ~~strikethrough~~
+    if (ch === '~' && input.startsWith('~~', i)) {
+      const end = findClosingMdDelimiter(input, i + 2, '~~', false);
+      if (end !== -1) {
+        flushPlain();
+        nodes.push(
+          <del key={`ss_${depth}_${k++}`} className="line-through text-slate-500 font-medium">
+            {parseTelegramInlineNodes(input.slice(i + 2, end), format, onImageClick, styleCtx, depth + 1)}
+          </del>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 10. Single * (rich -> italic, v2 -> bold)
+    if (ch === '*' && input[i + 1] !== '*' && input[i + 1] !== ' ' && input[i + 1] !== undefined) {
+      const end = findClosingMdDelimiter(input, i + 1, '*', false);
+      if (end !== -1 && input[end - 1] !== ' ') {
+        flushPlain();
+        const inner = input.slice(i + 1, end);
+        if (format === 'rich') {
+          nodes.push(
+            <em key={`it_${depth}_${k++}`} className="italic">
+              {parseTelegramInlineNodes(inner, format, onImageClick, { ...styleCtx, italic: true }, depth + 1)}
+            </em>
+          );
+        } else {
+          nodes.push(
+            <strong key={`bv_${depth}_${k++}`} className="font-extrabold text-slate-950">
+              {parseTelegramInlineNodes(inner, format, onImageClick, { ...styleCtx, bold: true }, depth + 1)}
+            </strong>
+          );
+        }
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 11. Single _italic_ (safe around URLs with underscores)
+    if (
+      ch === '_' &&
+      input[i + 1] !== '_' &&
+      input[i + 1] !== ' ' &&
+      input[i + 1] !== undefined &&
+      (i === 0 || !/[a-zA-Z0-9А-Яа-яЁё]/.test(input[i - 1]))
+    ) {
+      const end = findClosingMdDelimiter(input, i + 1, '_', false);
+      if (end !== -1 && input[end - 1] !== ' ') {
+        flushPlain();
+        nodes.push(
+          <em key={`iu_${depth}_${k++}`} className="italic">
+            {parseTelegramInlineNodes(
+              input.slice(i + 1, end),
+              format,
+              onImageClick,
+              { ...styleCtx, italic: true },
+              depth + 1
+            )}
+          </em>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 12. Single ~strikethrough~
+    if (ch === '~' && input[i + 1] !== '~' && input[i + 1] !== ' ' && input[i + 1] !== undefined) {
+      const end = findClosingMdDelimiter(input, i + 1, '~', false);
+      if (end !== -1 && input[end - 1] !== ' ') {
+        flushPlain();
+        nodes.push(
+          <del key={`s1_${depth}_${k++}`} className="line-through text-slate-500 font-medium">
+            {parseTelegramInlineNodes(input.slice(i + 1, end), format, onImageClick, styleCtx, depth + 1)}
+          </del>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 13. Math $$...$$ and $...$
+    if (ch === '$' && input.startsWith('$$', i)) {
+      const end = input.indexOf('$$', i + 2);
+      if (end !== -1 && end > i + 2) {
+        flushPlain();
+        const content = input.slice(i + 2, end).trim();
+        nodes.push(
+          <span
+            key={`mm_${depth}_${k++}`}
+            className="my-1.5 px-3 py-1.5 rounded-xl bg-white/95 border border-pink-300 font-mono text-[14px] text-pink-700 shadow-2xs font-bold inline-block overflow-x-auto text-center"
+          >
+            $${content}$$
+          </span>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    if (ch === '$' && input[i + 1] !== '$') {
+      const end = input.indexOf('$', i + 1);
+      if (end !== -1 && end > i + 1 && !input.slice(i + 1, end).includes('\n')) {
+        flushPlain();
+        nodes.push(
+          <code
+            key={`m_${depth}_${k++}`}
+            className="bg-pink-50 text-pink-700 font-mono text-[14px] px-2 py-0.5 rounded-lg border border-pink-300 shadow-2xs font-semibold mx-0.5"
+          >
+            ${input.slice(i + 1, end)}$
+          </code>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    plainBuf += ch;
+    i++;
+  }
+
+  flushPlain();
+  return nodes;
+}
+
 export function formatTelegramInline(
   text: string,
   format: 'v2' | 'rich' = 'rich',
@@ -193,261 +891,9 @@ export function formatTelegramInline(
   }
   cleaned = repairMalformedInlineHtmlTags(cleaned);
 
-  const regex =
-    /(```[\s\S]*?```|`[^`\n]+`|\|\|[\s\S]+?\|\||<tg-spoiler>[\s\S]*?<\/tg-spoiler>|__[^_\n]+__|<u>[\s\S]+?<\/u>|<ins>[\s\S]+?<\/ins>|(?:\*\*[^*\n]+\*\*|\*[^*\n]+\*)|<b>[\s\S]+?<\/b>|<strong>[\s\S]+?<\/strong>|(?:~~[^~\n]+~~|~[^~\n]+~)|<s>[\s\S]+?<\/s>|<del>[\s\S]+?<\/del>|<strike>[\s\S]+?<\/strike>|<sup>[\s\S]+?<\/sup>|<sub>[\s\S]+?<\/sub>|<br\s*\/?>|(?<!\w)_[^_\n]+_(?!\w)|<i>[\s\S]+?<\/i>|<em>[\s\S]+?<\/em>|!?\[[^\]]*\]\(tg:\/\/emoji\?[^\)]+\)|<tg-emoji[\s\S]*?<\/tg-emoji>|<tg-time[\s\S]*?<\/tg-time>|<tg-button\b[^>]*>[\s\S]*?<\/tg-button>|!\[[^\]]*\]\([^\)]+\)|\[[\u200B\s]*\]\(https?:\/\/[^\s\)]+\)|\[[^\]]+\]\([^\)]+\)|<a\s+[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?<\/a>|\$\$[\s\S]+?\$\$|\$[^\$\n]+\$)/gi;
-
-  const parts = cleaned.split(regex);
-
   return (
     <span className={cleaned.includes('\n') ? 'whitespace-pre-wrap' : undefined}>
-      {parts.map((part, index) => {
-        if (!part) return null;
-
-        if (part.startsWith('```') && part.endsWith('```') && part.length >= 6) {
-          const innerCode = part.slice(3, -3);
-          const langMatch = innerCode.match(/^([a-zA-Z0-9_-]+)[ \t]*\n([\s\S]*)$/);
-          const codeLang = langMatch ? langMatch[1] : undefined;
-          const rawCode = (langMatch ? langMatch[2] : innerCode).replace(/^\n+|\n+$/g, '');
-          return <LightTelegramCodeBlock key={index} code={rawCode} lang={codeLang} />;
-        }
-
-        if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-          const content = part.slice(1, -1);
-          return (
-            <code key={index} className="bg-white/80 text-pink-700 font-mono text-[14px] px-2 py-0.5 rounded-lg border border-pink-300 shadow-2xs select-all font-semibold mx-0.5">
-              {content}
-            </code>
-          );
-        }
-
-        const spoilerHtmlM = part.match(/^<tg-spoiler>([\s\S]*)<\/tg-spoiler>$/i);
-        if ((part.startsWith('||') && part.endsWith('||') && part.length >= 4) || spoilerHtmlM) {
-          const content = spoilerHtmlM ? spoilerHtmlM[1] : part.slice(2, -2);
-          return (
-            <LightTelegramSpoiler key={index}>
-              {formatTelegramInline(content, format)}
-            </LightTelegramSpoiler>
-          );
-        }
-
-        const underlineHtmlM = part.match(/^<(u|ins)>([\s\S]*)<\/\1>$/i);
-        if ((part.startsWith('__') && part.endsWith('__') && part.length >= 4) || underlineHtmlM) {
-          const content = underlineHtmlM ? underlineHtmlM[2] : part.slice(2, -2);
-          return (
-            <span key={index} className="underline decoration-pink-500 decoration-2 font-medium">
-              {formatTelegramInline(content, format)}
-            </span>
-          );
-        }
-
-        const boldHtmlM = part.match(/^<(b|strong)>([\s\S]*)<\/\1>$/i);
-        if (
-          (part.startsWith('**') && part.endsWith('**') && part.length >= 4) ||
-          boldHtmlM ||
-          (part.startsWith('*') && part.endsWith('*') && part.length >= 2)
-        ) {
-          const content = boldHtmlM
-            ? boldHtmlM[2]
-            : part.startsWith('**')
-            ? part.slice(2, -2)
-            : part.slice(1, -1);
-          return (
-            <strong key={index} className="font-extrabold text-slate-950">
-              {formatTelegramInline(content, format, onImageClick)}
-            </strong>
-          );
-        }
-
-        const strikeHtmlM = part.match(/^<(s|del|strike)>([\s\S]*)<\/\1>$/i);
-        if (
-          (part.startsWith('~~') && part.endsWith('~~') && part.length >= 4) ||
-          strikeHtmlM ||
-          (part.startsWith('~') && part.endsWith('~') && part.length >= 2)
-        ) {
-          const content = strikeHtmlM
-            ? strikeHtmlM[2]
-            : part.startsWith('~~')
-            ? part.slice(2, -2)
-            : part.slice(1, -1);
-          return (
-            <del key={index} className="line-through text-slate-500 font-medium">
-              {formatTelegramInline(content, format)}
-            </del>
-          );
-        }
-
-        if (/^<br\s*\/?>$/i.test(part)) {
-          return <br key={index} />;
-        }
-
-        const supHtmlM = part.match(/^<sup>([\s\S]*)<\/sup>$/i);
-        if (supHtmlM) {
-          return (
-            <sup key={index} className="text-[14px] font-semibold">
-              {formatTelegramInline(supHtmlM[1], format)}
-            </sup>
-          );
-        }
-
-        const subHtmlM = part.match(/^<sub>([\s\S]*)<\/sub>$/i);
-        if (subHtmlM) {
-          return (
-            <sub key={index} className="text-[14px] font-semibold">
-              {formatTelegramInline(subHtmlM[1], format)}
-            </sub>
-          );
-        }
-
-        const italicHtmlM = part.match(/^<(i|em)>([\s\S]*)<\/\1>$/i);
-        if ((part.startsWith('_') && part.endsWith('_') && part.length >= 2) || italicHtmlM) {
-          const content = italicHtmlM ? italicHtmlM[2] : part.slice(1, -1);
-          return (
-            <em key={index} className="italic text-slate-800 font-medium">
-              {formatTelegramInline(content, format, onImageClick)}
-            </em>
-          );
-        }
-
-        if (part.includes('tg://emoji') || part.includes('<tg-emoji')) {
-          let emojiChar = '✨';
-          let emojiId = '';
-          const mdEmojiMatch = part.match(/^!?\[(.*?)\]\(tg:\/\/emoji\?id=(\d+)\)$/);
-          if (mdEmojiMatch) {
-            emojiChar = mdEmojiMatch[1] || '✨';
-            emojiId = mdEmojiMatch[2] || '';
-          } else {
-            const htmlEmojiMatch = part.match(/<tg-emoji.*?emoji-id=["']?(\d+)["']?>(.*?)<\/tg-emoji>/i);
-            if (htmlEmojiMatch) {
-              emojiId = htmlEmojiMatch[1] || '';
-              emojiChar = htmlEmojiMatch[2] || '✨';
-            }
-          }
-
-          return (
-            <span
-              key={index}
-              className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-1.5 py-0.5 rounded-lg text-pink-700 font-bold text-[14px] shadow-2xs mx-0.5 align-middle"
-              title={`Telegram Premium Emoji ID: ${emojiId}`}
-            >
-              <span>{emojiChar}</span>
-              <span className="text-[14px] text-pink-500">💎</span>
-            </span>
-          );
-        }
-
-        if (part.includes('<tg-time')) {
-          const timeMatch = part.match(/<tg-time.*?>(.*?)<\/tg-time>/i);
-          const timeLabel = timeMatch ? timeMatch[1] : 'Время';
-          return (
-            <span key={index} className="inline-flex items-center space-x-1 bg-white/95 border border-pink-300 px-2 py-0.5 rounded-lg text-pink-700 font-mono text-[14px] font-semibold shadow-2xs mx-0.5 align-middle">
-              <Clock size={14} className="text-pink-600 shrink-0" />
-              <span>{timeLabel}</span>
-            </span>
-          );
-        }
-
-        if (/^<tg-button\b/i.test(part)) {
-          const parsedBtn = parseTgButtonElement(part);
-          if (parsedBtn) {
-            return <RichButtonChip key={index} btn={parsedBtn} inline />;
-          }
-        }
-
-        if (part.startsWith('![') || /^\[[\u200B\s]*\]\(https?:/i.test(part)) {
-          const imgMatch = part.match(/^!\[(.*?)\]\s*\((https?:\/\/[^\s\)]+)(?:\s+"(.*?)")?\)$/) ||
-                           part.match(/^!\[(.*?)\]\s*\(([^\)]+)\)$/) ||
-                           part.match(/^\[[\u200B\s]*\]\s*\((https?:\/\/[^\s\)]+)\)$/);
-          if (imgMatch) {
-            const url = normalizeProTalkMediaUrl(imgMatch[2] || (imgMatch[1]?.startsWith('http') ? imgMatch[1] : '')) || '';
-            const alt = imgMatch[2] ? (imgMatch[1] || '') : '';
-            if (url && !url.startsWith('tg://emoji')) {
-              return (
-                <ZoomableMarkdownImage
-                  key={index}
-                  url={url}
-                  alt={alt}
-                  onImageClick={onImageClick}
-                />
-              );
-            }
-          }
-        }
-
-        if ((part.startsWith('[') && part.includes('](') && part.endsWith(')')) ||
-            (part.startsWith('<a') && part.includes('href=') && part.endsWith('</a>'))) {
-          let label = '';
-          let url = '';
-          const mdLinkMatch = part.match(/^\[(.*?)\]\((.*?)\)$/);
-          if (mdLinkMatch) {
-            label = mdLinkMatch[1];
-            url = mdLinkMatch[2];
-          } else {
-            const htmlLinkMatch = part.match(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-            if (htmlLinkMatch) {
-              url = htmlLinkMatch[1];
-              label = htmlLinkMatch[2];
-            }
-          }
-
-          if (url) {
-            return (
-              <a
-                key={index}
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-pink-600 font-bold underline decoration-pink-300 hover:text-pink-800 hover:decoration-pink-600 transition-colors inline-flex items-center gap-0.5"
-              >
-                <span>{decodeSafeHtmlEntities(label) || url}</span>
-                <ExternalLink size={12} className="shrink-0 text-pink-500" />
-              </a>
-            );
-          }
-        }
-
-        if (part.startsWith('$$') && part.endsWith('$$') && part.length >= 4) {
-          const content = part.slice(2, -2).trim();
-          return (
-            <span key={index} className="my-1.5 px-3 py-1.5 rounded-xl bg-white/95 border border-pink-300 font-mono text-[14px] text-pink-700 shadow-2xs font-bold inline-block overflow-x-auto text-center">
-              $${content}$$
-            </span>
-          );
-        }
-
-        if (part.startsWith('$') && part.endsWith('$') && part.length >= 2 && !part.startsWith('$$')) {
-          const content = part.slice(1, -1);
-          return (
-            <code key={index} className="bg-pink-50 text-pink-700 font-mono text-[14px] px-2 py-0.5 rounded-lg border border-pink-300 shadow-2xs font-semibold mx-0.5">
-              ${content}$
-            </code>
-          );
-        }
-
-        const urlSegments = part.split(/(https?:\/\/[^\s<>"')]+)/g);
-        if (urlSegments.length > 1) {
-          return (
-            <React.Fragment key={index}>
-              {urlSegments.map((seg, sIdx) =>
-                /^https?:\/\//i.test(seg) ? (
-                  <a
-                    key={sIdx}
-                    href={seg}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sky-700 hover:text-pink-600 underline decoration-pink-300 font-semibold break-all"
-                  >
-                    {seg}
-                  </a>
-                ) : (
-                  <React.Fragment key={sIdx}>{decodeSafeHtmlEntities(seg)}</React.Fragment>
-                )
-              )}
-            </React.Fragment>
-          );
-        }
-
-        return decodeSafeHtmlEntities(part);
-      })}
+      {parseTelegramInlineNodes(cleaned, format, onImageClick, undefined, 0)}
     </span>
   );
 }
@@ -470,8 +916,8 @@ export const ZoomableMarkdownImage: React.FC<{
           alt={caption || 'Изображение'}
           className={
             isCompact
-              ? 'w-auto h-auto max-w-full max-h-44 sm:max-h-56 object-contain rounded-xl mx-auto block'
-              : 'w-auto h-auto max-w-full max-h-[340px] sm:max-h-[420px] object-contain rounded-xl mx-auto block'
+              ? 'w-auto h-auto max-w-full max-h-[420px] object-contain rounded-xl mx-auto block'
+              : 'w-auto h-auto max-w-full max-h-[80vh] object-contain rounded-xl mx-auto block'
           }
         />
         {clickable && (

@@ -505,7 +505,9 @@ export type WorkflowNodeType =
   | 'publish_telegram'              // Совместимость со старыми сценариями
   | 'save_draft'                    // Совместимость со старыми сценариями
   | 'notify_author'                 // Уведомление автору [Бесплатный]
-  | 'publish_crosspost';            // Кросспостинг [В разработке]
+  | 'publish_crosspost'             // Кросспостинг [В разработке]
+  | 'trigger_vk_community'          // Парсер сообщества ВКонтакте (0 ИИрок / рерайт 2 ИИрки) [В разработке]
+  | 'action_publish_vk';            // Публикация во ВКонтакте (карусель/сетка, Видео/Клипы) [В разработке]
 
 export type ScenarioInputScope = 'upstream' | 'selected_nodes' | 'full_chain';
 export type ScenarioHandoffMode = 'full' | 'summary' | 'title_only' | 'structured' | 'parts_stream';
