@@ -21,6 +21,7 @@ import { resolvePostStyleForScenario } from '../styling/postStylesDb';
 import { hasV2MediaInScenarioChain } from '../scenarioGraphHelpers';
 import { repairHyperlinksAndLinks } from '../../../utils/formatting/hyperlinkIntegrity';
 import { condenseTextSemanticallyIfOverLimit } from '../../protalk/semanticLengthGuard';
+import { getPromptInfopovodVars } from '../../infopovods/infopovodService';
 
 function getProTalkCreds() {
   const settings = DB.getSettings();
@@ -378,12 +379,25 @@ export async function rewriteContentWithOptionalStyle(params: {
       ? `Формат Telegram HTML v2 с медиа/альбомом (один единый пост — подпись к медиа ограничена ${hardLimit} видимыми символами!).${v2MediaHint} Передай суть, ключевые факты, цифры, авторский вывод и важные ссылки максимально ёмко и живо (ориентир ~${targetMaxChars} видимых символов и строго не более ${hardLimit} видимых символов, теги <b>, <i>, <code>, <blockquote>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, без длинных многоэкранных блоков <blockquote expandable>, чтобы вложения и текст вышли одним неделимым постом с целым финальным предложением). Обязательно сохраняй ключевые гиперссылки <a href="...">...</a> без потери "<a " и без опечаток в URL. ${quoteItalicRule}`
       : `Формат Telegram HTML v2 (теги <b>, <i>, <code>, <blockquote>, <blockquote expandable>, <a href="https://...">текст</a>, одинарные переносы \\n между абзацами, никаких # или **, целевой ориентир ~${targetMaxChars} символов и предел Telegram ${hardLimit} символов; при наличии разделов в исходнике сохраняй структуру и пункты, сокращая только лишнюю воду без обрывания текста и с целым финальным предложением). Обязательно сохраняй все гиперссылки <a href="...">...</a> и точные URL из исходника без потери "<a " и без опечаток в адресах. ${quoteItalicRule}`;
 
+  const rewriteInfoVars = await getPromptInfopovodVars(params.userId, 'text');
+  const rewriteFallbackExtras = [
+    rewriteInfoVars.infopovod_block && !promptRecord.user_prompt_template.includes('infopovod_block')
+      ? rewriteInfoVars.infopovod_block
+      : '',
+    rewriteInfoVars.native_ad_rule && !promptRecord.user_prompt_template.includes('native_ad_rule')
+      ? rewriteInfoVars.native_ad_rule
+      : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const renderedUser = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic: String(params.topic || '').trim(),
     source_url: String(params.sourceUrl || '').trim(),
     source_text: proseText,
-    rewrite_instructions: `${baseInstr}\n${formatNote}${styleBlock}`,
-    message_format: fmt === 'rich' ? 'Rich Markdown' : 'Telegram HTML v2'
+    rewrite_instructions: `${baseInstr}\n${formatNote}${styleBlock}${rewriteFallbackExtras ? `\n\n${rewriteFallbackExtras}` : ''}`,
+    message_format: fmt === 'rich' ? 'Rich Markdown' : 'Telegram HTML v2',
+    infopovod_block: rewriteInfoVars.infopovod_block,
+    native_ad_rule: rewriteInfoVars.native_ad_rule
   });
 
   const fullPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUser);
@@ -430,7 +444,8 @@ export async function rewriteContentWithOptionalStyle(params: {
     const curVisibleLen = formatted.replace(/TGMEDIASLOT\d+TOKEN/g, '').trim().length;
     if (curVisibleLen < minExpThreshold) {
       throwIfAborted(params.signal);
-      const expandPrompt = `Текущий черновик рерайта получился коротким (${curVisibleLen} символов), а нужен развёрнутый Telegram Rich Markdown материал объёмом от ${richTargetMinChars} до ${targetMaxChars} символов.
+      const expandExtras = [rewriteInfoVars.infopovod_block, rewriteInfoVars.native_ad_rule].filter(Boolean).join('\n');
+      const expandPrompt = `Текущий черновик рерайта получился коротким (${curVisibleLen} символов), а нужен развёрнутый Telegram Rich Markdown материал объёмом от ${richTargetMinChars} до ${targetMaxChars} символов.${expandExtras ? `\n${expandExtras}` : ''}
 
 Сохрани всю точную фактуру, заголовок #, ссылки (включая [Источник](...)) и все маркеры TGMEDIASLOT...TOKEN на отдельных строках (если есть).
 Дополни и углуби аналитические разделы с подзаголовками ##, приведи понятный разбор значения новости для индустрии и пользователей, добавь (только там, где уместно) цитату > или <blockquote expandable>...</blockquote> без оборачивания реплик диалогов и практический блок/чек-лист (- [x] или нумерованный список). Не выдумывай фиктивные цитаты или статистику. Верни только готовый текст в Rich Markdown.

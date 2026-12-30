@@ -240,7 +240,7 @@ export async function runFullScenarioGraphExecution(
   let totalChargedCost = 0;
   let deliveryError: string | null = null;
 
-  const isAutoRun = Boolean(cronMeta?.scheduledSlotKey || cronMeta?.initialContext?.rssPreparedByPoller);
+  const isAutoRun = Boolean(cronMeta?.scheduledSlotKey || cronMeta?.initialContext?.rssPreparedByPoller || cronMeta?.initialContext?.okPreparedByPoller);
   const existingTestResults: Record<string, ScenarioNodeTestRecord> =
     scenario.testResults && typeof scenario.testResults === 'object' ? scenario.testResults : {};
   const resumeCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
@@ -250,11 +250,11 @@ export async function runFullScenarioGraphExecution(
     return Number.isFinite(ts) && ts >= resumeCutoffMs;
   };
   const canResumeInterruptedRun =
-    !isAutoRun &&
     scenario.lastStatus === 'failed' &&
-    Boolean(scenario.lastRunAt && Date.parse(scenario.lastRunAt) >= resumeCutoffMs);
+    Boolean(scenario.lastRunAt && Date.parse(scenario.lastRunAt) >= resumeCutoffMs) &&
+    !isAutoRun;
   const lastRunMs = scenario.lastRunAt ? Date.parse(scenario.lastRunAt) : 0;
-  const neverSkipTypes = new Set(['publish_post', 'publish_telegram', 'save_draft', 'notify_author']);
+  const neverSkipTypes = new Set(['publish_post', 'publish_telegram', 'action_publish_vk', 'action_publish_ok', 'action_publish_dzen', 'action_publish_telegraph', 'action_publish_livejournal', 'action_publish_bastyon', 'action_publish_boosty', 'save_draft', 'notify_author']);
   let resumeBroken = false;
 
   const hydrateContextFromSavedOutput = (saved: Record<string, any>, nodeType: string) => {
@@ -332,12 +332,12 @@ export async function runFullScenarioGraphExecution(
       canResumeInterruptedRun &&
       !resumeBroken &&
       savedRec &&
-      savedRec.mode === 'full' &&
+      (savedRec.mode === 'full' || savedRec.mode === 'chain') &&
       savedRec.output &&
       !savedRec.output.partial &&
       !savedRec.output.skippedNoNewItems &&
       isFreshRec(savedRec) &&
-      (lastRunMs <= 0 || Math.abs(lastRunMs - savedTs) <= 2 * 60 * 60 * 1000) &&
+      (lastRunMs <= 0 || Math.abs(lastRunMs - savedTs) <= 6 * 60 * 60 * 1000) &&
       !neverSkipTypes.has(node.type);
 
     if (isFromSameFailedRun) {
@@ -369,11 +369,11 @@ export async function runFullScenarioGraphExecution(
     resumeBroken = true;
 
     const resumeImageUrls =
-      !isAutoRun &&
       savedRec?.output?.partial === true &&
       isFreshRec(savedRec) &&
       Array.isArray(savedRec.output.generatedImageUrls) &&
-      savedRec.output.generatedImageUrls.length > 0
+      savedRec.output.generatedImageUrls.length > 0 &&
+      savedRec.output.generatedImageUrls.length < Number(node.config?.imageCount || 1)
         ? savedRec.output.generatedImageUrls
         : undefined;
 
@@ -408,7 +408,7 @@ export async function runFullScenarioGraphExecution(
       });
     };
 
-    const handleCardGenerated = (generatedUrls: string[], cardIndex: number, totalCards: number) => {
+    const handleCardGenerated = async (generatedUrls: string[], cardIndex: number, totalCards: number) => {
       const partialRec: ScenarioNodeTestRecord = {
         nodeId: node.id,
         nodeTitle: stepTitle,
@@ -434,6 +434,7 @@ export async function runFullScenarioGraphExecution(
           scenario
         );
         savePgDB();
+        await flushPendingPgWrites();
         DB.updateScenario(scenario.id, { testResults: partialMerged });
       } catch {}
     };
@@ -777,15 +778,115 @@ export async function runFullScenarioGraphExecution(
     (r) =>
       r.nodeType === 'publish_post' ||
       r.nodeType === 'publish_telegram' ||
-      r.nodeType === 'save_draft'
+      r.nodeType === 'save_draft' ||
+      r.nodeType === 'action_publish_vk' ||
+      r.nodeType === 'action_publish_ok' ||
+      r.nodeType === 'action_publish_dzen' ||
+      r.nodeType === 'action_publish_telegraph' ||
+      r.nodeType === 'action_publish_livejournal' ||
+      r.nodeType === 'action_publish_bastyon' ||
+      r.nodeType === 'action_publish_boosty'
   );
   const pubOut = publishRecord?.output || {};
+  const isVkPublish = publishRecord?.nodeType === 'action_publish_vk' || pubOut.platform === 'vk';
+  const isOkPublish = publishRecord?.nodeType === 'action_publish_ok' || pubOut.platform === 'okru';
+  const isDzenPublish = publishRecord?.nodeType === 'action_publish_dzen' || pubOut.platform === 'dzen';
+  const isTelegraphPublish = publishRecord?.nodeType === 'action_publish_telegraph' || pubOut.platform === 'telegraph';
+  const isLjPublish = publishRecord?.nodeType === 'action_publish_livejournal' || pubOut.platform === 'livejournal';
+  const isBastyonPublish = publishRecord?.nodeType === 'action_publish_bastyon' || pubOut.platform === 'bastyon';
+  const isBoostyPublish = publishRecord?.nodeType === 'action_publish_boosty' || pubOut.platform === 'boosty';
+  const vkPostUrl = String(
+    isVkPublish
+      ? pubOut.vkPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const okPostUrl = String(
+    isOkPublish
+      ? pubOut.okPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const dzenPostUrl = String(
+    isDzenPublish
+      ? pubOut.dzenPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const telegraphPostUrl = String(
+    isTelegraphPublish
+      ? pubOut.telegraphPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const ljPostUrl = String(
+    isLjPublish
+      ? pubOut.ljPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const bastyonPostUrl = String(
+    isBastyonPublish
+      ? pubOut.bastyonPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const boostyPostUrl = String(
+    isBoostyPublish
+      ? pubOut.boostyPostUrl ||
+          (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => r?.postUrl)?.postUrl : '') ||
+          ''
+      : ''
+  ).trim();
+  const tgPostUrl = !isVkPublish && !isOkPublish && !isDzenPublish && !isTelegraphPublish && !isLjPublish && !isBastyonPublish && !isBoostyPublish && pubOut.postUrl ? String(pubOut.postUrl).trim() : '';
+  const externalPostUrl = vkPostUrl || okPostUrl || dzenPostUrl || telegraphPostUrl || ljPostUrl || bastyonPostUrl || boostyPostUrl || tgPostUrl || '';
+  const externalPostLabel = vkPostUrl
+    ? '🔵 Открыть пост во ВКонтакте'
+    : okPostUrl
+    ? '🟠 Открыть пост в Одноклассниках'
+    : dzenPostUrl
+    ? '📰 Открыть статью в Дзен-ленте'
+    : telegraphPostUrl
+    ? '📄 Открыть статью в Telegraph'
+    : ljPostUrl
+    ? '✏️ Открыть запись в LiveJournal'
+    : bastyonPostUrl
+    ? '⚡ Открыть в Bastyon'
+    : boostyPostUrl
+    ? '🔥 Открыть в Boosty'
+    : tgPostUrl
+    ? '📨 Открыть пост в Telegram'
+    : undefined;
   const isDuplicateBlocked = Boolean(
     pubOut.duplicatePrevented || pubOut.messageId === 'duplicate_prevented'
   );
-  const isActuallyPublished = Boolean(pubOut.published && !isDuplicateBlocked);
+  const isActuallyDeferred = Boolean((isVkPublish || isOkPublish) && pubOut.deferred && !pubOut.published);
+  const isActuallyPublished = Boolean(
+    !isDuplicateBlocked && (pubOut.published || ((isVkPublish || isOkPublish) && Number(pubOut.succeeded || 0) > 0 && !pubOut.scheduled))
+  );
   const isActuallyScheduled = Boolean(pubOut.scheduled);
-  const isSavedDraftOnly = Boolean(pubOut.savedDraft || pubOut.publishTimingMode === 'draft_only');
+  const isSavedDraftOnly = Boolean(pubOut.savedDraft && !isActuallyPublished && !isActuallyScheduled && !isActuallyDeferred || pubOut.publishTimingMode === 'draft_only');
+
+  if (
+    !deliveryError &&
+    (isVkPublish || isOkPublish) &&
+    Number(pubOut.total || 0) > 0 &&
+    Number(pubOut.succeeded || 0) === 0 &&
+    Number(pubOut.deferred || 0) === 0 &&
+    Number(pubOut.failed || 0) > 0
+  ) {
+    deliveryError = String(
+      pubOut.publishError ||
+        (Array.isArray(pubOut.results) ? pubOut.results.find((r: any) => !r?.ok && r?.error)?.error : '') ||
+        (isOkPublish ? 'Ошибка публикации в Одноклассники' : 'Ошибка публикации во ВКонтакте')
+    );
+  }
 
   let newBalance = liveUserBalance;
   let balanceReportInfo: SyncedUserBalanceSnapshot | number | undefined = holdRes?.balances ?? liveUserBalance;
@@ -815,16 +916,19 @@ export async function runFullScenarioGraphExecution(
     });
   };
 
+  const deliveryPlatformLabel = isVkPublish ? 'ВКонтакте' : isOkPublish ? 'Одноклассники' : 'Telegram';
   const deliveryStatusText = deliveryError
     ? `ошибка доставки (${deliveryError})`
     : triggerSkippedReason
     ? `пропущено (${triggerSkippedReason})`
     : isDuplicateBlocked
     ? 'пропущено (дубликат публикации заблокирован защитой)'
+    : isActuallyDeferred
+    ? `перенесено по лимитам ${deliveryPlatformLabel}${pubOut.deferredUntilLabel ? ` на ${pubOut.deferredUntilLabel} (МСК)` : ''}${pubOut.deferredReason ? ` — ${pubOut.deferredReason}` : ''}`
     : isActuallyPublished
-    ? `опубликовано в ${targetChanLabel || 'Telegram'}${pubOut.messageId ? ` (пост #${pubOut.messageId})` : ''}`
+    ? `опубликовано в ${targetChanLabel || deliveryPlatformLabel}${pubOut.messageId ? ` (пост #${pubOut.messageId})` : ''}`
     : isActuallyScheduled
-    ? `сохранено в черновики и отложено на ${formatMskDateTime(pubOut.scheduledFor) || pubOut.timingSummary || 'по графику'} (МСК) → ${targetChanLabel || 'Telegram'} (в канал выйдет автоматически по расписанию)`
+    ? `отложено на ${formatMskDateTime(pubOut.scheduledFor) || pubOut.timingSummary || 'по графику'} (МСК) → ${targetChanLabel || deliveryPlatformLabel}`
     : isSavedDraftOnly
     ? 'сохранено в черновики (без автоотправки)'
     : 'выполнено (блок публикации не активен)';
@@ -840,6 +944,8 @@ export async function runFullScenarioGraphExecution(
   const resolvedDraftId = String(runningContext.draftId || pubOut.draftId || '').trim();
   const reportButtons = buildTelegramCabinetButtons({
     postId: resolvedDraftId,
+    externalPostUrl: externalPostUrl || undefined,
+    externalPostLabel,
     includeHistoryFallback: Boolean(isActuallyPublished || isActuallyScheduled || isSavedDraftOnly),
     includeScenarios: true
   });
@@ -1051,9 +1157,9 @@ export async function runFullScenarioGraphExecution(
     newBalance,
     testResults: mergedTestResults,
     message: deliveryError
-      ? `Сценарий выполнен, но отправка в Telegram вернула ошибку: ${deliveryError}`
+      ? `Сценарий выполнен, но отправка вернула ошибку: ${deliveryError}`
       : isActuallyPublished
-      ? `Пост опубликован в ${targetChanLabel || 'Telegram'}`
+      ? `Пост опубликован в ${targetChanLabel || deliveryPlatformLabel}`
       : isActuallyScheduled
       ? `Пост поставлен в очередь на ${formatMskDateTime(pubOut.scheduledFor) || 'расписание'} (МСК)`
       : 'Сценарий выполнен и сохранен на сервере'

@@ -4,6 +4,11 @@ import { fetchAllBlogPostsFromPg } from '../db/postgres';
 import { canonicalizeTelegramTarget } from './channelQueueService';
 import { normalizeProTalkMediaUrl } from '../../constants/proTalkStorage';
 import { convertMarkdownToRssHtml } from './rss/rssContentHtml';
+import {
+  buildDzenRssXml,
+  buildDzenValidationSummary,
+  type DzenFeedEntry
+} from './rss/dzenRssBuilder';
 
 function escapeXml(value: unknown): string {
   return String(value ?? '')
@@ -164,6 +169,97 @@ function resolveChannelPostsForFeed(
   };
 }
 
+function resolveUserPostsForDzenFeed(
+  rawUserId: string,
+  baseUrl: string,
+  limit: number
+): { feedTitle: string; items: DzenFeedEntry[] } {
+  const cleanUserId = String(rawUserId || '').replace(/\.xml$/i, '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cleanUserId)) {
+    return { feedTitle: 'RSS для Дзена', items: [] };
+  }
+
+  const results: DzenFeedEntry[] = [];
+  const seenIds = new Set<string>();
+
+  try {
+    const blogPosts = fetchAllBlogPostsFromPg();
+    for (const bp of blogPosts) {
+      if ((bp as any)?.styleMeta?.publishToRss === false || (bp as any)?.styleMeta?.suppressRawFromRss === true) {
+        continue;
+      }
+      const authorId = String((bp as any).author_id || (bp as any).user_id || '').trim();
+      if (authorId !== cleanUserId) continue;
+      const pid = String(bp.id || '');
+      if (!pid || seenIds.has(pid)) continue;
+      seenIds.add(pid);
+
+      const rawText = String((bp as any)?.styleMeta?.markdownContent || bp.content || '');
+      const plain = rawText.replace(/```tg-(?:video|gallery|buttons)[\s\S]*?```/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const img = normalizeProTalkMediaUrl(String(bp.image || (bp as any)?.styleMeta?.coverImageUrl || ''));
+      const slugOrId = encodeURIComponent(String(bp.slug || bp.id));
+      results.push({
+        id: pid,
+        title: String(bp.title || plain.slice(0, 80) || 'Публикация'),
+        text: rawText,
+        plainText: plain,
+        imageUrl: sanitizePublicUrl(img),
+        publishedAt: String(bp.published_at || bp.created_at || new Date().toISOString()),
+        linkUrl: `${baseUrl}/posts/${slugOrId}`,
+        category: String((bp as any).category || '').trim() || undefined
+      });
+    }
+  } catch {}
+
+  try {
+    const dayRequests = DB.getDayRequests?.() || [];
+    for (const dr of dayRequests) {
+      if (String((dr as any).userId || '').trim() !== cleanUserId) continue;
+      const drStatus = String(dr.status || '').toLowerCase();
+      const drMeta: any = (dr as any).styleMeta || {};
+      const drSched: any = (dr as any).triggerSchedule || {};
+      if (
+        String(dr.id || '').startsWith('pub_parsed_') ||
+        drMeta.historyOnly === true ||
+        drSched.historyOnly === true ||
+        (dr as any).publishToRss === false ||
+        drMeta.publishToRss === false ||
+        drMeta.suppressRawFromRss === true
+      ) {
+        continue;
+      }
+      if (drStatus !== 'опубликован' && !drMeta.parsedFromWebhook) continue;
+
+      const idKey = String(dr.id || '');
+      if (!idKey || seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
+      const rawText = String(drMeta.markdownContent || dr.postText || dr.title || '');
+      const plain = rawText.replace(/```tg-(?:video|gallery|buttons)[\s\S]*?```/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const rawImgs = Array.isArray(dr.attachmentUrls) && dr.attachmentUrls.length > 0 ? dr.attachmentUrls : dr.attachmentUrl ? [dr.attachmentUrl] : [];
+      const firstImg = rawImgs[0]
+        ? normalizeProTalkMediaUrl(String(rawImgs[0]))
+        : normalizeProTalkMediaUrl(String(drMeta.coverImageUrl || ''));
+      results.push({
+        id: idKey,
+        title: String(dr.title || plain.slice(0, 80) || 'Публикация'),
+        text: rawText,
+        plainText: plain,
+        imageUrl: sanitizePublicUrl(firstImg),
+        publishedAt: String(dr.publishedAt || dr.createdAt || new Date().toISOString()),
+        linkUrl: `${baseUrl}/posts/${encodeURIComponent(idKey)}`,
+        category: String(dr.category || '').trim() || undefined
+      });
+    }
+  } catch {}
+
+  results.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  return {
+    feedTitle: 'Статьи и публикации для Дзена',
+    items: results.slice(0, Math.min(50, Math.max(1, limit)))
+  };
+}
+
 function formatTextParagraphsHtml(rawText: string): string {
   const safe = escapeHtml(
     String(rawText || '')
@@ -195,6 +291,21 @@ export function registerPublicRssAndEmbedRoutes(app: Express): void {
         ? `https://t.me/${channelUsername.slice(1)}`
         : `${baseUrl}/posts`;
       const feedSelfUrl = `${baseUrl}/rss/channel/${encodeURIComponent(channelKey.replace(/\.xml$/i, ''))}.xml`;
+
+      const format = String(req.query.format || '').trim().toLowerCase();
+      if (format === 'dzen') {
+        const dzenXml = buildDzenRssXml({
+          title: channelTitle,
+          siteLink: `${baseUrl}/posts`,
+          feedSelfUrl: `${baseUrl}/rss/dzen/${encodeURIComponent(channelKey.replace(/\.xml$/i, ''))}.xml`,
+          description: `RSS-лента канала ${channelTitle} в формате Дзена`,
+          items
+        });
+        res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=120');
+        res.send(dzenXml);
+        return;
+      }
 
       let xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
       xml += `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n`;
@@ -237,6 +348,96 @@ export function registerPublicRssAndEmbedRoutes(app: Express): void {
   app.get('/rss/channel/:channelKey.xml', rssHandler);
   app.get('/rss/channel/:channelKey', rssHandler);
   app.get('/api/public/rss/:channelKey', rssHandler);
+
+  // Dedicated Dzen RSS 2.0 + Media RSS routes
+  const dzenChannelRssHandler = (req: Request, res: Response) => {
+    try {
+      const baseUrl = resolveRequestBaseUrl(req);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit || 30)));
+      const channelKey = String(req.params.channelKey || 'all').replace(/\.xml$/i, '');
+      const { channelTitle, items } = resolveChannelPostsForFeed(channelKey, baseUrl, limit);
+      const feedSelfUrl = `${baseUrl}/rss/dzen/${encodeURIComponent(channelKey)}.xml`;
+      const xml = buildDzenRssXml({
+        title: channelTitle,
+        siteLink: `${baseUrl}/posts`,
+        feedSelfUrl,
+        description: `RSS-лента публикаций ${channelTitle} для Студии Дзена`,
+        items
+      });
+      res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=120');
+      res.send(xml);
+    } catch (err: any) {
+      res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><error>${escapeXml(err?.message || 'Dzen RSS error')}</error>`);
+    }
+  };
+
+  const dzenUserRssHandler = (req: Request, res: Response) => {
+    try {
+      const baseUrl = resolveRequestBaseUrl(req);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit || 30)));
+      const rawUserId = String(req.params.userId || '').replace(/\.xml$/i, '');
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(rawUserId)) {
+        res.status(400).send(`<?xml version="1.0" encoding="UTF-8"?><error>Invalid feed id</error>`);
+        return;
+      }
+      const { feedTitle, items } = resolveUserPostsForDzenFeed(rawUserId, baseUrl, limit);
+      const feedSelfUrl = `${baseUrl}/rss/dzen/user/${encodeURIComponent(rawUserId)}.xml`;
+      const xml = buildDzenRssXml({
+        title: feedTitle,
+        siteLink: `${baseUrl}/posts`,
+        feedSelfUrl,
+        description: 'Объединённая RSS-лента сценариев и публикаций для Студии Дзена',
+        items
+      });
+      res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=120');
+      res.send(xml);
+    } catch (err: any) {
+      res.status(500).send(`<?xml version="1.0" encoding="UTF-8"?><error>${escapeXml(err?.message || 'Dzen user RSS error')}</error>`);
+    }
+  };
+
+  app.get('/rss/dzen/user/:userId.xml', dzenUserRssHandler);
+  app.get('/rss/dzen/user/:userId', dzenUserRssHandler);
+  app.get('/rss/dzen/:channelKey.xml', dzenChannelRssHandler);
+  app.get('/rss/dzen/:channelKey', dzenChannelRssHandler);
+
+  app.get('/api/dzen/rss/validate', (req: Request, res: Response) => {
+    try {
+      const baseUrl = resolveRequestBaseUrl(req);
+      const mode = String(req.query.mode || 'channel').toLowerCase();
+      if (mode === 'user') {
+        const uid = String(req.query.userId || req.headers['x-user-id'] || '').trim();
+        if (!uid || !/^[a-zA-Z0-9_-]{1,80}$/.test(uid)) {
+          res.status(401).json({ ok: false, error: 'Требуется вход в аккаунт для проверки личной RSS-ленты.' });
+          return;
+        }
+        const { items } = resolveUserPostsForDzenFeed(uid, baseUrl, 50);
+        const summary = buildDzenValidationSummary(items);
+        res.json({
+          ok: true,
+          validation: {
+            ...summary,
+            feedUrl: `${baseUrl}/rss/dzen/user/${encodeURIComponent(uid)}.xml`
+          }
+        });
+        return;
+      }
+      const channelKey = String(req.query.channelKey || 'all').replace(/\.xml$/i, '');
+      const { items } = resolveChannelPostsForFeed(channelKey, baseUrl, 50);
+      const summary = buildDzenValidationSummary(items);
+      res.json({
+        ok: true,
+        validation: {
+          ...summary,
+          feedUrl: `${baseUrl}/rss/dzen/${encodeURIComponent(channelKey)}.xml`
+        }
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Ошибка проверки RSS-ленты Дзена.' });
+    }
+  });
 
   app.get('/embed/channel/:channelKey', (req: Request, res: Response) => {
     try {

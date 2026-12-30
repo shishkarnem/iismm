@@ -8,6 +8,7 @@ export interface MessageLoadEstimate {
   weightScore: 'light' | 'medium' | 'heavy';
   recommendedBatchSize: number;
   recommendedDelayMs: number;
+  recommendedConcurrency?: number;
   summary: string;
 }
 
@@ -16,6 +17,7 @@ export interface AdaptiveTelemetryRecommendation {
   avgMsPerRecipient: number;
   recommendedBatchSize: number;
   recommendedDelayMs: number;
+  recommendedConcurrency?: number;
   shouldAdjust: boolean;
   reason: string;
 }
@@ -92,9 +94,10 @@ export function estimateMessageLoadProfile(input: {
         attachmentCount,
         hasCollageOrSlideshow,
         weightScore,
-        recommendedBatchSize: 3,
-        recommendedDelayMs: 1600,
-        summary: `Тяжёлое Rich-сообщение (${textLength} симв., ${attachmentCount} медиа). Рекомендуем осторожный старт: 3 получ. / 1600 мс.`
+        recommendedBatchSize: 6,
+        recommendedDelayMs: 900,
+        recommendedConcurrency: 2,
+        summary: `Тяжёлое Rich-сообщение (${textLength} симв., ${attachmentCount} медиа). Кеш медиа + 2 потока: рекомендуем 6 получ. / 900 мс.`
       };
     }
     if (weightScore === 'medium') {
@@ -103,9 +106,10 @@ export function estimateMessageLoadProfile(input: {
         attachmentCount,
         hasCollageOrSlideshow,
         weightScore,
-        recommendedBatchSize: 5,
-        recommendedDelayMs: 1000,
-        summary: `Средний вес сообщения (${textLength} симв., ${attachmentCount} медиа). Оптимально: 5 получ. / 1000 мс.`
+        recommendedBatchSize: 8,
+        recommendedDelayMs: 700,
+        recommendedConcurrency: 3,
+        summary: `Средний вес сообщения (${textLength} симв., ${attachmentCount} медиа). В 3 потока оптимально: 8 получ. / 700 мс.`
       };
     }
     return {
@@ -113,9 +117,10 @@ export function estimateMessageLoadProfile(input: {
       attachmentCount,
       hasCollageOrSlideshow,
       weightScore,
-      recommendedBatchSize: 6,
-      recommendedDelayMs: 800,
-      summary: `Лёгкое текстовое Rich-сообщение (${textLength} симв.). Можно стартовать с 6 получ. / 800 мс.`
+      recommendedBatchSize: 12,
+      recommendedDelayMs: 500,
+      recommendedConcurrency: 4,
+      summary: `Лёгкое текстовое Rich-сообщение (${textLength} симв.). В 4 потока можно стартовать с 12 получ. / 500 мс.`
     };
   }
 
@@ -149,31 +154,60 @@ export function analyzeBatchTelemetryAndRecommend(params: {
   channel: MailingChannelType;
   currentBatchSize: number;
   currentDelayMs: number;
+  currentConcurrency?: number;
   processedInBatch: number;
   batchDurationMs: number;
   transientErrors: number;
   rateLimitCount: number;
   retryAfterSec?: number;
   weightScore: 'light' | 'medium' | 'heavy';
+  usedMultipartCache?: boolean;
 }): AdaptiveTelemetryRecommendation {
   const count = Math.max(1, params.processedInBatch);
-  const netSendingMs = Math.max(100, params.batchDurationMs - Math.max(0, count - 1) * params.currentDelayMs);
+  const effConc = Math.max(
+    1,
+    params.channel === 'telegram_rich' ? Number(params.currentConcurrency || 1) : 1
+  );
+  const waveCount = Math.ceil(count / effConc);
+  const effectiveWaveDelay =
+    effConc > 1 ? Math.max(180, Math.round(params.currentDelayMs / effConc)) : params.currentDelayMs;
+  const netSendingMs = Math.max(100, params.batchDurationMs - Math.max(0, waveCount - 1) * effectiveWaveDelay);
   const avgMsPerRecipient = Math.round(netSendingMs / count);
 
-  const maxBatch = params.channel === 'telegram_rich' ? 12 : 8;
+  const maxBatch = params.channel === 'telegram_rich' ? 100 : 50;
   const minBatch = 1;
-  const minDelay = params.channel === 'telegram_rich' ? 400 : 800;
-  const maxDelay = 10000;
+  const minDelay =
+    params.channel === 'telegram_rich'
+      ? params.weightScore === 'heavy'
+        ? 400
+        : 250
+      : 800;
+  const maxDelay = 90000;
+  const maxConc =
+    params.channel === 'telegram_rich'
+      ? params.weightScore === 'heavy'
+        ? 3
+        : params.weightScore === 'medium'
+        ? 4
+        : 5
+      : 1;
 
   // High load: rate limits, retry_after, high error ratio, or sluggish responses
   const errorRatio = params.transientErrors / count;
-  const isSlowNetwork = params.channel === 'telegram_rich' ? avgMsPerRecipient > 2200 : avgMsPerRecipient > 3500;
+  const slowThresholdMs =
+    params.channel === 'telegram_rich'
+      ? params.weightScore === 'heavy'
+        ? 3500
+        : 2000
+      : 3500;
+  const isSlowNetwork = avgMsPerRecipient > slowThresholdMs;
 
   if (params.rateLimitCount > 0 || (params.retryAfterSec && params.retryAfterSec > 0) || errorRatio >= 0.25 || isSlowNetwork) {
-    const nextBatch = Math.max(minBatch, Math.floor(params.currentBatchSize * 0.6) || 1);
+    const nextBatch = Math.max(minBatch, Math.floor(params.currentBatchSize * 0.65) || 1);
     const bumpDelay = params.retryAfterSec
-      ? Math.min(maxDelay, Math.max(params.currentDelayMs + 1000, params.retryAfterSec * 1000))
-      : Math.min(maxDelay, Math.round(params.currentDelayMs * 1.5));
+      ? Math.min(maxDelay, Math.max(params.currentDelayMs + 800, params.retryAfterSec * 1000))
+      : Math.min(maxDelay, Math.round(params.currentDelayMs * 1.4));
+    const nextConc = params.rateLimitCount > 0 || errorRatio >= 0.3 ? 1 : Math.max(1, effConc - 1);
 
     const reasonParts: string[] = [];
     if (params.rateLimitCount > 0 || params.retryAfterSec) {
@@ -184,42 +218,63 @@ export function analyzeBatchTelemetryAndRecommend(params: {
       reasonParts.push(`высокая задержка ответа (${avgMsPerRecipient} мс на получателя)`);
     }
 
+    const concNote = params.channel === 'telegram_rich' ? `, потоков: ${nextConc}` : '';
     return {
       loadLevel: 'high',
       avgMsPerRecipient,
       recommendedBatchSize: nextBatch,
       recommendedDelayMs: bumpDelay,
-      shouldAdjust: nextBatch !== params.currentBatchSize || bumpDelay !== params.currentDelayMs,
-      reason: `Высокая нагрузка: ${reasonParts.join(', ')}. Рекомендуем снизить пакет до ${nextBatch} и увеличить паузу до ${bumpDelay} мс.`
+      recommendedConcurrency: nextConc,
+      shouldAdjust:
+        nextBatch !== params.currentBatchSize ||
+        bumpDelay !== params.currentDelayMs ||
+        nextConc !== effConc,
+      reason: `Высокая нагрузка: ${reasonParts.join(', ')}. Рекомендуем пакет ${nextBatch}, паузу ${bumpDelay} мс${concNote}.`
     };
   }
 
-  // Low load: zero transient errors, fast RTT, not already at aggressive ceiling
-  const isFast = params.channel === 'telegram_rich' ? avgMsPerRecipient < 900 : avgMsPerRecipient < 1500;
-  if (params.transientErrors === 0 && isFast && params.weightScore !== 'heavy') {
-    const stepUp = params.channel === 'telegram_rich' ? 2 : 1;
+  // Low load: zero transient errors, healthy throughput (including cached heavy multipart campaigns!)
+  const fastThresholdMs =
+    params.channel === 'telegram_rich'
+      ? params.weightScore === 'heavy'
+        ? 1800
+        : 1000
+      : 1500;
+  const isFast = avgMsPerRecipient < fastThresholdMs;
+  if (params.transientErrors === 0 && isFast) {
+    const stepUp = params.channel === 'telegram_rich' ? (params.weightScore === 'heavy' ? 2 : 3) : 1;
     const nextBatch = Math.min(maxBatch, params.currentBatchSize + stepUp);
-    const nextDelay = Math.max(minDelay, Math.round(params.currentDelayMs * 0.8));
-    const canSpeedUp = nextBatch > params.currentBatchSize || nextDelay < params.currentDelayMs;
+    const delayFactor = params.weightScore === 'heavy' ? 0.85 : 0.75;
+    const nextDelay = Math.max(minDelay, Math.round(params.currentDelayMs * delayFactor / 50) * 50);
+    const nextConc = Math.min(maxConc, effConc < maxConc ? effConc + 1 : effConc);
+    const canSpeedUp =
+      nextBatch > params.currentBatchSize ||
+      nextDelay < params.currentDelayMs ||
+      nextConc > effConc;
 
     if (canSpeedUp) {
+      const cacheTag = params.usedMultipartCache ? ' (кеш медиа активен)' : '';
+      const concNote = params.channel === 'telegram_rich' ? `, потоков: ${nextConc}` : '';
       return {
         loadLevel: 'low',
         avgMsPerRecipient,
         recommendedBatchSize: nextBatch,
         recommendedDelayMs: nextDelay,
+        recommendedConcurrency: nextConc,
         shouldAdjust: true,
-        reason: `Низкая нагрузка (${avgMsPerRecipient} мс/отправка, 0 сбоев). Можно ускорить до ${nextBatch} получ. и паузы ${nextDelay} мс.`
+        reason: `Низкая нагрузка (${avgMsPerRecipient} мс/получ., 0 сбоев)${cacheTag}. Можно ускорить: пакет ${nextBatch}, пауза ${nextDelay} мс${concNote}.`
       };
     }
   }
 
+  const concNote = params.channel === 'telegram_rich' ? `, потоков: ${effConc}` : '';
   return {
     loadLevel: 'normal',
     avgMsPerRecipient,
     recommendedBatchSize: params.currentBatchSize,
     recommendedDelayMs: params.currentDelayMs,
+    recommendedConcurrency: effConc,
     shouldAdjust: false,
-    reason: `Стабильная скорость (${avgMsPerRecipient} мс/отправка). Текущие параметры (${params.currentBatchSize} получ. / ${params.currentDelayMs} мс) оптимальны.`
+    reason: `Стабильная скорость (${avgMsPerRecipient} мс/получ.). Текущие параметры (${params.currentBatchSize} получ. / ${params.currentDelayMs} мс${concNote}) оптимальны.`
   };
 }

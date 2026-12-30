@@ -78,7 +78,7 @@ export async function notifyOrganizerRecruitmentClosed(
   if (!orgTgId) return;
 
   const headerMsg =
-    `✅ <b>Набор в папку «${escapeHtml(cleanTitle)}» окончен!</b>\n\n` +
+    `✨ <b>Набор в папку «${escapeHtml(cleanTitle)}» окончен!</b>\n\n` +
     `📅 <b>Дата и время публикации:</b> ${escapeHtml(dateReadable)}\n` +
     `👥 <b>Собрано каналов:</b> ${acceptedParticipants.length} (минимум: ${minCount})\n\n` +
     `📌 <b>Что нужно сделать дальше:</b>\n` +
@@ -280,7 +280,7 @@ export async function notifyFolderReadyToParticipants(
       notifiedTgIds.add(tgId);
       sendPrivateTelegramNotification(
         tgId,
-        `✅ <b>Папка «${escapeHtml(cleanTitle)}» готова!</b>\n\n` +
+        `✨ <b>Папка «${escapeHtml(cleanTitle)}» готова!</b>\n\n` +
           `Организатор сформировал папку и добавил ссылку — она автоматически подставлена в пост.\n` +
           `🔗 <b>Ссылка:</b> ${escapeHtml(folderLink)}\n` +
           `📅 <b>Дата выхода:</b> ${escapeHtml(dateReadable)}\n\n` +

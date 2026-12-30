@@ -816,6 +816,19 @@ export async function tickCentralizedCronWorker(options?: { force?: boolean }) {
       .then((m) => m.processDueRssPollers())
       .catch(() => 0);
 
+    // Process due deferred VK publications rescheduled due to rate limits
+    import('./vk/limits/vkLimitsRouter')
+      .then((m) => m.processDueVkDeferredJobs())
+      .catch(() => 0);
+
+    // Process due deferred OK.ru publications and reverse group trigger pollers
+    import('./ok/okLimits')
+      .then((m) => m.processDueOkDeferredJobs())
+      .catch(() => 0);
+    import('./ok/okScenarioHelper')
+      .then((m) => m.processDueOkGroupPollers())
+      .catch(() => 0);
+
     // Reconcile bidirectional mirror outbox (db1 <-> db2) and hot-refresh local cache
     import('./pg/mirror/mirrorRelayWorker')
       .then((m) => m.runMirrorSyncCycle({ refreshLocalCache: true }))

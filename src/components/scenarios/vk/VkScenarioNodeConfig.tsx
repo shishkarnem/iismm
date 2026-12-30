@@ -1,18 +1,48 @@
-import React from 'react';
-import { AlertCircle, BookOpen, Image as ImageIcon, LayoutGrid, Radio, Send, Sparkles } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, Image as ImageIcon, LayoutGrid, Loader2, Radio, Send, Sparkles, Users } from 'lucide-react';
 import { WorkflowNode } from '../../../types';
+import { VkTargetItem } from '../../channels/vk/types';
 import { VK_REFERENCE_ONLY_IMAGE_MODELS } from '../../post-editor/vk/VkReferenceImagePickerModal';
+import { VkPublishOptionsSection } from './VkPublishOptionsSection';
 
 export interface VkScenarioNodeConfigProps {
   node: WorkflowNode;
+  activeUserId?: string;
   onUpdateConfig: (patch: Record<string, any>, saveImmediate?: boolean) => void;
 }
 
 export const VkScenarioNodeConfig: React.FC<VkScenarioNodeConfigProps> = ({
   node,
+  activeUserId = '',
   onUpdateConfig
 }) => {
   const cfg = node.config || {};
+  const [teamTargets, setTeamTargets] = useState<VkTargetItem[]>([]);
+  const [loadingTargets, setLoadingTargets] = useState(false);
+
+  useEffect(() => {
+    if (node.type !== 'action_publish_vk' || !activeUserId) return;
+    let cancelled = false;
+    setLoadingTargets(true);
+    fetch(`/api/vk/team-targets?userId=${encodeURIComponent(activeUserId)}`, {
+      cache: 'no-store',
+      headers: { 'x-user-id': activeUserId }
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && Array.isArray(data.teamTargets)) {
+          setTeamTargets(data.teamTargets);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingTargets(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [node.type, activeUserId]);
 
   if (node.type === 'trigger_vk_community') {
     const enableRewrite = Boolean(cfg.vkEnableRewrite);
@@ -22,10 +52,10 @@ export const VkScenarioNodeConfig: React.FC<VkScenarioNodeConfigProps> = ({
 
     return (
       <div className="space-y-4 text-left text-[14px] min-w-0">
-        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-orange-300 text-slate-900 font-semibold flex items-start gap-2">
-          <AlertCircle className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-pink-300 text-slate-900 font-semibold flex items-start gap-2">
+          <Sparkles className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
           <span className="break-words">
-            Блок «Парсер сообщества ВК» (в разработке): по умолчанию работает чистый кросспостинг без рерайта (0 ИИрок). По желанию можно включить рерайт за 2 ИИрки в формат V2 или Rich.
+            Блок «Парсер сообщества ВК»: по умолчанию работает чистый кросспостинг без рерайта (0 ИИрок). По желанию можно включить рерайт за 2 ИИрки в формат V2 или Rich.
           </span>
         </div>
 
@@ -156,10 +186,10 @@ export const VkScenarioNodeConfig: React.FC<VkScenarioNodeConfigProps> = ({
 
   return (
     <div className="space-y-4 text-left text-[14px] min-w-0">
-      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-orange-300 text-slate-900 font-semibold flex items-start gap-2">
-        <AlertCircle className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-pink-300 text-slate-900 font-semibold flex items-start gap-2">
+        <Sparkles className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
         <span className="break-words">
-          Блок «Публикация во ВКонтакте» (в разработке): автоматически очищает разметку Telegram/RSS, берёт первые 10 вложений, поддерживает видео до 1 ГБ и распределяет ролики между VK Видео и VK Клипами.
+          Блок «Публикация во ВКонтакте»: автоматически очищает разметку Telegram/RSS, берёт первые 10 вложений, поддерживает видео до 1 ГБ, учитывает лимиты ВК и распределяет ролики между VK Видео и VK Клипами.
         </span>
       </div>
 
@@ -264,12 +294,65 @@ export const VkScenarioNodeConfig: React.FC<VkScenarioNodeConfigProps> = ({
         </div>
       </div>
 
-      <div className="p-3 rounded-xl bg-white/60 border border-pink-200 flex items-start gap-2 text-slate-700">
-        <BookOpen className="w-4 h-4 text-pink-600 shrink-0 mt-0.5" />
-        <span className="break-words">
-          Площадки публикации (личная страница, конкретные сообщества или все сразу) берутся из выбранных галочек на странице «Каналы» (/channels).
-        </span>
+      <div className="p-3.5 rounded-2xl bg-white/75 border border-pink-300 space-y-2.5">
+        <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
+          <Users className="w-4 h-4 text-pink-600 shrink-0" />
+          <span>Куда публиковать (личные и командные страницы ВК)</span>
+        </div>
+        {loadingTargets ? (
+          <div className="flex items-center gap-2 text-slate-700 font-semibold">
+            <Loader2 className="w-4 h-4 animate-spin text-pink-600" />
+            <span>Загрузка площадок ВКонтакте...</span>
+          </div>
+        ) : teamTargets.length === 0 ? (
+          <div className="flex items-start gap-2 text-slate-700">
+            <BookOpen className="w-4 h-4 text-pink-600 shrink-0 mt-0.5" />
+            <span className="break-words">
+              Привяжите профиль ВК на странице «Каналы» (/channels) или попросите владельца команды добавить площадки.
+            </span>
+          </div>
+        ) : (
+          <>
+            <p className="text-slate-700 break-words">
+              Если ничего не отмечено, используются площадки с галочкой «Для публикаций» из раздела «Каналы».
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {teamTargets.map((t) => {
+                const selectedIds: string[] = Array.isArray(cfg.vkTargetIds)
+                  ? cfg.vkTargetIds.map(String)
+                  : [];
+                const active = selectedIds.includes(t.id);
+                const typeLabel = t.targetType === 'group' ? 'сообщество' : 'личная';
+                const ownerTag =
+                  t.isOwn === false
+                    ? ` · команда${t.ownerName ? `: ${t.ownerName}` : ''}`
+                    : '';
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? selectedIds.filter((id) => id !== t.id)
+                        : [...selectedIds, t.id];
+                      onUpdateConfig({ vkTargetIds: next }, true);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border font-bold text-left break-words cursor-pointer ${
+                      active
+                        ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white border-pink-400'
+                        : 'bg-white/85 text-slate-900 border-pink-300'
+                    }`}
+                  >
+                    {t.name} ({typeLabel}{ownerTag})
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
+
+      <VkPublishOptionsSection node={node} onUpdateConfig={onUpdateConfig} />
     </div>
   );
 };

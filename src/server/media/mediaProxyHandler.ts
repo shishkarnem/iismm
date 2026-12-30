@@ -114,17 +114,18 @@ export async function handleMediaProxyRequest(req: Request, res: Response): Prom
         headers.Range = incomingRange;
       }
 
+      const timeoutMs = isSilent ? 12000 : 25000;
       try {
         let attempt = await fetch(candidateUrl, {
           method,
           headers,
-          signal: AbortSignal.timeout(25000)
+          signal: AbortSignal.timeout(timeoutMs)
         });
         if (method === 'HEAD' && attempt.status === 405) {
           attempt = await fetch(candidateUrl, {
             method: 'GET',
             headers,
-            signal: AbortSignal.timeout(25000)
+            signal: AbortSignal.timeout(timeoutMs)
           });
         }
         if (attempt.ok || attempt.status === 206) {
@@ -141,9 +142,10 @@ export async function handleMediaProxyRequest(req: Request, res: Response): Prom
 
     if (!upstreamRes || (!upstreamRes.ok && upstreamRes.status !== 206)) {
       const status = upstreamRes?.status || 502;
-      if (isSilent && (status === 400 || status === 404 || status === 410 || status === 502 || status === 504)) {
-        res.setHeader('X-Media-Gone', '1');
-        res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (isSilent && status >= 400) {
+        const isPermanent = status === 404 || status === 410;
+        res.setHeader('X-Media-Gone', isPermanent ? '1' : '0');
+        res.setHeader('Cache-Control', isPermanent ? 'public, max-age=3600' : 'no-store');
         res.status(204).end();
         return;
       }
@@ -183,7 +185,11 @@ export async function handleMediaProxyRequest(req: Request, res: Response): Prom
     req.on('close', cleanup);
     nodeStream.on('error', () => {
       if (!res.headersSent) {
-        res.status(502).end();
+        if (isSilent) {
+          res.status(204).end();
+        } else {
+          res.status(502).end();
+        }
       } else {
         res.end();
       }
@@ -191,7 +197,13 @@ export async function handleMediaProxyRequest(req: Request, res: Response): Prom
     nodeStream.pipe(res);
   } catch (err: any) {
     if (!res.headersSent) {
-      res.status(500).json({ error: 'Ошибка медиа-прокси: ' + (err?.message || String(err)) });
+      if (req.query.silent === '1') {
+        res.setHeader('X-Media-Gone', '0');
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(204).end();
+      } else {
+        res.status(500).json({ error: 'Ошибка медиа-прокси: ' + (err?.message || String(err)) });
+      }
     } else {
       res.end();
     }

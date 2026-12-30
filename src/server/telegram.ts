@@ -37,6 +37,7 @@ import {
   claimHourlyActionSlot,
   finalizeHourlyActionSlot
 } from './notifications/hourlyDedupGuard';
+import { sendUnifiedRichTelegramNotification } from './notifications/richNotificationSender';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -1413,6 +1414,7 @@ export async function sendPromptToTelegram(
     dedupKey?: string;
     isTest?: boolean;
     allowAfterAmbiguousTimeout?: boolean;
+    skipVkCrosspost?: boolean;
     __internalDedupClaimed?: boolean;
   }
 ): Promise<TelegramSendResponse> {
@@ -1446,10 +1448,27 @@ export async function sendPromptToTelegram(
         : Boolean((dayRequest as any)?.protectContent),
     attachmentUrl:
       options?.attachmentUrl !== undefined ? options.attachmentUrl : dayRequest?.attachmentUrl,
-    attachmentUrls:
-      options?.attachmentUrls !== undefined ? options.attachmentUrls : dayRequest?.attachmentUrls,
+    attachmentUrls: (() => {
+      const merged: string[] = [];
+      const seen = new Set<string>();
+      const push = (arr: unknown) => {
+        if (!Array.isArray(arr)) return;
+        for (const u of arr) {
+          const s = String(u || '').trim();
+          if (s && !seen.has(s)) {
+            seen.add(s);
+            merged.push(s);
+          }
+        }
+      };
+      push(options?.attachmentUrls);
+      push(dayRequest?.attachmentUrls);
+      push((dayRequest as any)?.albumUrls);
+      push((dayRequest as any)?.styleMeta?.albumUrls);
+      return merged.length > 0 ? merged : undefined;
+    })(),
     mediaItems:
-      options?.mediaItems !== undefined
+      Array.isArray(options?.mediaItems) && options.mediaItems.length > 0
         ? options.mediaItems
         : (dayRequest as any)?.mediaItems ?? (dayRequest as any)?.styleMeta?.mediaItems,
     inlineButtons:
@@ -1603,6 +1622,49 @@ export async function sendPromptToTelegram(
     } else {
       result = await sendV2TelegramMessage(title, effectiveContent, dayRequest, dispatchOptions);
     }
+    if (result?.ok && !options?.isTest && !options?.skipVkCrosspost) {
+      const ownerUserId = String((dayRequest as any)?.userId || (dayRequest as any)?.ownerId || '').trim() || undefined;
+      const crosspostAttachmentUrls = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(mergedOptions.attachmentUrls) ? mergedOptions.attachmentUrls : []),
+            ...(Array.isArray((dayRequest as any)?.albumUrls) ? (dayRequest as any).albumUrls : []),
+            ...(Array.isArray(mergedOptions.mediaItems)
+              ? mergedOptions.mediaItems.map((it: any) => String(it?.url || '').trim())
+              : []),
+            ...(mergedOptions.attachmentUrl ? [String(mergedOptions.attachmentUrl).trim()] : [])
+          ].filter(Boolean)
+        )
+      );
+      void import('./vk/media/vkAutoCrosspost')
+        .then(({ triggerAutoCrosspostTgToVk }) =>
+          triggerAutoCrosspostTgToVk({
+            channels: allowedChannels,
+            title,
+            content: effectiveContent,
+            attachmentUrl: mergedOptions.attachmentUrl,
+            attachmentUrls: crosspostAttachmentUrls,
+            mediaItems: mergedOptions.mediaItems,
+            tgMessageId: result.messageId ? String(result.messageId) : undefined,
+            ownerUserId
+          })
+        )
+        .catch(() => null);
+      void import('./ok/media/okAutoCrosspost')
+        .then(({ triggerAutoCrosspostTgToOk }) =>
+          triggerAutoCrosspostTgToOk({
+            channels: allowedChannels,
+            title,
+            content: effectiveContent,
+            attachmentUrl: mergedOptions.attachmentUrl,
+            attachmentUrls: crosspostAttachmentUrls,
+            mediaItems: mergedOptions.mediaItems,
+            tgMessageId: result.messageId ? String(result.messageId) : undefined,
+            ownerUserId
+          })
+        )
+        .catch(() => null);
+    }
     return result;
   } catch (err: any) {
     result = { ok: false, error: err?.message || String(err), simulated: false };
@@ -1680,6 +1742,7 @@ export async function sendTelegramMessage(options: {
   text: string;
   parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
   replyMarkup?: any;
+  disableWebPagePreview?: boolean;
   botToken?: string;
   apiBaseUrl?: string;
   timeoutMs?: number;
@@ -1700,6 +1763,10 @@ export async function sendTelegramMessage(options: {
     text: options.text,
     parse_mode: options.parseMode || 'HTML'
   };
+  if (options.disableWebPagePreview) {
+    payload.disable_web_page_preview = true;
+    payload.link_preview_options = { is_disabled: true };
+  }
   if (options.replyMarkup) {
     payload.reply_markup = options.replyMarkup;
   }
@@ -1896,11 +1963,19 @@ export async function sendPrivateTelegramNotification(
   }
 
   try {
-    const result = await sendTelegramMessage({
+    const result = await sendUnifiedRichTelegramNotification({
       chatId: telegramId,
-      text: message,
-      parseMode: 'HTML',
-      replyMarkup
+      htmlMessage: message,
+      title: meta?.title,
+      replyMarkup,
+      fallbackSendHtml: (chatId, html, markup) =>
+        sendTelegramMessage({
+          chatId,
+          text: html,
+          parseMode: 'HTML',
+          replyMarkup: markup,
+          disableWebPagePreview: true
+        })
     });
 
     if (normalizedDedupKey) {

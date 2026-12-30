@@ -25,6 +25,8 @@ import {
 import { useAppWorkspaceData } from './hooks/useAppWorkspaceData';
 import { useDocumentTitle } from './hooks/useDocumentTitle';
 import { clearPersistentSession, detectIsPwaLaunch, hasPersistentSession, savePersistentSession } from './hooks/pwa/usePWAInstall';
+import { clearAdminGateMemorySession } from './components/admin/security/AdminAccessGate';
+import { computePostDashboardStats } from './utils/formatting/postStats';
 
 const SocialPage = lazyWithRetry(() => import('./pages/SocialPage'));
 const MarketPage = lazyWithRetry(() => import('./pages/MarketPage'));
@@ -45,6 +47,7 @@ const GalleryView = lazyWithRetry(() => import('./components/GalleryView'));
 const FoldersPage = lazyWithRetry(() => import('./pages/FoldersPage'));
 import { OfflineStatusBanner } from './components/pwa/OfflineStatusBanner';
 const AiConsultantWidget = lazyWithRetry(() => import('./components/consultant/AiConsultantWidget').then((m) => ({ default: m.AiConsultantWidget })));
+const GlobalBackgroundMailingWidget = lazyWithRetry(() => import('./components/admin/mailing/monitor/GlobalBackgroundMailingWidget').then((m) => ({ default: m.GlobalBackgroundMailingWidget })));
 const OnboardingTourBanner = lazyWithRetry(() => import('./components/onboarding/OnboardingTourModal').then((m) => ({ default: m.OnboardingTourBanner })));
 const OnboardingTourModal = lazyWithRetry(() => import('./components/onboarding/OnboardingTourModal').then((m) => ({ default: m.OnboardingTourModal })));
 
@@ -74,37 +77,45 @@ declare global {
   }
 }
 
+const LANDING_INTENT_KEY = 'iismm_stay_on_landing';
+
+function hasExplicitLandingIntent(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    if (params.get('landing') === '1' || params.get('view') === 'landing') return true;
+    return sessionStorage.getItem(LANDING_INTENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function hasStoredAuthSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return sessionStorage.getItem('iismm_session_auth') === 'true' || hasPersistentSession();
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const appVersion = useAppVersion();
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    try {
-      const initialPath = typeof window !== 'undefined' ? window.location.pathname : '';
-      const isPwa = detectIsPwaLaunch();
-      if (isPwa && hasPersistentSession()) return true;
-      if (initialPath === '/' || initialPath === '' || initialPath === '/main' || initialPath === '/chat') {
-        if (!isPwa) {
-          clearPersistentSession();
-          return false;
-        }
-        return hasPersistentSession();
-      }
-      return sessionStorage.getItem('iismm_session_auth') === 'true' || hasPersistentSession();
-    } catch {
-      return false;
-    }
-  });
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => hasStoredAuthSession());
   const [isCabinetPreloading, setIsCabinetPreloading] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isOnboardingTourOpen, setIsOnboardingTourOpen] = useState(false);
   const [isOnboardingCompleted, setIsOnboardingCompleted] = useState<boolean>(false);
   const [authModalReason, setAuthModalReason] = useState<string | undefined>(undefined);
   const pendingAuthRedirectRef = useRef<string>('/profile');
+  const pendingAuthedUserRef = useRef<Partial<UserAccount> | null>(null);
   const isLoggedInRef = useRef<boolean>(isLoggedIn);
   isLoggedInRef.current = isLoggedIn;
   const [currentPath, setCurrentPath] = useState(() => {
     if (typeof window === 'undefined') return '/';
     const p = window.location.pathname;
-    if (detectIsPwaLaunch() && (p === '/' || p === '' || p === '/main') && hasPersistentSession()) {
+    const isRootLanding = p === '/' || p === '' || p === '/main' || p === '/chat';
+    if (isRootLanding && hasStoredAuthSession() && (detectIsPwaLaunch() || !hasExplicitLandingIntent())) {
       window.history.replaceState(null, '', '/profile');
       return '/profile';
     }
@@ -194,26 +205,33 @@ export default function App() {
       const path = window.location.pathname;
 
       if (path === '/' || path === '' || path === '/main' || path === '/chat') {
-        if (detectIsPwaLaunch()) {
-          if (isLoggedInRef.current || hasPersistentSession()) {
-            setIsLoggedIn(true);
-            isLoggedInRef.current = true;
-            window.history.replaceState(null, '', '/profile');
-            setCurrentPath('/profile');
+        const authed = isLoggedInRef.current || hasStoredAuthSession();
+        if (authed) {
+          setIsLoggedIn(true);
+          isLoggedInRef.current = true;
+          if (!detectIsPwaLaunch() && hasExplicitLandingIntent()) {
+            if (path === '/chat') window.history.replaceState(null, '', '/');
+            setCurrentPath(path === '/main' ? '/main' : '/');
             return;
           }
+          window.history.replaceState(null, '', '/profile');
+          setCurrentPath('/profile');
+          return;
+        }
+        if (detectIsPwaLaunch()) {
           pendingAuthRedirectRef.current = '/profile';
           setCurrentPath(path === '/main' ? '/main' : '/');
           setIsAuthModalOpen(true);
           return;
         }
-        clearPersistentSession();
-        setIsLoggedIn(false);
-        isLoggedInRef.current = false;
         if (path === '/chat') window.history.replaceState(null, '', '/');
         setCurrentPath(path === '/main' ? '/main' : '/');
         return;
       }
+
+      try {
+        sessionStorage.removeItem(LANDING_INTENT_KEY);
+      } catch {}
 
       const search = window.location.search || '';
       const fullPath = `${path}${search}`;
@@ -277,18 +295,21 @@ export default function App() {
 
   const changeRoute = (path: string) => {
     if (path === '/' || path === '' || path === '/main' || path === '/chat') {
-      try {
-        sessionStorage.removeItem('iismm_session_auth');
-        localStorage.removeItem('iismm_session_auth');
-      } catch {}
-      setIsLoggedIn(false);
-      isLoggedInRef.current = false;
+      if (isLoggedInRef.current) {
+        try {
+          sessionStorage.setItem(LANDING_INTENT_KEY, '1');
+        } catch {}
+      }
       const cleanLanding = path === '/main' ? '/main' : '/';
       window.history.pushState(null, '', cleanLanding);
       setCurrentPath(cleanLanding);
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
       return;
     }
+
+    try {
+      sessionStorage.removeItem(LANDING_INTENT_KEY);
+    } catch {}
 
     if (!isLoggedInRef.current && !isPublicGuestRoute(path)) {
       pendingAuthRedirectRef.current = normalizeCabinetTargetPath(path);
@@ -331,6 +352,8 @@ export default function App() {
 
   const handleLogout = () => {
     try {
+      clearAdminGateMemorySession();
+      void fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => null);
       clearPersistentSession();
       localStorage.clear();
       sessionStorage.clear();
@@ -338,6 +361,7 @@ export default function App() {
       console.error('[Logout] Error clearing cache:', e);
     }
     setIsLoggedIn(false);
+    isLoggedInRef.current = false;
     changeRoute('/');
   };
   useEffect(() => {
@@ -483,7 +507,11 @@ export default function App() {
         currentUser={user}
         onUpdateUser={setUser}
         onComplete={() => {
-          savePersistentSession(user as Record<string, any>);
+          const freshSessionUser = pendingAuthedUserRef.current
+            ? { ...user, ...pendingAuthedUserRef.current }
+            : user;
+          pendingAuthedUserRef.current = null;
+          savePersistentSession(freshSessionUser as Record<string, any>);
           setIsCabinetPreloading(false);
           setIsLoggedIn(true);
           isLoggedInRef.current = true;
@@ -636,7 +664,15 @@ export default function App() {
         <SitePreloader />
         <Suspense fallback={<RouteLoadingFallback />}>
           <LandingPage
-            onLogin={() => {
+            onLogin={(authedUser) => {
+              if (authedUser && (authedUser.id || authedUser.telegramId)) {
+                const merged = { ...user, ...authedUser };
+                pendingAuthedUserRef.current = merged;
+                setUser((prev) => ({ ...prev, ...authedUser }));
+                savePersistentSession(merged as Record<string, any>);
+                setIsLoggedIn(true);
+                isLoggedInRef.current = true;
+              }
               setIsCabinetPreloading(true);
               loadAllData();
             }}
@@ -934,34 +970,34 @@ export default function App() {
                 currentPath.startsWith('/api-keys') ||
                 currentPath.startsWith('/roundtable') ||
                 currentPath.startsWith('/enterprise')) && (
-                <ProfilePage
-                  user={user}
-                  onUpgradeTariff={handleUpgradeTariff}
-                  onReplenishTokens={handleReplenishTokens}
-                  onReplenishBalance={handleReplenishBalance}
-                  onUpdateUser={setUser}
-                  onTelegramRegister={handleTelegramOneClickRegister}
-                  onLogout={handleLogout}
-                  channels={channels}
-                  channelsCount={channels.length}
-                  postsCount={posts.length}
-                  createdPostsCount={dayRequests.length || posts.length || 0}
-                  scheduledPostsCount={
-                    dayRequests.filter((r) => r.status === 'scheduled' || r.status === 'pending').length
-                  }
-                  publishedPostsCount={
-                    publications.length > 0
-                      ? publications.length
-                      : dayRequests.filter(
-                          (r) => r.status === 'posted' || r.status === 'published' || r.status === 'done'
-                        ).length
-                  }
-                  totalViews={totalViews}
-                  totalClicks={totalClicks}
-                  earningsRub={user.earningsRub}
-                  currentPath={currentPath}
-                  onOpenOnboardingTour={() => setIsOnboardingTourOpen(true)}
-                />
+                (() => {
+                  const postDashboard = computePostDashboardStats(dayRequests, publications);
+                  return (
+                    <ProfilePage
+                      user={user}
+                      onUpgradeTariff={handleUpgradeTariff}
+                      onReplenishTokens={handleReplenishTokens}
+                      onReplenishBalance={handleReplenishBalance}
+                      onUpdateUser={setUser}
+                      onTelegramRegister={handleTelegramOneClickRegister}
+                      onLogout={handleLogout}
+                      channels={channels}
+                      channelsCount={channels.length}
+                      postsCount={postDashboard.totalDrafts}
+                      createdPostsCount={postDashboard.totalDrafts}
+                      draftingPostsCount={postDashboard.drafting}
+                      scheduledPostsCount={postDashboard.scheduled}
+                      errorPostsCount={postDashboard.errors}
+                      publishedPostsCount={postDashboard.publishedPosts}
+                      totalDeliveriesCount={postDashboard.totalDeliveries}
+                      totalViews={totalViews}
+                      totalClicks={totalClicks}
+                      earningsRub={user.earningsRub}
+                      currentPath={currentPath}
+                      onOpenOnboardingTour={() => setIsOnboardingTourOpen(true)}
+                    />
+                  );
+                })()
               )}
 
               {(currentPath.startsWith('/admin') || currentPath.startsWith('/system-admin')) && (
@@ -1023,6 +1059,9 @@ export default function App() {
           isLoggedIn={isLoggedIn}
           hasBottomNavbar={true}
         />
+      </Suspense>
+      <Suspense fallback={null}>
+        <GlobalBackgroundMailingWidget currentUser={user} isLoggedIn={isLoggedIn} />
       </Suspense>
       <OfflineStatusBanner onNavigate={changeRoute} />
     </div>

@@ -409,7 +409,7 @@ export async function executePublishPostNode(params: {
   }
 
   const shouldPublishImmediately =
-    !dest.isDraftOnly && (scheduleCalc.mode === 'immediate' || (isTestRun && Boolean(allowLivePublishInTest)));
+    !dest.isDraftOnly && scheduleCalc.mode === 'immediate';
 
   if (isTestRun && !allowLivePublishInTest && nodeType !== 'save_draft') {
     return {

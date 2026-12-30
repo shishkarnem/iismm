@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Smartphone, Mail, Sparkles, CheckCircle2, ArrowRight, Loader2, AlertCircle, Bot } from 'lucide-react';
-import { OnboardingAccountInfo } from './onboardingTypes';
+import { OnboardingAccountInfo, OnboardingNetworkTrack } from './onboardingTypes';
+import { PasswordInput } from '../ui-kit/inputs/PasswordInput';
 
 export interface OnboardingStep1AccountProps {
   userId: string;
   account: OnboardingAccountInfo | null;
+  networkTrack?: OnboardingNetworkTrack;
   onCompletedStep1: () => Promise<void> | void;
   onRefreshAccount: () => Promise<void> | void;
 }
@@ -12,6 +14,7 @@ export interface OnboardingStep1AccountProps {
 export const OnboardingStep1Account: React.FC<OnboardingStep1AccountProps> = ({
   userId,
   account,
+  networkTrack = 'telegram',
   onCompletedStep1,
   onRefreshAccount
 }) => {
@@ -139,8 +142,31 @@ export const OnboardingStep1Account: React.FC<OnboardingStep1AccountProps> = ({
     }
   };
 
+  const isNonTgTrack = networkTrack === 'vk' || networkTrack === 'ok';
+
   return (
     <div className="space-y-4 min-w-0">
+      {isNonTgTrack && (
+        <div className="p-4 rounded-3xl bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 to-sky-100/90 border border-pink-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 text-[14px] min-w-0">
+            <div className="font-extrabold text-slate-900 break-words">
+              Для {networkTrack === 'vk' ? 'ВКонтакте' : 'Одноклассников'} привязывать Telegram необязательно!
+            </div>
+            <div className="text-slate-700 break-words">
+              Вы можете сразу перейти к подключению {networkTrack === 'vk' ? 'ВК' : 'OK.ru'}, а Telegram привязать позже ради бонуса +300 Иирок.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onCompletedStep1()}
+            className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <span>Сразу к подключению {networkTrack === 'vk' ? 'ВК' : 'OK.ru'}</span>
+            <ArrowRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
+
       {/* Status Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
         <div className="p-4 rounded-2xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300 flex items-start gap-3 min-w-0">
@@ -232,14 +258,13 @@ export const OnboardingStep1Account: React.FC<OnboardingStep1AccountProps> = ({
               <label className="block text-[14px] font-extrabold text-slate-800 mb-1">
                 Придумайте пароль для входа
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={4}
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
                 placeholder="Минимум 4 символа"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                inputClassName="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
               />
             </div>
           </div>
@@ -335,28 +360,26 @@ export const OnboardingStep1Account: React.FC<OnboardingStep1AccountProps> = ({
                 <label className="block text-[14px] font-extrabold text-slate-800 mb-1">
                   Ваш пароль от личного кабинета
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   minLength={4}
                   value={tgPasswordInput}
                   onChange={(e) => setTgPasswordInput(e.target.value)}
                   placeholder="Введите ваш пароль"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                  inputClassName="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
                 />
               </div>
               <div>
                 <label className="block text-[14px] font-extrabold text-slate-800 mb-1">
                   Повторите пароль от кабинета
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   minLength={4}
                   value={tgConfirmPasswordInput}
                   onChange={(e) => setTgConfirmPasswordInput(e.target.value)}
                   placeholder="Повторите ваш пароль"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                  inputClassName="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
                 />
               </div>
             </div>

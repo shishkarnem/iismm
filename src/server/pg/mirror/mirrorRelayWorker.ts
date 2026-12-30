@@ -208,6 +208,10 @@ export async function runMirrorSyncCycle(options?: {
       ).catch(() => null);
     }
 
+    void import('../../maintenance/dbCleanupService')
+      .then((m) => m.maybePruneMirrorOutboxHourly())
+      .catch(() => null);
+
     return {
       ok: errors.length === 0,
       activeNode,

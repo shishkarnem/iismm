@@ -13,6 +13,12 @@ import {
 import { normalizeReferenceHttpsUrlsCsv } from './callProTalkFunction791';
 import { buildAiDedupSignature, runWithAiHourlyDedup } from '../notifications/aiCallDedupGuard';
 import { moderateImagePromptWith763 } from '../protalk/protalkModeration';
+import {
+  buildResilientNoRetryMessage,
+  getImageGenModelProfile,
+  isFastImageFetchError,
+  shouldNoRetrySlowError
+} from './shared/imageGenProfiles';
 
 export const ALLOWED_ASPECT_RATIOS_818 = [
   'auto',
@@ -77,13 +83,14 @@ export async function callProTalkFunction818(options: Function818Options): Promi
   const functionId = Number(settings.function818Id || 818) || 818;
   const costPerTokenRub = settings.costPerTokenRub ?? 0.001;
 
-  const cleanPrompt = String(options.prompt || '').trim().slice(0, 5000);
+  const profile818 = getImageGenModelProfile('func_818');
+  const cleanPrompt = String(options.prompt || '').trim().slice(0, profile818.maxPromptChars);
   if (!cleanPrompt) {
     throw new Error('Для генерации по функции 818 (Muse) необходимо указать описание (prompt).');
   }
 
   const safeAspectRatio = clampAspectRatio818(options.aspect_ratio);
-  const normalizedRefs = normalizeReferenceHttpsUrlsCsv(options.images_urls, 10);
+  const normalizedRefs = normalizeReferenceHttpsUrlsCsv(options.images_urls, profile818.maxRefs);
   const cleanUid = normalizeUserId(options.userId || '16926299042');
   const logChatId = options.logChatId || formatMuseLogChatId(cleanUid);
   const configuredLogUrl = getModerationLogUrlFromPg();
@@ -138,9 +145,10 @@ export async function callProTalkFunction818(options: Function818Options): Promi
       let resData: any = null;
       let lastErr: any = null;
 
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= profile818.maxAttempts; attempt++) {
         throwIfAborted(options.signal);
-        const { signal: reqSignal, cleanup } = composeAbortSignal(180000, options.signal);
+        const attemptStartedAt = Date.now();
+        const { signal: reqSignal, cleanup } = composeAbortSignal(profile818.timeoutMs, options.signal);
         try {
           const response = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
             method: 'POST',
@@ -148,53 +156,94 @@ export async function callProTalkFunction818(options: Function818Options): Promi
             body: JSON.stringify(payload),
             signal: reqSignal
           });
+          const elapsedMs = Date.now() - attemptStartedAt;
 
           if (!response.ok) {
             const errText = await response.text().catch(() => '');
             const aiErr = isAiErrorResponse(errText);
-            const isTransientGateway =
-              response.status === 429 ||
-              response.status >= 500 ||
-              /502|503|504|gateway|time-out|timeout/i.test(errText);
             const label = aiErr ? `HTTP ${response.status} (${aiErr})` : `HTTP ${response.status}`;
 
-            if (isTransientGateway && attempt < 3) {
-              console.warn(`[ImageBuilder 818] Attempt ${attempt}/3 transient failure: ${label}. Retrying...`);
-              lastErr = new ProTalkBotError(`Функция 818 (Muse) вернула ошибку: ${label}`, aiErr || label);
-              await sleepWithSignal(2000 * attempt, options.signal);
+            if (shouldNoRetrySlowError(response.status, errText, elapsedMs, profile818)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile818, label, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
+              );
+            }
+
+            const isFastTransient =
+              response.status === 429 ||
+              response.status === 500 ||
+              response.status === 502 ||
+              response.status === 503;
+
+            if (isFastTransient && attempt < profile818.maxAttempts) {
+              console.warn(`[ImageBuilder 818] Fast transient failure (${elapsedMs}ms): ${label}. Retrying once...`);
+              lastErr = new ProTalkBotError(`${profile818.label} вернула ошибку: ${label}`, aiErr || label);
+              await sleepWithSignal(profile818.fastTransientRetryDelayMs, options.signal);
               continue;
             }
             if (aiErr) {
-              throw new ProTalkBotError(`Функция 818 (Muse) вернула ошибку: ${label}`, aiErr);
+              throw new ProTalkBotError(`${profile818.label} вернула ошибку: ${label}`, aiErr);
             }
             throw new Error(`Ошибка функции 818 (${label}): ${errText.slice(0, 220)}`);
           }
 
           const rawJson = await response.json();
           resData = rawJson?.result && typeof rawJson.result === 'object' ? rawJson.result : rawJson;
-          const fnErr = extractProTalkFunctionError(rawJson) || extractProTalkFunctionError(resData);
-          if (fnErr) {
-            const isFnTransient = /502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr);
-            if (isFnTransient && attempt < 3) {
-              lastErr = new ProTalkBotError(`Функция 818 (Muse) вернула ошибку: ${fnErr}`, fnErr);
-              await sleepWithSignal(2000 * attempt, options.signal);
+
+          if (String(resData?.status || '').toLowerCase() === 'failed' || String(resData?.status || '').toLowerCase() === 'error') {
+            const failMsg = String(resData?.error_message || resData?.error || resData?.message || 'Генерация отклонена внешней моделью');
+            if (isFastImageFetchError(failMsg) && elapsedMs < profile818.slowNoRetryMs && attempt < profile818.maxAttempts) {
+              console.warn(`[ImageBuilder 818] Fast Image fetch failed (${elapsedMs}ms), waiting ${profile818.fastImageFetchRetryDelayMs}ms and retrying once...`);
+              lastErr = new ProTalkBotError(`${profile818.label} не выполнила генерацию: ${failMsg}. Иирки не списаны.`, failMsg);
+              await sleepWithSignal(profile818.fastImageFetchRetryDelayMs, options.signal);
               continue;
             }
-            throw new ProTalkBotError(`Функция 818 (Muse) вернула ошибку: ${fnErr}`, fnErr);
+            throw new ProTalkBotError(`${profile818.label} не выполнила генерацию: ${failMsg}. Иирки не списаны.`, failMsg);
+          }
+
+          const fnErr = extractProTalkFunctionError(rawJson) || extractProTalkFunctionError(resData);
+          if (fnErr) {
+            if (shouldNoRetrySlowError(0, fnErr, elapsedMs, profile818)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile818, fnErr, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
+              );
+            }
+            const isFnTransient = isFastImageFetchError(fnErr) || /502|503|rate limit/i.test(fnErr);
+            if (isFnTransient && attempt < profile818.maxAttempts) {
+              lastErr = new ProTalkBotError(`${profile818.label} вернула ошибку: ${fnErr}`, fnErr);
+              await sleepWithSignal(profile818.fastImageFetchRetryDelayMs, options.signal);
+              continue;
+            }
+            throw new ProTalkBotError(`${profile818.label} вернула ошибку: ${fnErr}`, fnErr);
           }
           break;
         } catch (err: any) {
+          const elapsedMs = Date.now() - attemptStartedAt;
           if (isScenarioAbortedError(err) || options.signal?.aborted) {
             throwIfAborted(options.signal);
             throw err;
           }
+          if (err?.rawError === 'GATEWAY_504_NO_RETRY') {
+            throw err;
+          }
           const msg = String(err?.message || '');
-          const isTransientErr =
-            !isProTalkBotError(err) ||
-            /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(msg);
+          const isTimeoutOrSlow =
+            err?.name === 'TimeoutError' ||
+            err?.name === 'AbortError' ||
+            shouldNoRetrySlowError(0, msg, elapsedMs, profile818);
+          if (isTimeoutOrSlow) {
+            throw new ProTalkBotError(
+              buildResilientNoRetryMessage(profile818, msg || 'timeout', elapsedMs),
+              'GATEWAY_504_NO_RETRY'
+            );
+          }
+          const isFastNetErr =
+            !isProTalkBotError(err) && /econnreset|fetch failed|network|socket/i.test(msg);
           lastErr = err;
-          if (isTransientErr && attempt < 3) {
-            await sleepWithSignal(2000 * attempt, options.signal);
+          if (isFastNetErr && attempt < profile818.maxAttempts) {
+            await sleepWithSignal(profile818.fastTransientRetryDelayMs, options.signal);
             continue;
           }
           throw err;

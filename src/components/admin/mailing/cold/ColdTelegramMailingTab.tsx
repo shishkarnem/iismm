@@ -8,6 +8,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload
@@ -92,14 +93,20 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
 
   // Imported Users & Stats for Selected Bot
   const [users, setUsers] = useState<ExternalTgUserRow[]>([]);
+  const [activeUsers, setActiveUsers] = useState<ExternalTgUserRow[]>([]);
   const [stats, setStats] = useState<ColdBotCheckStats>(EMPTY_STATS);
   const [statusFilter, setStatusFilter] = useState('all');
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
 
   const [showImportModal, setShowImportModal] = useState(false);
-  const [checkModalState, setCheckModalState] = useState<{ open: boolean; onlyUnchecked: boolean }>({
+  const [checkModalState, setCheckModalState] = useState<{
+    open: boolean;
+    onlyUnchecked: boolean;
+    onlyErrors?: boolean;
+  }>({
     open: false,
-    onlyUnchecked: true
+    onlyUnchecked: true,
+    onlyErrors: false
   });
 
   const authHeaders = { 'x-user-id': String(currentUser?.id || '') };
@@ -125,6 +132,7 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
   const loadBotUsers = useCallback(async () => {
     if (!selectedBotId) {
       setUsers([]);
+      setActiveUsers([]);
       setStats(EMPTY_STATS);
       return;
     }
@@ -136,7 +144,13 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
       );
       const data = await res.json();
       if (data.success) {
-        setUsers(Array.isArray(data.users) ? data.users : []);
+        const loadedUsers: ExternalTgUserRow[] = Array.isArray(data.users) ? data.users : [];
+        setUsers(loadedUsers);
+        setActiveUsers(
+          Array.isArray(data.activeUsers)
+            ? data.activeUsers
+            : loadedUsers.filter((u) => u.subscriptionStatus === 'Активный')
+        );
         if (data.stats) setStats(data.stats);
       }
     } catch (err) {
@@ -240,9 +254,9 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
     }
   };
 
-  // Verified active subscribers only (converted to MailingRecipientItem for constructor multi-select)
+  // Verified active subscribers only (always full unfiltered list matching stats.active)
   const verifiedActiveRecipients: MailingRecipientItem[] = useMemo(() => {
-    return users
+    return activeUsers
       .filter((u) => u.subscriptionStatus === 'Активный')
       .map((u) => ({
         userId: u.id,
@@ -256,7 +270,7 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
         tariff: u.batchLabel || 'Холодная база',
         displayName: u.displayName
       }));
-  }, [users]);
+  }, [activeUsers]);
 
   const canComposeMailing = Boolean(selectedBot && stats.active > 0);
 
@@ -440,7 +454,9 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
                       <button
                         type="button"
                         disabled={stats.total === 0}
-                        onClick={() => setCheckModalState({ open: true, onlyUnchecked: true })}
+                        onClick={() =>
+                          setCheckModalState({ open: true, onlyUnchecked: true, onlyErrors: false })
+                        }
                         className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50 shadow-xs"
                       >
                         <ShieldCheck size={16} />
@@ -451,10 +467,25 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
                         </span>
                       </button>
 
+                      {stats.error > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCheckModalState({ open: true, onlyUnchecked: false, onlyErrors: true })
+                          }
+                          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                        >
+                          <RotateCcw size={15} />
+                          <span>Повторить ошибки ({stats.error})</span>
+                        </button>
+                      )}
+
                       {stats.unchecked === 0 && stats.total > 0 && (
                         <button
                           type="button"
-                          onClick={() => setCheckModalState({ open: true, onlyUnchecked: false })}
+                          onClick={() =>
+                            setCheckModalState({ open: true, onlyUnchecked: false, onlyErrors: false })
+                          }
                           className="px-3.5 py-2.5 rounded-xl bg-white border border-pink-300 text-slate-800 text-[14px] font-bold flex items-center gap-1.5 cursor-pointer"
                         >
                           <RefreshCw size={15} className="text-pink-600" />
@@ -473,6 +504,7 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
                             { value: 'all', label: 'Фильтр: Все статусы' },
                             { value: 'Активный', label: 'Только Активные' },
                             { value: 'unchecked', label: 'Только Не проверенные' },
+                            { value: 'Ошибка', label: 'Только с ошибкой' },
                             { value: 'Не подписан', label: 'Не подписаны' },
                             { value: 'Блок', label: 'Заблокировали бота' },
                             { value: 'Удален', label: 'Аккаунт удалён' }
@@ -619,10 +651,12 @@ export const ColdTelegramMailingTab: React.FC<ColdTelegramMailingTabProps> = ({
         botTitle={selectedBot ? `${selectedBot.name} (@${selectedBot.botUsername || 'бот'})` : ''}
         userId={currentUser?.id}
         onlyUnchecked={checkModalState.onlyUnchecked}
+        onlyErrors={Boolean(checkModalState.onlyErrors)}
         onClose={() => {
           setCheckModalState((prev) => ({ ...prev, open: false }));
           void loadBotUsers();
         }}
+        onReopen={() => setCheckModalState((prev) => ({ ...prev, open: true }))}
         onCompletedOrUpdated={loadBotUsers}
       />
     </div>

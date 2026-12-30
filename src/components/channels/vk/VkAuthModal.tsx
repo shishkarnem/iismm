@@ -15,6 +15,7 @@ import {
   X
 } from 'lucide-react';
 import { VK_SCOPE_LABELS, VkAccountPublic } from './types';
+import { VkInstructionModal } from './VkInstructionModal';
 
 export interface VkAuthModalProps {
   isOpen: boolean;
@@ -45,9 +46,12 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
   const [disconnecting, setDisconnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
+  const [showInstruction, setShowInstruction] = useState(false);
 
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
+  const expectedStateRef = useRef<string>('');
+  const exchangingRef = useRef<boolean>(false);
 
   const stopPopupPoll = () => {
     if (pollRef.current !== null) {
@@ -57,15 +61,146 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
   };
 
   useEffect(() => {
+    const isAllowedVkOrigin = (origin: string): boolean => {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.protocol !== 'https:') return false;
+        const host = parsed.hostname.toLowerCase();
+        return (
+          host === 'vk.ru' ||
+          host.endsWith('.vk.ru') ||
+          host === 'vk.com' ||
+          host.endsWith('.vk.com')
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    const closePopupSafe = () => {
+      const p = popupRef.current;
+      popupRef.current = null;
+      if (p && !p.closed) {
+        try {
+          p.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const exchangeVkCodeOnServer = async (params: {
+      code: string;
+      state: string;
+      deviceId: string;
+    }) => {
+      if (exchangingRef.current) return;
+      exchangingRef.current = true;
+      setConnecting(true);
+      setErrorMsg('');
+      setNoticeMsg('Завершаем привязку аккаунта ВКонтакте...');
+
+      try {
+        const res = await fetch('/api/vk/oauth/exchange', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userId
+          },
+          body: JSON.stringify({
+            userId,
+            code: params.code,
+            state: params.state,
+            deviceId: params.deviceId
+          })
+        });
+        const data = await res.json().catch(() => ({} as Record<string, any>));
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'Не удалось завершить привязку ВКонтакте.');
+        }
+
+        expectedStateRef.current = '';
+        setErrorMsg('');
+        setNoticeMsg(
+          data.message || `Аккаунт ${data.fullName || 'ВКонтакте'} успешно привязан!`
+        );
+        await onStatusChanged();
+        window.setTimeout(() => {
+          void onStatusChanged();
+        }, 2500);
+      } catch (err) {
+        expectedStateRef.current = '';
+        setNoticeMsg('');
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Ошибка при завершении авторизации ВКонтакте.'
+        );
+      } finally {
+        exchangingRef.current = false;
+        setConnecting(false);
+      }
+    };
+
     const onMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+
+      // Primary path: VK ID Web SDK postMessage callback directly from id.vk.ru / id.vk.com
+      if (isAllowedVkOrigin(event.origin)) {
+        if (!popupRef.current || event.source !== popupRef.current) return;
+        const expectedState = expectedStateRef.current;
+        if (!expectedState || data.action !== `oauth2_authorize_response${expectedState}`) {
+          return;
+        }
+
+        stopPopupPoll();
+        closePopupSafe();
+
+        const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+        if (payload.error) {
+          expectedStateRef.current = '';
+          setConnecting(false);
+          setNoticeMsg('');
+          const errText =
+            typeof payload.error === 'string'
+              ? payload.error
+              : String(payload.error?.error_description || payload.error?.error || 'Авторизация отменена.');
+          setErrorMsg(errText);
+          return;
+        }
+
+        if (String(payload.state || '') !== expectedState) {
+          expectedStateRef.current = '';
+          setConnecting(false);
+          setNoticeMsg('');
+          setErrorMsg('Не совпал параметр безопасности state. Нажмите «Подключить ВКонтакте» ещё раз.');
+          return;
+        }
+
+        const code = String(payload.code || '').trim();
+        const deviceId = String(payload.device_id || '').trim();
+        if (!code) {
+          expectedStateRef.current = '';
+          setConnecting(false);
+          setNoticeMsg('');
+          setErrorMsg('ВКонтакте не передал код авторизации. Попробуйте ещё раз.');
+          return;
+        }
+
+        void exchangeVkCodeOnServer({ code, state: expectedState, deviceId });
+        return;
+      }
+
+      // Fallback path: same-origin message from /api/vk/oauth/callback redirect page
       if (event.origin !== window.location.origin) return;
       if (popupRef.current && event.source !== popupRef.current) return;
-      const data = event.data;
-      if (!data || (data.type !== 'VK_OAUTH_SUCCESS' && data.type !== 'VK_OAUTH_ERROR')) return;
+      if (data.type !== 'VK_OAUTH_SUCCESS' && data.type !== 'VK_OAUTH_ERROR') return;
 
       stopPopupPoll();
+      closePopupSafe();
+      expectedStateRef.current = '';
       setConnecting(false);
-      popupRef.current = null;
 
       if (data.type === 'VK_OAUTH_SUCCESS') {
         setErrorMsg('');
@@ -87,7 +222,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
       window.removeEventListener('message', onMessage);
       stopPopupPoll();
     };
-  }, [onStatusChanged]);
+  }, [onStatusChanged, userId]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -96,6 +231,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
     setErrorMsg('');
     setNoticeMsg('');
     setConnecting(true);
+    exchangingRef.current = false;
 
     const popup = window.open(
       'about:blank',
@@ -122,14 +258,17 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
         throw new Error(data?.error || 'Не удалось получить ссылку авторизации ВКонтакте');
       }
 
+      expectedStateRef.current = String(data.state || '').trim();
       popup.location.href = data.url;
       stopPopupPoll();
       pollRef.current = window.setInterval(() => {
         if (!popupRef.current || popupRef.current.closed) {
           stopPopupPoll();
           popupRef.current = null;
-          setConnecting(false);
-          void onStatusChanged();
+          if (!exchangingRef.current) {
+            setConnecting(false);
+            void onStatusChanged();
+          }
         }
       }, 650);
     } catch (err) {
@@ -139,6 +278,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
         // ignore
       }
       popupRef.current = null;
+      expectedStateRef.current = '';
       setConnecting(false);
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка запуска авторизации ВКонтакте');
     }
@@ -192,7 +332,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-[18px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 via-pink-600 to-sky-600 bg-clip-text text-transparent break-words">
-                  Привязка аккаунта ВКонтакте (в разработке)
+                  Привязка аккаунта ВКонтакте
                 </h3>
                 <p className="text-[14px] text-slate-800 font-medium break-words">
                   Вход через отдельное окно VK ID (приложение {appId})
@@ -211,13 +351,6 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
 
           {/* Body */}
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-left min-w-0">
-            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-orange-300 text-slate-900 text-[14px] font-semibold flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-              <span className="break-words">
-                Интеграция с ВКонтакте находится в разработке и может временно работать нестабильно.
-              </span>
-            </div>
-
             {errorMsg && (
               <div className="p-3.5 rounded-2xl bg-white/75 border border-rose-300 text-rose-900 text-[14px] font-bold flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -289,7 +422,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
                     <Shield className="w-4 h-4 text-pink-600 shrink-0" />
                     <span>Разрешения приложения</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
                     {VK_SCOPE_LABELS.map(({ key, label }) => {
                       const granted = account.hasExtendedScopes[key];
                       return (
@@ -362,10 +495,7 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
               {onOpenInstruction && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenInstruction();
-                  }}
+                  onClick={() => setShowInstruction(true)}
                   className="px-3.5 py-2 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <BookOpen className="w-4 h-4 text-orange-600" />
@@ -383,6 +513,11 @@ export const VkAuthModal: React.FC<VkAuthModalProps> = ({
           </div>
         </div>
       </div>
+
+      <VkInstructionModal
+        isOpen={showInstruction}
+        onClose={() => setShowInstruction(false)}
+      />
     </div>,
     document.body
   );

@@ -13,6 +13,12 @@ import {
 import { normalizeReferenceHttpsUrlsCsv } from '../callProTalkFunction791';
 import { buildAiDedupSignature, runWithAiHourlyDedup } from '../../notifications/aiCallDedupGuard';
 import { moderateImagePromptWith763 } from '../../protalk/protalkModeration';
+import {
+  buildResilientNoRetryMessage,
+  getImageGenModelProfile,
+  isFastImageFetchError,
+  shouldNoRetrySlowError
+} from '../shared/imageGenProfiles';
 
 export const ALLOWED_ASPECT_RATIOS_829 = [
   'auto',
@@ -142,14 +148,15 @@ export async function callProTalkFunction829(options: Function829Options): Promi
   const functionId = Number(settings.function829Id || 829) || 829;
   const costPerTokenRub = settings.costPerTokenRub ?? 0.001;
 
-  const cleanPrompt = String(options.prompt || '').trim().slice(0, 20000);
+  const profile829 = getImageGenModelProfile('func_829');
+  const cleanPrompt = String(options.prompt || '').trim().slice(0, profile829.maxPromptChars);
   if (!cleanPrompt) {
     throw new Error('Для генерации по функции 829 🍌🍌🍌 (Nano Banana 3) необходимо указать описание (prompt).');
   }
 
   const safeAspectRatio = clampAspectRatio829(options.aspect_ratio);
   const safeBackground = clampBackground829(options.background);
-  const normalizedRefs = normalizeReferenceHttpsUrlsCsv(options.images_urls, 14);
+  const normalizedRefs = normalizeReferenceHttpsUrlsCsv(options.images_urls, profile829.maxRefs);
   const cleanUid = normalizeUserId(options.userId || '16926299042');
   const logChatId = options.logChatId || formatBananaLogChatId(cleanUid);
   const configuredLogUrl = getModerationLogUrlFromPg();
@@ -215,9 +222,10 @@ export async function callProTalkFunction829(options: Function829Options): Promi
       let resData: any = null;
       let lastErr: any = null;
 
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= profile829.maxAttempts; attempt++) {
         throwIfAborted(options.signal);
-        const { signal: reqSignal, cleanup } = composeAbortSignal(180000, options.signal);
+        const attemptStartedAt = Date.now();
+        const { signal: reqSignal, cleanup } = composeAbortSignal(profile829.timeoutMs, options.signal);
         try {
           const response = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
             method: 'POST',
@@ -225,6 +233,7 @@ export async function callProTalkFunction829(options: Function829Options): Promi
             body: JSON.stringify(payload),
             signal: reqSignal
           });
+          const elapsedMs = Date.now() - attemptStartedAt;
 
           if (!response.ok) {
             const errText = await response.text().catch(() => '');
@@ -237,26 +246,32 @@ export async function callProTalkFunction829(options: Function829Options): Promi
             }
 
             const aiErr = isAiErrorResponse(errText);
-            const isTransientGateway =
-              response.status === 429 ||
-              response.status >= 500 ||
-              /502|503|504|gateway|time-out|timeout/i.test(errText);
             const label = aiErr ? `HTTP ${response.status} (${aiErr})` : `HTTP ${response.status}`;
 
-            if (isTransientGateway && attempt < 3) {
-              console.warn(`[ImageBuilder 829] Attempt ${attempt}/3 transient failure: ${label}. Retrying...`);
+            if (shouldNoRetrySlowError(response.status, errText, elapsedMs, profile829)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile829, label, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
+              );
+            }
+
+            const isFastTransient =
+              response.status === 429 ||
+              response.status === 500 ||
+              response.status === 502 ||
+              response.status === 503;
+
+            if (isFastTransient && attempt < profile829.maxAttempts) {
+              console.warn(`[ImageBuilder 829] Fast transient failure (${elapsedMs}ms): ${label}. Retrying once...`);
               lastErr = new ProTalkBotError(
-                `Функция 829 🍌🍌🍌 (Nano Banana 3) вернула ошибку: ${label}`,
+                `${profile829.label} вернула ошибку: ${label}`,
                 aiErr || label
               );
-              await sleepWithSignal(2000 * attempt, options.signal);
+              await sleepWithSignal(profile829.fastTransientRetryDelayMs, options.signal);
               continue;
             }
             if (aiErr) {
-              throw new ProTalkBotError(
-                `Функция 829 🍌🍌🍌 (Nano Banana 3) вернула ошибку: ${label}`,
-                aiErr
-              );
+              throw new ProTalkBotError(`${profile829.label} вернула ошибку: ${label}`, aiErr);
             }
             throw new Error(
               `Ошибка функции 829 🍌🍌🍌 (${label}): ${(parsedCheck.message || errText).slice(0, 240)}`
@@ -277,8 +292,17 @@ export async function callProTalkFunction829(options: Function829Options): Promi
 
           if (String(resData?.status || '').toLowerCase() === 'failed' || String(resData?.status || '').toLowerCase() === 'error') {
             const failMsg = censorCheck.message || 'Генерация отклонена внешней моделью';
+            if (isFastImageFetchError(failMsg) && elapsedMs < profile829.slowNoRetryMs && attempt < profile829.maxAttempts) {
+              console.warn(`[ImageBuilder 829] Fast Image fetch failed (${elapsedMs}ms), waiting ${profile829.fastImageFetchRetryDelayMs}ms and retrying once...`);
+              lastErr = new ProTalkBotError(
+                `${profile829.label} не выполнила генерацию: ${failMsg}. Иирки не списаны.`,
+                failMsg
+              );
+              await sleepWithSignal(profile829.fastImageFetchRetryDelayMs, options.signal);
+              continue;
+            }
             throw new ProTalkBotError(
-              `Функция 829 🍌🍌🍌 (Nano Banana 3) не выполнила генерацию: ${failMsg}. Иирки не списаны.`,
+              `${profile829.label} не выполнила генерацию: ${failMsg}. Иирки не списаны.`,
               failMsg
             );
           }
@@ -291,36 +315,47 @@ export async function callProTalkFunction829(options: Function829Options): Promi
                 'CENSORSHIP_829_BLOCKED'
               );
             }
-            const isFnTransient = /502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr);
-            if (isFnTransient && attempt < 3) {
-              lastErr = new ProTalkBotError(
-                `Функция 829 🍌🍌🍌 (Nano Banana 3) вернула ошибку: ${fnErr}`,
-                fnErr
+            if (shouldNoRetrySlowError(0, fnErr, elapsedMs, profile829)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile829, fnErr, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
               );
-              await sleepWithSignal(2000 * attempt, options.signal);
+            }
+            const isFnTransient =
+              isFastImageFetchError(fnErr) || /502|503|rate limit/i.test(fnErr);
+            if (isFnTransient && attempt < profile829.maxAttempts) {
+              lastErr = new ProTalkBotError(`${profile829.label} вернула ошибку: ${fnErr}`, fnErr);
+              await sleepWithSignal(profile829.fastImageFetchRetryDelayMs, options.signal);
               continue;
             }
-            throw new ProTalkBotError(
-              `Функция 829 🍌🍌🍌 (Nano Banana 3) вернула ошибку: ${fnErr}`,
-              fnErr
-            );
+            throw new ProTalkBotError(`${profile829.label} вернула ошибку: ${fnErr}`, fnErr);
           }
           break;
         } catch (err: any) {
+          const elapsedMs = Date.now() - attemptStartedAt;
           if (isScenarioAbortedError(err) || options.signal?.aborted) {
             throwIfAborted(options.signal);
             throw err;
           }
-          if (isCensorshipRejectionError(err)) {
+          if (isCensorshipRejectionError(err) || err?.rawError === 'GATEWAY_504_NO_RETRY') {
             throw err;
           }
           const msg = String(err?.message || '');
-          const isTransientErr =
-            !isProTalkBotError(err) ||
-            /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(msg);
+          const isTimeoutOrSlow =
+            err?.name === 'TimeoutError' ||
+            err?.name === 'AbortError' ||
+            shouldNoRetrySlowError(0, msg, elapsedMs, profile829);
+          if (isTimeoutOrSlow) {
+            throw new ProTalkBotError(
+              buildResilientNoRetryMessage(profile829, msg || 'timeout', elapsedMs),
+              'GATEWAY_504_NO_RETRY'
+            );
+          }
+          const isFastNetErr =
+            !isProTalkBotError(err) && /econnreset|fetch failed|network|socket/i.test(msg);
           lastErr = err;
-          if (isTransientErr && attempt < 3) {
-            await sleepWithSignal(2000 * attempt, options.signal);
+          if (isFastNetErr && attempt < profile829.maxAttempts) {
+            await sleepWithSignal(profile829.fastTransientRetryDelayMs, options.signal);
             continue;
           }
           throw err;

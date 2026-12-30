@@ -5,6 +5,7 @@ import { FileText, Scale, Lock, FileCheck2 } from 'lucide-react';
 import { UserAccount } from '../types';
 import OfertaModalContent, { LegalDocSectionType } from './OfertaModalContent';
 import { setActiveUserTelegramPremium } from '../utils/telegram/telegramPremiumFlag';
+import { PasswordInput } from './ui-kit/inputs/PasswordInput';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -97,11 +98,14 @@ export default function AuthModal({
       return;
     }
     setAuthLoading(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emailInput.trim(), password: passwordInput })
+        body: JSON.stringify({ email: emailInput.trim(), password: passwordInput }),
+        signal: controller.signal
       });
       const data = await res.json();
       if (!res.ok || data.error) {
@@ -126,18 +130,26 @@ export default function AuthModal({
         role: u.role || 'user',
         isPremium: nextPremium,
         is_premium: nextPremium ? 1 : 0,
-        userAvatar: cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '',
-        avatarUrl: (cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') || (cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') || '',
-        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        userAvatar: cleanUA && cleanUA !== BRAND_ASSETS.heartAvatar && cleanUA !== BRAND_ASSETS.defaultMascotAvatar ? cleanUA : '',
+        avatarUrl:
+          (cleanUA && cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') ||
+          (cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') ||
+          BRAND_ASSETS.defaultMascotAvatar,
+        photoUrl: cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : BRAND_ASSETS.defaultMascotAvatar,
         emailMarketingConsent: u.emailMarketingConsent !== false,
         email_marketing_consent: u.email_marketing_consent ?? 1,
         iirky: u.balance || 300
       };
       onSuccess(authedUser);
       onClose();
-    } catch {
-      setAuthError('Ошибка сети при попытке входа');
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setAuthError('Сервер отвечает слишком долго (превышено 30 сек). Пожалуйста, попробуйте ещё раз через пару секунд.');
+      } else {
+        setAuthError('Ошибка сети при попытке входа');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setAuthLoading(false);
     }
   };
@@ -199,12 +211,12 @@ export default function AuthModal({
         username: u.username || `@${emailInput.split('@')[0]}`,
         telegramUsername: u.username ? (u.username.startsWith('@') ? u.username : `@${u.username}`) : `@${emailInput.split('@')[0]}`,
         email: u.email || emailInput,
-        role: u.role || 'editor',
+        role: u.role || 'user',
         tariff: u.tariff || 'Старт',
         isPremium: nextPremium,
         is_premium: nextPremium ? 1 : 0,
-        avatarUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
-        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        avatarUrl: cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : BRAND_ASSETS.defaultMascotAvatar,
+        photoUrl: cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : BRAND_ASSETS.defaultMascotAvatar,
         emailMarketingConsent: Boolean(u.emailMarketingConsent),
         email_marketing_consent: u.email_marketing_consent ?? (emailMarketingConsent ? 1 : 0),
         iirky: u.balance || 300
@@ -253,13 +265,16 @@ export default function AuthModal({
           ? (u.telegramUsername.startsWith('@') ? u.telegramUsername : `@${u.telegramUsername}`)
           : `@id${u.id}`,
         email: u.email || '',
-        role: u.role || 'editor',
+        role: u.role || 'user',
         tariff: u.tariff || 'Старт',
         isPremium: nextPremium,
         is_premium: nextPremium ? 1 : 0,
-        userAvatar: cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '',
-        avatarUrl: (cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') || (cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') || '',
-        photoUrl: cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '',
+        userAvatar: cleanUA && cleanUA !== BRAND_ASSETS.heartAvatar && cleanUA !== BRAND_ASSETS.defaultMascotAvatar ? cleanUA : '',
+        avatarUrl:
+          (cleanUA && cleanUA !== BRAND_ASSETS.heartAvatar ? cleanUA : '') ||
+          (cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : '') ||
+          BRAND_ASSETS.defaultMascotAvatar,
+        photoUrl: cleanPhoto && cleanPhoto !== BRAND_ASSETS.heartAvatar ? cleanPhoto : BRAND_ASSETS.defaultMascotAvatar,
         iirky: u.balance ?? 300
       });
       onClose();
@@ -548,14 +563,13 @@ export default function AuthModal({
                       Забыли пароль?
                     </button>
                   </div>
-                  <input
-                    type="password"
+                  <PasswordInput
                     id="login-password-input"
                     placeholder="••••••••"
                     value={passwordInput}
                     onChange={e => setPasswordInput(e.target.value)}
                     required
-                    className="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
+                    inputClassName="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
                   />
                 </div>
 
@@ -645,28 +659,26 @@ export default function AuthModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 min-w-0">
                     <div className="space-y-1 min-w-0">
                       <label className="text-[14px] text-slate-800 font-bold block">Придумайте пароль</label>
-                      <input
-                        type="password"
+                      <PasswordInput
                         id="register-password-input"
                         placeholder="••••••••"
                         value={passwordInput}
                         onChange={e => setPasswordInput(e.target.value)}
                         required
                         minLength={4}
-                        className="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
+                        inputClassName="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
                       />
                     </div>
                     <div className="space-y-1 min-w-0">
                       <label className="text-[14px] text-slate-800 font-bold block">Повторите пароль</label>
-                      <input
-                        type="password"
+                      <PasswordInput
                         id="register-confirm-password-input"
                         placeholder="••••••••"
                         value={confirmPasswordInput}
                         onChange={e => setConfirmPasswordInput(e.target.value)}
                         required
                         minLength={4}
-                        className="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
+                        inputClassName="w-full bg-white/85 border border-pink-300 px-[2vw] py-2.5 sm:p-3 rounded-xl text-[14px] text-slate-900 focus:ring-2 focus:ring-pink-400 focus:outline-none font-medium"
                       />
                     </div>
                   </div>

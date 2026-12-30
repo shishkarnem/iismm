@@ -1,6 +1,6 @@
 import { handleUnifiedImageGeneration } from '../../imageBuilderService';
 import { getPricingConfigFromDb } from '../../pricing/pricingService';
-import { throwIfAborted } from '../../protalk/protalkBotTransport';
+import { sleepWithSignal, throwIfAborted } from '../../protalk/protalkBotTransport';
 import { recordTemplateExampleFromGeneration } from '../../templates/templateExampleTracker';
 import {
   combineSystemAndUserPrompt,
@@ -25,6 +25,11 @@ import {
   clampBackground829,
   isCensorshipRejectionError
 } from '../../image-gen/banana829/callProTalkFunction829';
+import { getActiveInfopovodPromptSuffix } from '../../infopovods/infopovodService';
+import {
+  extractCurrentCardPromptSection,
+  getImageGenModelProfile
+} from '../../image-gen/shared/imageGenProfiles';
 
 export async function executeAiImageNode(params: {
   nodeType: string;
@@ -43,7 +48,7 @@ export async function executeAiImageNode(params: {
     messageFormat?: 'v2' | 'rich' | 'auto';
   };
   onSubProgress?: (fraction: number, detail: string) => void;
-  onCardGenerated?: (generatedUrls: string[], cardIndex: number, totalCards: number, accumulatedCost: number) => void;
+  onCardGenerated?: (generatedUrls: string[], cardIndex: number, totalCards: number, accumulatedCost: number) => void | Promise<void>;
   resumeGeneratedUrls?: string[];
   signal?: AbortSignal;
 }): Promise<{ output: Record<string, any>; message: string; actualCost: number }> {
@@ -94,6 +99,11 @@ export async function executeAiImageNode(params: {
     imgMacroVars
   ).trim();
 
+  const infopovodImgSuffix = (await getActiveInfopovodPromptSuffix(cleanUserId, 'image'))
+    .replace(/\s+/g, ' ')
+    .trim();
+  let usedTemplateInfopovod = false;
+
   if (config.promptMode === 'auto_context' || !String(config.imagePrompt || '').trim()) {
     if (handoff.effectiveImagePrompt) {
       basePrompt = handoff.effectiveImagePrompt;
@@ -108,13 +118,15 @@ export async function executeAiImageNode(params: {
           throw err;
         }
       }
+      usedTemplateInfopovod = Boolean(dbImgPromptRec.user_prompt_template.includes('infopovod_block'));
       const renderedImgUser = renderPromptTemplate(dbImgPromptRec.user_prompt_template, {
         topic: topicStr,
         text_snippet: textSnippet,
         style_hint: expandedStyleHint,
         aspect_ratio: effectiveAspectRatio,
         media_type: config.mediaType || 'photo',
-        has_references: resolvedRefs.referenceList.length > 0
+        has_references: resolvedRefs.referenceList.length > 0,
+        infopovod_block: infopovodImgSuffix
       });
       basePrompt = combineSystemAndUserPrompt(dbImgPromptRec.system_prompt, renderedImgUser);
     }
@@ -122,12 +134,18 @@ export async function executeAiImageNode(params: {
     basePrompt = applyScenarioTemplateVariables(String(config.imagePrompt), imgMacroVars);
   }
 
-  const maxPromptLen = genMode === 'func_829' ? 20000 : isUnlimitedPrompt ? 5000 : 520;
-  basePrompt = basePrompt
+  const modelProfile = getImageGenModelProfile(genMode);
+  const maxPromptLen = modelProfile.maxPromptChars;
+  const cleanBaseRaw = basePrompt
     .replace(/[\u2028\u2029]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxPromptLen);
+    .trim();
+  if (infopovodImgSuffix && !usedTemplateInfopovod && !cleanBaseRaw.includes('АКТУАЛЬНЫЙ ИНФОПОВОД')) {
+    const room = Math.max(80, maxPromptLen - infopovodImgSuffix.length - 1);
+    basePrompt = `${cleanBaseRaw.slice(0, room).trim()} ${infopovodImgSuffix}`.trim().slice(0, maxPromptLen);
+  } else {
+    basePrompt = cleanBaseRaw.slice(0, maxPromptLen);
+  }
 
   const batchSeriesRecord =
     batchCount > 1 ? await getRequiredScenarioPrompt('ai_generate_image', 'batch_series') : null;
@@ -181,12 +199,17 @@ export async function executeAiImageNode(params: {
 
   for (let i = resumedCount; i < batchCount; i++) {
     throwIfAborted(signal);
+    if (i > 0 && generatedList.length > 0 && modelProfile.cdnPauseMs > 0) {
+      await sleepWithSignal(modelProfile.cdnPauseMs, signal);
+    }
     onSubProgress?.(
       Math.min(0.92, 0.2 + (i / batchCount) * 0.72),
       batchCount > 1
         ? `Генерация изображения ${i + 1} из ${batchCount} (${genMode})...`
         : `Генерация изображения (${genMode})...`
     );
+    const focusedCardBasePrompt =
+      batchCount > 1 ? extractCurrentCardPromptSection(basePrompt, i + 1, batchCount) : basePrompt;
     const batchLeadPrefix =
       batchCount > 1
         ? `Создай строго карточку №${i + 1} из ${batchCount} единой серии (раскрывай следующий этап сюжета: ${
@@ -201,14 +224,15 @@ export async function executeAiImageNode(params: {
       ? combineSystemAndUserPrompt(
           batchSeriesRecord.system_prompt,
           renderPromptTemplate(batchSeriesRecord.user_prompt_template, {
-            base_prompt: basePrompt,
+            base_prompt: focusedCardBasePrompt,
             frame_index: i + 1,
             frames_total: batchCount,
             media_type: config.mediaType || 'album',
-            aspect_ratio: effectiveAspectRatio
+            aspect_ratio: effectiveAspectRatio,
+            infopovod_block: focusedCardBasePrompt.includes('АКТУАЛЬНЫЙ ИНФОПОВОД') ? '' : infopovodImgSuffix
           })
         )
-      : basePrompt;
+      : focusedCardBasePrompt;
     const baseFramePrompt = `${batchLeadPrefix}${rawFramePrompt}`
       .replace(/\s+/g, ' ')
       .trim()
@@ -307,7 +331,7 @@ export async function executeAiImageNode(params: {
       generatedList.push(frameUrl);
       actualTotalCost += frameCost;
       try {
-        onCardGenerated?.([...generatedList], i + 1, batchCount, actualTotalCost);
+        await onCardGenerated?.([...generatedList], i + 1, batchCount, actualTotalCost);
       } catch {}
       onSubProgress?.(
         Math.min(0.97, 0.2 + ((i + 1) / batchCount) * 0.75),

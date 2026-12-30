@@ -22,8 +22,6 @@ import {
   setActiveUserTelegramPremium
 } from '../utils/telegram/telegramPremiumFlag';
 import {
-  clearPersistentSession,
-  detectIsPwaLaunch,
   readPersistentSessionUser,
   savePersistentSession
 } from './pwa/usePWAInstall';
@@ -149,25 +147,24 @@ const INITIAL_BUNDLES: PromoBundle[] = [
 export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: boolean) => void) {
   const savedCache = readPersistentSessionUser();
   const [user, setUser] = useState<UserAccount>({
-    id: savedCache?.id ? String(savedCache.id) : '16926299042',
-    telegramId: savedCache?.telegramId ? Number(savedCache.telegramId) : 169262990,
-    name: savedCache?.name || savedCache?.firstName || 'Тимошенко Денис',
-    firstName: savedCache?.firstName || 'Денис',
-    lastName: savedCache?.lastName || 'Тимошенко',
-    telegramUsername: savedCache?.telegramUsername || savedCache?.username || '@shishkarnem',
-    email: savedCache?.email || 'shishkarnem@gmail.com',
-    tariff: savedCache?.tariff || 'start',
+    id: savedCache?.id ? String(savedCache.id) : '',
+    telegramId: savedCache?.telegramId ? Number(savedCache.telegramId) : undefined,
+    name: savedCache?.name || savedCache?.firstName || '',
+    firstName: savedCache?.firstName || '',
+    lastName: savedCache?.lastName || '',
+    telegramUsername: savedCache?.telegramUsername || savedCache?.username || '',
+    email: savedCache?.email || '',
+    role: savedCache?.role || 'user',
+    tariff: savedCache?.tariff || 'Старт',
     tokens: Number(savedCache?.tokens || 0),
     iirky: Number(savedCache?.iirky || savedCache?.balance || 0),
-    telegramStars: Number(savedCache?.telegramStars ?? 9999),
-    avatarUrl: savedCache?.avatarUrl || savedCache?.userAvatar || savedCache?.photoUrl || BRAND_ASSETS.ownerAvatar,
+    telegramStars: Number(savedCache?.telegramStars ?? 0),
+    avatarUrl: savedCache?.avatarUrl || savedCache?.userAvatar || savedCache?.photoUrl || '',
     isPremium: savedCache?.isPremium ?? getActiveUserTelegramPremium(),
     is_premium: savedCache?.is_premium ?? (getActiveUserTelegramPremium() ? 1 : 0),
-    balanceRub: Number(savedCache?.balanceRub ?? 100000),
-    earningsRub: Number(savedCache?.earningsRub ?? 500000),
-    premiumUntil:
-      savedCache?.premiumUntil ||
-      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('ru-RU')
+    balanceRub: Number(savedCache?.balanceRub ?? 0),
+    earningsRub: Number(savedCache?.earningsRub ?? 0),
+    premiumUntil: savedCache?.premiumUntil || undefined
   });
   const bgSyncCooldownRef = useRef<Record<string, number>>({});
 
@@ -267,17 +264,8 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
                     ? new Date(u.tariff_expires_at).toLocaleDateString('ru-RU')
                     : undefined
                 });
-                const isLanding =
-                  window.location.pathname === '/' ||
-                  window.location.pathname === '' ||
-                  window.location.pathname === '/main';
-                if (!isLanding || detectIsPwaLaunch()) {
-                  savePersistentSession(u);
-                  setIsLoggedIn(true);
-                } else {
-                  clearPersistentSession();
-                  setIsLoggedIn(false);
-                }
+                savePersistentSession(u);
+                setIsLoggedIn(true);
               }
             })
             .catch((e) => console.error('TWA backend auth error:', e));
@@ -298,16 +286,7 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
             is_premium: nextPremium ? 1 : 0,
             avatarUrl: tgUser.photo_url || (Number(prev.telegramId) === Number(tgUser.id) ? prev.avatarUrl : '')
           }));
-          const isLanding =
-            window.location.pathname === '/' ||
-            window.location.pathname === '' ||
-            window.location.pathname === '/main';
-          if (!isLanding || detectIsPwaLaunch()) {
-            setIsLoggedIn(true);
-          } else {
-            clearPersistentSession();
-            setIsLoggedIn(false);
-          }
+          setIsLoggedIn(true);
         }
       } catch (err) {
         console.error('TWA detection error:', err);
@@ -315,96 +294,160 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
     }
   }, []);
 
-  // Sync user profile and balance
-  useEffect(() => {
+  // Sync user profile and balance (also retries cleanly after server restart/deploy)
+  const lastFocusSyncRef = useRef<number>(0);
+
+  const syncUserProfileFromServer = useRef<(opts?: { force?: boolean }) => Promise<void>>(
+    async () => {}
+  );
+  syncUserProfileFromServer.current = async () => {
     const twaInitUserId = Number((window as any)?.Telegram?.WebApp?.initDataUnsafe?.user?.id || 0);
     const hasTwaInitData = Boolean((window as any)?.Telegram?.WebApp?.initData);
     // Do not query /api/users/me with stale/default admin ID while TWA is authenticating a different Telegram user
     if (hasTwaInitData && twaInitUserId > 0 && Number(user.telegramId || 0) !== twaInitUserId) {
       return;
     }
-    if (user.id || user.telegramId) {
-      const query = new URLSearchParams();
-      if (user.id) query.set('id', user.id);
-      if (user.telegramId) query.set('telegramId', String(user.telegramId));
+    if (!user.id && !user.telegramId) return;
 
-      fetch(`/api/users/me?${query.toString()}`, {
-        headers: { 'x-user-id': user.id || '' }
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (data && data.user) {
-            const u = data.user;
-            const cleanUserAvatar =
-              u.userAvatar !== undefined
-                ? normalizeProTalkMediaUrl(u.userAvatar)
-                : undefined;
-            const safeUserAvatar =
-              cleanUserAvatar && cleanUserAvatar !== BRAND_ASSETS.heartAvatar
-                ? cleanUserAvatar
-                : u.userAvatar === ''
-                ? ''
-                : undefined;
-            const rawPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
-            const safePhotoUrl = rawPhoto && rawPhoto !== BRAND_ASSETS.heartAvatar ? rawPhoto : '';
-            const hasPremiumField = u.isPremium !== undefined || u.is_premium !== undefined;
-            const nextPremium = hasPremiumField ? isUserTelegramPremium(u) : undefined;
-            if (typeof nextPremium === 'boolean') {
-              setActiveUserTelegramPremium(nextPremium);
-            }
+    const query = new URLSearchParams();
+    if (user.id) query.set('id', user.id);
+    if (user.telegramId) query.set('telegramId', String(user.telegramId));
 
-            setUser((prev) => {
-              const isSameUser =
-                (u.id && String(u.id) === String(prev.id)) ||
-                (u.telegramId && Number(u.telegramId) === Number(prev.telegramId));
-              const resolvedUserAvatar =
-                safeUserAvatar !== undefined ? safeUserAvatar : isSameUser ? prev.userAvatar : '';
-              const resolvedPhotoUrl = safePhotoUrl || (isSameUser ? prev.photoUrl || '' : '');
-              const resolvedAvatar =
-                resolvedUserAvatar || resolvedPhotoUrl || (isSameUser ? prev.avatarUrl || '' : '');
-              return {
-                ...prev,
-                id: u.id || prev.id,
-                telegramId: u.telegramId || prev.telegramId,
-                userAvatar: resolvedUserAvatar,
-                photoUrl: resolvedPhotoUrl,
-                avatarUrl: resolvedAvatar !== BRAND_ASSETS.heartAvatar ? resolvedAvatar : '',
-                name: u.name || prev.name,
-                firstName: u.firstName !== undefined ? u.firstName : prev.firstName,
-                lastName: u.lastName !== undefined ? u.lastName : prev.lastName,
-                bio: u.bio !== undefined ? u.bio : prev.bio,
-                role: u.role || prev.role,
-                tariff: u.tariff || prev.tariff,
-                isPremium: nextPremium !== undefined ? nextPremium : prev.isPremium,
-                is_premium:
-                  nextPremium !== undefined
-                    ? nextPremium
-                      ? 1
-                      : 0
-                    : prev.is_premium,
-                tariff_expires_at: u.tariff_expires_at !== undefined ? u.tariff_expires_at : prev.tariff_expires_at,
-                auto_renew_tariff: u.auto_renew_tariff !== undefined ? u.auto_renew_tariff : prev.auto_renew_tariff,
-                hasRainbowHeart: u.hasRainbowHeart !== undefined ? u.hasRainbowHeart : prev.hasRainbowHeart,
-                tariffMonthlyIirky: u.tariffMonthlyIirky !== undefined ? u.tariffMonthlyIirky : prev.tariffMonthlyIirky,
-                nextIirkyRenewalAt: u.nextIirkyRenewalAt !== undefined ? u.nextIirkyRenewalAt : prev.nextIirkyRenewalAt,
-                nextIirkyRenewalAmount: u.nextIirkyRenewalAmount !== undefined ? u.nextIirkyRenewalAmount : prev.nextIirkyRenewalAmount,
-                emailMarketingConsent: u.emailMarketingConsent !== undefined ? u.emailMarketingConsent : prev.emailMarketingConsent,
-                email_marketing_consent: u.email_marketing_consent !== undefined ? u.email_marketing_consent : prev.email_marketing_consent,
-                balance_pay: u.balance_pay !== undefined ? u.balance_pay : prev.balance_pay,
-                balance_tarif: u.balance_tarif !== undefined ? u.balance_tarif : prev.balance_tarif,
-                iirky: u.balance !== undefined ? u.balance : u.iirky !== undefined ? u.iirky : prev.iirky,
-                tokens: u.balance !== undefined ? u.balance : u.tokens !== undefined ? u.tokens : prev.tokens,
-                telegramUsername: u.telegramUsername
-                  ? u.telegramUsername.startsWith('@')
-                    ? u.telegramUsername
-                    : `@${u.telegramUsername}`
-                  : prev.telegramUsername
-              };
-            });
-          }
-        })
-        .catch(() => null);
+    const backoffDelays = [500, 1000, 1800, 2500, 3500, 5000, 6000, 7000, 8000];
+    let data: any = null;
+    for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
+      try {
+        const res = await fetch(`/api/users/me?${query.toString()}`, {
+          cache: 'no-store',
+          headers: { 'x-user-id': user.id || '' }
+        });
+        if (res.ok) {
+          data = await res.json();
+          break;
+        }
+        if ((res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < backoffDelays.length) {
+          await new Promise((r) => setTimeout(r, backoffDelays[attempt]));
+          continue;
+        }
+        break;
+      } catch {
+        if (attempt < backoffDelays.length) {
+          await new Promise((r) => setTimeout(r, backoffDelays[attempt]));
+          continue;
+        }
+      }
     }
+
+    if (data && data.user) {
+      const u = data.user;
+      const cleanUserAvatar =
+        u.userAvatar !== undefined
+          ? normalizeProTalkMediaUrl(u.userAvatar)
+          : undefined;
+      const safeUserAvatar =
+        cleanUserAvatar && cleanUserAvatar !== BRAND_ASSETS.heartAvatar
+          ? cleanUserAvatar
+          : u.userAvatar === ''
+          ? ''
+          : undefined;
+      const rawPhoto = normalizeProTalkMediaUrl(u.photoUrl || u.avatarUrl || '');
+      const safePhotoUrl = rawPhoto && rawPhoto !== BRAND_ASSETS.heartAvatar ? rawPhoto : '';
+      const hasPremiumField = u.isPremium !== undefined || u.is_premium !== undefined;
+      const nextPremium = hasPremiumField ? isUserTelegramPremium(u) : undefined;
+      if (typeof nextPremium === 'boolean') {
+        setActiveUserTelegramPremium(nextPremium);
+      }
+
+      setUser((prev) => {
+        const isSameUser =
+          (u.id && String(u.id) === String(prev.id)) ||
+          (u.telegramId && Number(u.telegramId) === Number(prev.telegramId));
+        const resolvedUserAvatar =
+          safeUserAvatar !== undefined ? safeUserAvatar : isSameUser ? prev.userAvatar : '';
+        const resolvedPhotoUrl = safePhotoUrl || (isSameUser ? prev.photoUrl || '' : '');
+        const resolvedAvatar =
+          resolvedUserAvatar || resolvedPhotoUrl || (isSameUser ? prev.avatarUrl || '' : '');
+        const merged = {
+          ...prev,
+          id: u.id || prev.id,
+          telegramId: u.telegramId || prev.telegramId,
+          userAvatar: resolvedUserAvatar,
+          photoUrl: resolvedPhotoUrl,
+          avatarUrl: resolvedAvatar !== BRAND_ASSETS.heartAvatar ? resolvedAvatar : '',
+          name: u.name || prev.name,
+          firstName: u.firstName !== undefined ? u.firstName : prev.firstName,
+          lastName: u.lastName !== undefined ? u.lastName : prev.lastName,
+          bio: u.bio !== undefined ? u.bio : prev.bio,
+          role: u.role || prev.role,
+          tariff: u.tariff || prev.tariff,
+          isPremium: nextPremium !== undefined ? nextPremium : prev.isPremium,
+          is_premium:
+            nextPremium !== undefined
+              ? nextPremium
+                ? 1
+                : 0
+              : prev.is_premium,
+          tariff_expires_at: u.tariff_expires_at !== undefined ? u.tariff_expires_at : prev.tariff_expires_at,
+          auto_renew_tariff: u.auto_renew_tariff !== undefined ? u.auto_renew_tariff : prev.auto_renew_tariff,
+          hasRainbowHeart: u.hasRainbowHeart !== undefined ? u.hasRainbowHeart : prev.hasRainbowHeart,
+          tariffMonthlyIirky: u.tariffMonthlyIirky !== undefined ? u.tariffMonthlyIirky : prev.tariffMonthlyIirky,
+          nextIirkyRenewalAt: u.nextIirkyRenewalAt !== undefined ? u.nextIirkyRenewalAt : prev.nextIirkyRenewalAt,
+          nextIirkyRenewalAmount: u.nextIirkyRenewalAmount !== undefined ? u.nextIirkyRenewalAmount : prev.nextIirkyRenewalAmount,
+          emailMarketingConsent: u.emailMarketingConsent !== undefined ? u.emailMarketingConsent : prev.emailMarketingConsent,
+          email_marketing_consent: u.email_marketing_consent !== undefined ? u.email_marketing_consent : prev.email_marketing_consent,
+          balance_pay: u.balance_pay !== undefined ? u.balance_pay : prev.balance_pay,
+          balance_tarif: u.balance_tarif !== undefined ? u.balance_tarif : prev.balance_tarif,
+          iirky: u.balance !== undefined ? u.balance : u.iirky !== undefined ? u.iirky : prev.iirky,
+          tokens: u.balance !== undefined ? u.balance : u.tokens !== undefined ? u.tokens : prev.tokens,
+          telegramUsername: u.telegramUsername
+            ? u.telegramUsername.startsWith('@')
+              ? u.telegramUsername
+              : `@${u.telegramUsername}`
+            : prev.telegramUsername
+        };
+        return merged;
+      });
+      // Defer side effects outside React's render phase to avoid updating ProfileHeader during App render
+      window.setTimeout(() => {
+        const syncedPayload = {
+          ...u,
+          ...(nextPremium !== undefined
+            ? { isPremium: nextPremium, is_premium: nextPremium ? 1 : 0 }
+            : {}),
+          ...(safeUserAvatar !== undefined ? { userAvatar: safeUserAvatar } : {}),
+          ...(safePhotoUrl ? { photoUrl: safePhotoUrl } : {}),
+          ...(u.balance !== undefined
+            ? { iirky: u.balance, tokens: u.balance }
+            : u.iirky !== undefined
+            ? { iirky: u.iirky, tokens: u.iirky }
+            : {}),
+          ...(u.telegramUsername
+            ? {
+                telegramUsername: u.telegramUsername.startsWith('@')
+                  ? u.telegramUsername
+                  : `@${u.telegramUsername}`
+              }
+            : {})
+        };
+        try {
+          if (localStorage.getItem('iismm_session_auth') === 'true') {
+            const cached = readPersistentSessionUser();
+            const sameCached =
+              cached &&
+              ((syncedPayload.id && String(cached.id || '') === String(syncedPayload.id)) ||
+                (syncedPayload.telegramId && Number(cached.telegramId || 0) === Number(syncedPayload.telegramId)));
+            savePersistentSession((sameCached ? { ...cached, ...syncedPayload } : syncedPayload) as Record<string, any>);
+          }
+        } catch {}
+        try {
+          window.dispatchEvent(new CustomEvent('iismm-user-profile-synced', { detail: syncedPayload }));
+        } catch {}
+      }, 0);
+    }
+  };
+
+  useEffect(() => {
+    void syncUserProfileFromServer.current();
   }, [user.id, user.telegramId]);
 
   // Non-blocking real-time background sync of Telegram avatar, names, username, bio, and is_premium
@@ -521,19 +564,38 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
 
   const loadAllData = async () => {
     try {
-      const activeUserId = user.id || '';
+      const activeUserId = String(user.id || '').trim();
       const queryParam = activeUserId ? `?userId=${encodeURIComponent(activeUserId)}` : '';
       const reqHeaders: Record<string, string> = activeUserId ? { 'x-user-id': activeUserId } : {};
 
+      if (!activeUserId) {
+        setDayRequests([]);
+        setPublications([]);
+        setChannels([]);
+        const [setRes, tplRes] = await Promise.all([
+          fetch('/api/settings', { cache: 'no-store' }),
+          fetch('/api/templates', { cache: 'no-store' })
+        ]);
+        if (setRes.ok) setSettings(await setRes.json());
+        if (tplRes.ok) setTemplates(await tplRes.json());
+        return;
+      }
+
       const fetchWithRetry = async (url: string, opts?: RequestInit) => {
         const mergedOpts: RequestInit = { cache: 'no-store', ...opts };
-        for (let i = 1; i <= 3; i++) {
+        const delays = [500, 1000, 1800, 2500, 3500, 5000, 6000, 7000, 8000];
+        for (let i = 0; i <= delays.length; i++) {
           try {
             const r = await fetch(url, mergedOpts);
-            if (r.ok || i === 3) return r;
+            if (r.ok || i === delays.length) return r;
+            if (r.status === 500 || r.status === 502 || r.status === 503 || r.status === 504 || r.status === 429) {
+              await new Promise((res) => setTimeout(res, delays[i]));
+              continue;
+            }
+            return r;
           } catch (err) {
-            if (i === 3) throw err;
-            await new Promise((res) => setTimeout(res, 400));
+            if (i === delays.length) throw err;
+            await new Promise((res) => setTimeout(res, delays[i]));
           }
         }
         return fetch(url, mergedOpts);
@@ -543,7 +605,7 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
         fetchWithRetry(`/api/day-requests${queryParam}`, { headers: reqHeaders }),
         fetchWithRetry(`/api/publications${queryParam}`, { headers: reqHeaders }),
         fetchWithRetry('/api/settings'),
-        fetchWithRetry('/api/stats'),
+        fetchWithRetry(`/api/stats${queryParam}`, { headers: reqHeaders }),
         fetchWithRetry(`/api/channels${queryParam}`, { headers: reqHeaders }),
         fetchWithRetry('/api/templates')
       ]);
@@ -562,8 +624,32 @@ export function useAppWorkspaceData(currentPath: string, setIsLoggedIn: (val: bo
     }
   };
 
+  const loadAllDataRef = useRef<() => Promise<void>>(loadAllData);
+  loadAllDataRef.current = loadAllData;
+
   useEffect(() => {
     loadAllData();
+  }, [user.id]);
+
+  // Auto-resync fresh DB data on tab focus or network reconnect (throttled to 30s)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user.id) return;
+    const handleResync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 30_000) return;
+      lastFocusSyncRef.current = now;
+      void syncUserProfileFromServer.current();
+      void loadAllDataRef.current();
+    };
+    window.addEventListener('focus', handleResync);
+    window.addEventListener('online', handleResync);
+    document.addEventListener('visibilitychange', handleResync);
+    return () => {
+      window.removeEventListener('focus', handleResync);
+      window.removeEventListener('online', handleResync);
+      document.removeEventListener('visibilitychange', handleResync);
+    };
   }, [user.id]);
 
   const { upload } = useFileUpload();

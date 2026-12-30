@@ -11,7 +11,7 @@ import {
   VkAttachmentLayoutMode,
   VkVideoKindMode,
   convertVkToTelegramFormat,
-  stripMarkupForVk,
+  extractAndSanitizeForVk,
   stripVkMarkupToText
 } from './vkTextSanitizer';
 import { GoogleGenAI } from '@google/genai';
@@ -22,6 +22,7 @@ import {
   seedMissingScenarioPromptsInDb
 } from '../../scenarios/prompts/scenarioPromptsRepo';
 import { chargeDirectAtomicIirky } from '../../billing/atomicIirkyLedger';
+import { getPromptInfopovodVars } from '../../infopovods/infopovodService';
 
 export const vkMediaRouter = Router();
 
@@ -44,12 +45,18 @@ function resolveUserId(req: Request): string {
   return String(req.body?.userId || req.query?.userId || req.headers['x-user-id'] || '').trim();
 }
 
-// Clean Telegram/RSS/HTML markup for VK wall preview
+// Clean Telegram/RSS/HTML markup & extract inline media URLs for VK wall preview
 vkMediaRouter.post('/sanitize-text', (req: Request, res: Response) => {
   const raw = String(req.body?.text || '');
+  const extraMedia = Array.isArray(req.body?.mediaUrls)
+    ? req.body.mediaUrls.map((u: unknown) => String(u || '').trim()).filter(Boolean)
+    : [];
+  const result = extractAndSanitizeForVk(raw, extraMedia);
   res.json({
     ok: true,
-    text: stripMarkupForVk(raw)
+    text: result.text,
+    mediaUrls: result.mediaUrls,
+    removedBlocks: result.removedBlocks
   });
 });
 
@@ -170,9 +177,12 @@ vkMediaRouter.post('/vk-to-tg', async (req: Request, res: Response) => {
     }
 
     const cleanVk = stripVkMarkupToText(rawText);
+    const vkInfoVars = await getPromptInfopovodVars(userId, 'text');
     const renderedUser = renderPromptTemplate(promptRow.user_prompt_template, {
       source_text: cleanVk,
-      vk_post_url: postUrl || ''
+      vk_post_url: postUrl || '',
+      infopovod_block: vkInfoVars.infopovod_block,
+      native_ad_rule: vkInfoVars.native_ad_rule
     });
     const combinedPrompt = combineSystemAndUserPrompt(promptRow.system_prompt, renderedUser);
 
@@ -230,7 +240,8 @@ vkMediaRouter.post('/publish-structured', async (req: Request, res: Response) =>
       primaryAttachmentsMode,
       videoKindMode,
       autoConvertSquareToClip: req.body?.autoConvertSquareToClip !== false,
-      publishDate: req.body?.publishDate ? Number(req.body.publishDate) : undefined
+      publishDate: req.body?.publishDate ? Number(req.body.publishDate) : undefined,
+      source: req.body?.source || 'manual'
     });
 
     res.json({ ok: true, ...result });

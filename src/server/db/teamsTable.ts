@@ -168,22 +168,57 @@ export function seedDefaultTeams(_db: Database) {
 export function getTeamsByOwnerOrMember(db: Database, userId: string): TeamRecord[] {
   try {
     const rawId = String(userId || '').trim();
+    if (!rawId) return [];
     const cleanId = rawId.replace(/^team_/, '').trim();
-    const shortId = cleanId.replace(/\d$/, '');
-    const res = db.exec(`SELECT * FROM teams WHERE owner_id = '${cleanId}' OR owner_id = '${shortId}' OR owner_id = '${rawId}' OR id = '${rawId}' OR id = 'team_${cleanId}' OR members LIKE '%${cleanId}%' OR members LIKE '%${shortId}%'`);
+    if (!cleanId) return [];
+
+    const aliasIds = new Set<string>([rawId, cleanId]);
+    if (cleanId === '16926299042' || cleanId === '169262990') {
+      aliasIds.add('16926299042');
+      aliasIds.add('169262990');
+    } else if (cleanId === '80926979801' || cleanId === '8092697980') {
+      aliasIds.add('80926979801');
+      aliasIds.add('8092697980');
+    } else if (cleanId === '16187387221' || cleanId === '1618738722') {
+      aliasIds.add('16187387221');
+      aliasIds.add('1618738722');
+    }
+
+    const res = db.exec('SELECT * FROM teams');
     if (!res || res.length === 0) return [];
     const columns = res[0].columns;
     const values = res[0].values;
-    
-    return values.map(row => {
+
+    const matched: TeamRecord[] = [];
+    for (const row of values) {
       const obj: any = {};
       columns.forEach((col, idx) => {
         obj[col] = row[idx];
       });
 
-      const rawMembers = obj.members ? (typeof obj.members === 'string' ? JSON.parse(obj.members) : obj.members) : [];
-      const members = enrichTeamMembers(db, rawMembers);
-      const channels = obj.channels ? (typeof obj.channels === 'string' ? JSON.parse(obj.channels) : obj.channels) : [];
+      const ownerStr = String(obj.owner_id || '').trim();
+      const teamIdStr = String(obj.id || '').trim();
+      const rawMembers = obj.members
+        ? (typeof obj.members === 'string' ? JSON.parse(obj.members) : obj.members)
+        : [];
+      const memberList = Array.isArray(rawMembers) ? rawMembers : [];
+
+      const isOwner = aliasIds.has(ownerStr);
+      const isTeamIdMatch = aliasIds.has(teamIdStr) || teamIdStr === `team_${cleanId}`;
+      const isMember = memberList.some((m: any) => {
+        if (!m) return false;
+        if (typeof m === 'string') return aliasIds.has(m.trim());
+        const mUid = String(m.userId || '').trim();
+        const mTg = m.telegramId !== undefined && m.telegramId !== null ? String(m.telegramId).trim() : '';
+        return (mUid && aliasIds.has(mUid)) || (mTg && aliasIds.has(mTg));
+      });
+
+      if (!isOwner && !isTeamIdMatch && !isMember) continue;
+
+      const members = enrichTeamMembers(db, memberList);
+      const channels = obj.channels
+        ? (typeof obj.channels === 'string' ? JSON.parse(obj.channels) : obj.channels)
+        : [];
       const syncedChannels = syncTeamChannelsFromDb(db, obj.id, {
         id: obj.id,
         ownerId: obj.owner_id,
@@ -191,7 +226,7 @@ export function getTeamsByOwnerOrMember(db: Database, userId: string): TeamRecor
         channels
       });
 
-      return {
+      matched.push({
         id: obj.id,
         ownerId: obj.owner_id,
         name: obj.name || 'Команда',
@@ -199,8 +234,10 @@ export function getTeamsByOwnerOrMember(db: Database, userId: string): TeamRecor
         members,
         channels: syncedChannels.length > 0 ? syncedChannels : channels,
         createdAt: obj.created_at || new Date().toISOString()
-      };
-    });
+      });
+    }
+
+    return matched;
   } catch (e) {
     console.error('Error fetching teams:', e);
     return [];

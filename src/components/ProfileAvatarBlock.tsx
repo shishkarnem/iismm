@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Camera, Sparkles } from 'lucide-react';
 import { UserAccount } from '../types';
 import NeuralSphere from './NeuralSphere';
@@ -71,7 +71,9 @@ export default function ProfileAvatarBlock({
   const isOwnerUser = String(user.id || '').startsWith('169262990') || String(user.telegramId || '') === '169262990';
   const imageSrc = isLoading
     ? ''
-    : fullGalleryCandidate || nonLegacyCandidate || (isOwnerUser ? BRAND_ASSETS.ownerAvatar : '');
+    : fullGalleryCandidate ||
+      nonLegacyCandidate ||
+      (isOwnerUser ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.defaultMascotAvatar);
 
   const sizeClasses = {
     sm: 'w-28 h-28',
@@ -80,8 +82,11 @@ export default function ProfileAvatarBlock({
   }[size];
 
   const sphereSize = size === 'sm' ? 70 : size === 'lg' ? 120 : 96;
-  const monogramChar = ((user.firstName || user.name || 'П').trim().charAt(0) || 'П').toUpperCase();
   const canEditAvatar = isOwnProfile !== false && Boolean(onAvatarFileUpload || onAvatarGenerated);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [imageSrc]);
 
   return (
     <div className={`relative shrink-0 ${className}`}>
@@ -106,12 +111,15 @@ export default function ProfileAvatarBlock({
       ) : (
         <div
           onClick={handleSocialClick}
-          className={`${sizeClasses} rounded-3xl border-4 border-orange-400 shadow-md cursor-pointer bg-gradient-to-br from-sky-200/90 via-pink-200/90 to-orange-200/90 flex items-center justify-center select-none`}
+          className={`${sizeClasses} rounded-3xl border-4 border-orange-400 shadow-md cursor-pointer bg-gradient-to-br from-sky-200/90 via-pink-200/90 to-orange-200/90 overflow-hidden flex items-center justify-center select-none`}
         >
           {!isLoading && (
-            <span className="text-4xl sm:text-5xl font-black bg-gradient-to-r from-sky-600 via-pink-600 to-orange-500 bg-clip-text text-transparent">
-              {monogramChar}
-            </span>
+            <img
+              referrerPolicy="no-referrer"
+              src={toBrowserMediaProxyUrl(BRAND_ASSETS.defaultMascotAvatar) || BRAND_ASSETS.defaultMascotAvatar}
+              alt={user.name || user.firstName || 'Аватар'}
+              className="w-full h-full object-cover"
+            />
           )}
         </div>
       )}

@@ -15,7 +15,7 @@ import {
   Users
 } from 'lucide-react';
 import { renderV2Mode } from '../markdown/markdownRenderers';
-import { normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
+import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 export type PromoChannelId = 'tg' | 'vk' | 'wa' | 'setka' | 'ok';
 
@@ -108,14 +108,14 @@ const PartnerAvatarThumb: React.FC<{
     setImgFailed(false);
   }, [directSrc]);
 
-  const initial = firstName?.trim() ? firstName.trim().charAt(0).toUpperCase() : 'П';
+  const mascotSrc = toBrowserMediaProxyUrl(BRAND_ASSETS.defaultMascotAvatar) || BRAND_ASSETS.defaultMascotAvatar;
 
   return (
     <button
       type="button"
       onClick={onClick}
       title="Открыть профиль в соцсети ИИSMM"
-      className={`${sizeClass} rounded-full overflow-hidden border-2 border-pink-300 bg-gradient-to-tr from-sky-400 via-pink-500 to-orange-400 text-white font-bold text-[14px] flex items-center justify-center shrink-0 shadow-xs cursor-pointer hover:scale-105 transition-transform`}
+      className={`${sizeClass} rounded-full overflow-hidden border-2 border-pink-300 bg-gradient-to-tr from-sky-200 via-pink-200 to-orange-200 text-white font-bold text-[14px] flex items-center justify-center shrink-0 shadow-xs cursor-pointer hover:scale-105 transition-transform`}
     >
       {directSrc && !imgFailed ? (
         <img
@@ -126,7 +126,12 @@ const PartnerAvatarThumb: React.FC<{
           onError={() => setImgFailed(true)}
         />
       ) : (
-        <span>{initial}</span>
+        <img
+          src={mascotSrc}
+          alt={firstName || 'Профиль'}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover"
+        />
       )}
     </button>
   );

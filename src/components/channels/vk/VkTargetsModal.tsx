@@ -20,7 +20,9 @@ import {
   Users,
   X
 } from 'lucide-react';
-import { VkPublishResultRow, VkTargetItem } from './types';
+import { VkPublishResultRow, VkStoryConfig, VkStoryResizeMode, VkTargetItem } from './types';
+import { GradientSelect } from '../../ui-kit/GradientDropdown';
+import { VkInstructionModal } from './VkInstructionModal';
 
 export interface VkTargetsModalProps {
   isOpen: boolean;
@@ -61,6 +63,10 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
   const [pubVideoTitle, setPubVideoTitle] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [publishResults, setPublishResults] = useState<VkPublishResultRow[]>([]);
+  const [instructionState, setInstructionState] = useState<{
+    open: boolean;
+    target: VkTargetItem | null;
+  }>({ open: false, target: null });
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -191,6 +197,7 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
             crosspostTgToVk: t.crosspostTgToVk,
             crosspostVkToTg: t.crosspostVkToTg,
             tgChannelId: t.tgChannelId,
+            storyConfig: t.storyConfig || { enabled: false, resizeMode: 'fit_blur', durationSec: 15 },
             confirmationCode: t.targetType === 'group' ? t.confirmationCode || '' : undefined
           }))
         })
@@ -283,7 +290,7 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-[18px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 via-pink-600 to-sky-600 bg-clip-text text-transparent break-words">
-                  Сообщества и личная страница ВКонтакте (в разработке)
+                  Сообщества и личная страница ВКонтакте
                 </h3>
                 <p className="text-[14px] text-slate-800 font-medium break-words">
                   Выбрано для публикации: {selectedCount} из {targets.length}
@@ -302,13 +309,6 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
 
           {/* Scrollable Body */}
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-left min-w-0">
-            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-orange-300 text-slate-900 text-[14px] font-semibold flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-              <span className="break-words">
-                Интеграция с ВКонтакте находится в разработке: настройка сообществ и публикация могут временно работать нестабильно.
-              </span>
-            </div>
-
             {errorMsg && (
               <div className="p-3.5 rounded-2xl bg-white/80 border border-rose-300 text-rose-900 text-[14px] font-bold flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -349,14 +349,11 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
                     <span>Добавить сообщество вручную (по ссылке или ID)</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenInstruction();
-                      }}
-                      className="text-[14px] font-bold text-sky-700 hover:underline flex items-center gap-1 cursor-pointer"
+                      onClick={() => setInstructionState({ open: true, target: null })}
+                      className="px-3 py-1 rounded-xl bg-white/85 hover:bg-white border border-pink-300 text-[14px] font-bold text-slate-900 flex items-center gap-1 cursor-pointer"
                     >
-                      <BookOpen className="w-4 h-4" />
-                      <span>Как настроить</span>
+                      <BookOpen className="w-4 h-4 text-orange-600" />
+                      <span>Инструкция</span>
                     </button>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2 min-w-0">
@@ -495,12 +492,104 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
                           )}
                         </div>
 
+                        {/* VK Stories auto-publish config (crossposting) */}
+                        {(() => {
+                          const sCfg: VkStoryConfig = target.storyConfig || {
+                            enabled: false,
+                            resizeMode: 'fit_blur',
+                            durationSec: 15
+                          };
+                          return (
+                            <div className="pl-0 sm:pl-8 pt-2 border-t border-pink-200/70 space-y-2 min-w-0">
+                              <label className="flex items-start gap-2 text-[14px] font-semibold text-slate-900 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={sCfg.enabled}
+                                  onChange={(e) =>
+                                    updateLocal(target.id, {
+                                      storyConfig: { ...sCfg, enabled: e.target.checked }
+                                    })
+                                  }
+                                  className="mt-1 w-4 h-4 accent-pink-500 cursor-pointer shrink-0"
+                                />
+                                <span className="break-words">
+                                  Публиковать видео/фото также в Истории ВК (9:16)
+                                </span>
+                              </label>
+                              {sCfg.enabled && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  <div className="min-w-0">
+                                    <label className="block text-[14px] font-bold text-slate-800 mb-1">
+                                      Подгонка формата (9:16)
+                                    </label>
+                                    <GradientSelect
+                                      value={sCfg.resizeMode}
+                                      onChange={(val) =>
+                                        updateLocal(target.id, {
+                                          storyConfig: {
+                                            ...sCfg,
+                                            resizeMode: val as VkStoryResizeMode
+                                          }
+                                        })
+                                      }
+                                      options={[
+                                        { value: 'fit_blur', label: 'По центру + размытый фон' },
+                                        { value: 'fill_crop', label: 'Заполнить экран 9:16' },
+                                        { value: 'fit_bars', label: 'Целиком на светлом фоне' }
+                                      ]}
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <label className="block text-[14px] font-bold text-slate-800 mb-1">
+                                      Длительность истории
+                                    </label>
+                                    <GradientSelect
+                                      value={String(sCfg.durationSec || 15)}
+                                      onChange={(val) =>
+                                        updateLocal(target.id, {
+                                          storyConfig: {
+                                            ...sCfg,
+                                            durationSec: Number(val) || 15
+                                          }
+                                        })
+                                      }
+                                      options={[
+                                        { value: '15', label: 'До 15 сек.' },
+                                        { value: '30', label: 'До 30 сек.' },
+                                        { value: '45', label: 'До 45 сек.' },
+                                        { value: '60', label: 'До 60 сек.' }
+                                      ]}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {isUser && target.crosspostTgToVk && (
+                          <div className="pl-0 sm:pl-8 space-y-1 pt-1 border-t border-pink-200/70 min-w-0">
+                            <label className="block text-[14px] font-bold text-slate-800">
+                              Связанный Telegram-канал (для TG → ВК)
+                            </label>
+                            <input
+                              type="text"
+                              value={target.tgChannelId}
+                              onChange={(e) =>
+                                updateLocal(target.id, { tgChannelId: e.target.value })
+                              }
+                              placeholder="@my_channel или -1001234567890 (пусто = любой ваш канал)"
+                              className="w-full px-3 py-2 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                            />
+                          </div>
+                        )}
+
                         {!isUser && (
                           <div className="pl-0 sm:pl-8 space-y-2.5 pt-1 border-t border-pink-200/70 min-w-0">
-                            {target.crosspostVkToTg && (
+                            {(target.crosspostTgToVk || target.crosspostVkToTg) && (
                               <div className="space-y-1">
                                 <label className="block text-[14px] font-bold text-slate-800">
-                                  Telegram-канал для постов из этого сообщества
+                                  Связанный Telegram-канал (для TG → ВК и ВК → TG)
                                 </label>
                                 <input
                                   type="text"
@@ -508,7 +597,7 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
                                   onChange={(e) =>
                                     updateLocal(target.id, { tgChannelId: e.target.value })
                                   }
-                                  placeholder="@my_channel или числовой ID чата"
+                                  placeholder="@my_channel или -1001234567890 (пусто = любой ваш канал для TG → ВК)"
                                   className="w-full px-3 py-2 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
                                 />
                               </div>
@@ -558,6 +647,16 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
                                 </button>
                               </div>
                             )}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setInstructionState({ open: true, target })}
+                                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 text-white text-[14px] font-bold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <BookOpen className="w-4 h-4 shrink-0" />
+                                <span>Инструкция по настройке</span>
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -675,6 +774,13 @@ export const VkTargetsModal: React.FC<VkTargetsModalProps> = ({
           </div>
         </div>
       </div>
+
+      <VkInstructionModal
+        isOpen={instructionState.open}
+        onClose={() => setInstructionState({ open: false, target: null })}
+        callbackUrl={callbackUrl}
+        target={instructionState.target}
+      />
     </div>,
     document.body
   );

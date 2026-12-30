@@ -10,6 +10,7 @@ import {
   Loader2,
   X
 } from 'lucide-react';
+import { PasswordInput } from '../ui-kit/inputs/PasswordInput';
 
 export interface TelegramLinkedResult {
   telegramId: number;
@@ -236,14 +237,13 @@ export const TelegramIdLinkCard: React.FC<TelegramIdLinkCardProps> = ({
                 <Lock className="w-4 h-4 text-pink-600 shrink-0" />
                 <span>Ваш пароль от личного кабинета</span>
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={4}
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
                 placeholder="Введите ваш пароль"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                inputClassName="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
               />
             </div>
 
@@ -252,14 +252,13 @@ export const TelegramIdLinkCard: React.FC<TelegramIdLinkCardProps> = ({
                 <Lock className="w-4 h-4 text-pink-600 shrink-0" />
                 <span>Повторите пароль от кабинета</span>
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={4}
                 value={confirmPasswordInput}
                 onChange={(e) => setConfirmPasswordInput(e.target.value)}
                 placeholder="Повторите ваш пароль"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
+                inputClassName="w-full px-3.5 py-2.5 rounded-xl bg-white/90 border border-pink-300 text-[14px] text-slate-900 focus:outline-none focus:border-pink-500"
               />
             </div>
           </div>
@@ -279,9 +278,15 @@ export const TelegramIdLinkCard: React.FC<TelegramIdLinkCardProps> = ({
           )}
 
           <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-            <span className="text-[14px] text-slate-700 font-medium break-words">
-              Проверяем уникальность в базе, пароль и живую связь с ботом @IIrkiBot
-            </span>
+            <a
+              href="https://t.me/IIrkiBot/app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2.5 rounded-2xl bg-white/85 hover:bg-white border border-pink-300 text-slate-900 text-[14px] font-bold inline-flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-4 h-4 text-pink-600 shrink-0" />
+              <span>Открыть мини-апп</span>
+            </a>
             <button
               type="submit"
               disabled={submitting}

@@ -17,7 +17,8 @@ import {
   Eye,
   Square,
   Power,
-  Sparkles
+  Sparkles,
+  CalendarDays
 } from 'lucide-react';
 import {
   Scenario,
@@ -32,17 +33,30 @@ import { formatScenarioFormatLabel, ScenarioStoredFormat } from '../../../../uti
 import { getEffectiveScenarioPauseStatus } from '../../../../shared/scenarios/pauseScheduleHelpers';
 import { toBrowserMediaProxyUrl } from '../../../../constants/proTalkStorage';
 import { AcademyHelpButton } from '../../../academy/AcademyHelpModal';
+import { InfopovodHeaderBanner } from '../../infopovods/InfopovodHeaderBanner';
+import type { InfopovodFormInput } from '../../infopovods/useInfopovods';
+import type { InfopovodItem } from '../../../../shared/infopovods/russianHolidaysSeed';
+
+export type ScenarioNavTab = 'list' | 'editor' | 'infopovods' | 'logs';
 
 interface ScenarioTopNavBannerProps {
-  activeTab: 'list' | 'editor' | 'logs';
+  activeTab: ScenarioNavTab;
   scenariosCount: number;
   logsCount: number;
   currentScenario: Scenario | null;
   currentScenarioFormat: 'v2' | 'rich';
   storedFormat?: ScenarioStoredFormat;
   statusMessage: { type: 'success' | 'error'; text: string } | null;
-  onChangeTab: (tab: 'list' | 'editor' | 'logs') => void;
+  onChangeTab: (tab: ScenarioNavTab) => void;
   onClearStatus: () => void;
+  infopovods?: {
+    active: InfopovodItem[];
+    todayIso: string;
+    isLoading: boolean;
+    savingId: string | null;
+    error: string | null;
+    onUpdate: (id: string, patch: Partial<InfopovodFormInput>) => Promise<boolean>;
+  };
 }
 
 export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
@@ -54,7 +68,8 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
   storedFormat,
   statusMessage,
   onChangeTab,
-  onClearStatus
+  onClearStatus,
+  infopovods
 }) => {
   const effectiveFmt = storedFormat || currentScenarioFormat;
   const fmtBadge = effectiveFmt === 'auto' ? 'Авто' : effectiveFmt === 'rich' ? 'Rich' : 'v2';
@@ -73,6 +88,14 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
           }
         ]
       : []),
+    {
+      value: 'infopovods',
+      label:
+        infopovods && infopovods.active.length > 0
+          ? `Инфоповод (${infopovods.active.length})`
+          : 'Инфоповод',
+      icon: <CalendarDays size={16} />
+    },
     {
       value: 'logs',
       label: `История запусков (${logsCount})`,
@@ -101,14 +124,14 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
         <div className="md:hidden w-full">
           <GradientSelect
             value={activeTab}
-            onChange={(val) => onChangeTab(val as 'list' | 'editor' | 'logs')}
+            onChange={(val) => onChangeTab(val as ScenarioNavTab)}
             options={navOptions}
             buttonVariant="vivid"
           />
         </div>
 
         {/* Clean Desktop Switcher */}
-        <div className="hidden md:flex items-center gap-2 shrink-0">
+        <div className="hidden md:flex items-center gap-2 shrink-0 flex-wrap">
           {navOptions.map((opt) => (
             <ResponsiveActionBtn
               key={opt.value}
@@ -120,11 +143,23 @@ export const ScenarioTopNavBanner: React.FC<ScenarioTopNavBannerProps> = ({
                   ? `Конструктор (${fmtBadge})`
                   : opt.label
               }
-              onClick={() => onChangeTab(opt.value as 'list' | 'editor' | 'logs')}
+              onClick={() => onChangeTab(opt.value as ScenarioNavTab)}
             />
           ))}
         </div>
       </div>
+
+      {infopovods && activeTab !== 'infopovods' && (
+        <InfopovodHeaderBanner
+          activeItems={infopovods.active}
+          todayIso={infopovods.todayIso}
+          isLoading={infopovods.isLoading}
+          savingId={infopovods.savingId}
+          error={infopovods.error}
+          onUpdate={infopovods.onUpdate}
+          onOpenManager={() => onChangeTab('infopovods')}
+        />
+      )}
 
       {statusMessage && (
         <div
@@ -164,6 +199,7 @@ interface ScenarioEditorToolbarProps {
   isExecutingWorkflow: boolean;
   isSavingScenario: boolean;
   totalWorkflowCost: number;
+  savedResumeStepsCount?: number;
   onNameChange: (val: string) => void;
   onToggleScenarioEnabled?: () => void;
   onChangeViewMode: (mode: 'canvas' | 'list') => void;
@@ -190,6 +226,7 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
   isExecutingWorkflow,
   isSavingScenario,
   totalWorkflowCost,
+  savedResumeStepsCount = 0,
   onNameChange,
   onToggleScenarioEnabled,
   onChangeViewMode,
@@ -333,6 +370,17 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
                   onClick={onOpenCustomRun}
                 />
               )}
+              {savedResumeStepsCount > 0 && (
+                <ResponsiveActionBtn
+                  variant="vivid"
+                  showLabelFrom="sm"
+                  icon={<Play size={16} />}
+                  label={`Продолжить (${savedResumeStepsCount})`}
+                  title={`Продолжить с места остановки — готовые шаги (${savedResumeStepsCount}) не спишутся повторно`}
+                  disabled={isExecutingWorkflow || Boolean(nameError)}
+                  onClick={onRunScenario}
+                />
+              )}
               <ResponsiveActionBtn
                 variant="outline"
                 showLabelFrom="md"
@@ -363,6 +411,22 @@ export const ScenarioEditorToolbar: React.FC<ScenarioEditorToolbarProps> = ({
           <AcademyHelpButton sectionSlug="automation-scenarios" />
         </div>
       </div>
+
+      {!isExecutingWorkflow && savedResumeStepsCount > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[14px] font-medium text-slate-900 bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 to-sky-100/80 border border-pink-300 rounded-2xl px-3.5 py-2.5">
+          <span className="min-w-0 break-words">
+            Предыдущий запуск прервался — сохранено шагов: <strong>{savedResumeStepsCount}</strong>. Нажмите «Продолжить», чтобы завершить с места остановки без повторного списания.
+          </span>
+          <button
+            type="button"
+            disabled={Boolean(nameError)}
+            onClick={onRunScenario}
+            className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white font-bold text-[14px] cursor-pointer shrink-0 disabled:opacity-60"
+          >
+            Продолжить
+          </button>
+        </div>
+      )}
 
       {pauseInfo.isPaused && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[14px] font-medium text-slate-900 bg-gradient-to-r from-sky-50/90 via-pink-50/90 to-orange-50/90 border border-pink-300 rounded-2xl px-3.5 py-2.5">

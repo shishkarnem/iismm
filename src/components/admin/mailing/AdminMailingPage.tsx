@@ -54,6 +54,8 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
     delayMs: number;
     estimateSummary?: string;
   }>({ open: false, campaign: null, batchSize: 5, delayMs: 1000 });
+  const [activeRunningCampaignId, setActiveRunningCampaignId] = useState<string | null>(null);
+  const actionInFlightRef = React.useRef(false);
 
   const notify = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -117,12 +119,41 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
     }
   }, [currentUser?.id]);
 
+  const loadActiveCampaignState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/mailing/active', { headers: authHeaders });
+      if (!res.ok) return;
+      const data = await res.json();
+      const first = data?.success && Array.isArray(data.activeCampaigns) ? data.activeCampaigns[0] : null;
+      setActiveRunningCampaignId(first?.campaign?.id || null);
+    } catch {
+      // ignore transient poll hiccups
+    }
+  }, [currentUser?.id]);
+
   useEffect(() => {
     loadSmtpConfig();
     loadRecipients('telegram_rich');
     loadRecipients('email_html');
     loadCampaigns();
-  }, [loadSmtpConfig, loadRecipients, loadCampaigns]);
+    void loadActiveCampaignState();
+
+    const onUpdated = () => {
+      void loadActiveCampaignState();
+    };
+    const onModalVis = (e: Event) => {
+      const detail = (e as CustomEvent<{ open?: boolean; source?: string }>).detail;
+      if (detail?.source === 'global' && detail?.open) {
+        setProgressModalState((prev) => ({ ...prev, open: false }));
+      }
+    };
+    window.addEventListener('iismm:mailing-updated', onUpdated);
+    window.addEventListener('iismm:mailing-modal-visibility', onModalVis);
+    return () => {
+      window.removeEventListener('iismm:mailing-updated', onUpdated);
+      window.removeEventListener('iismm:mailing-modal-visibility', onModalVis);
+    };
+  }, [loadSmtpConfig, loadRecipients, loadCampaigns, loadActiveCampaignState]);
 
   const handleLaunchCampaign = async (payload: {
     channel: 'telegram_rich' | 'email_html';
@@ -140,6 +171,11 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
     delayMs: number;
     retryFromCampaignId?: string;
   }) => {
+    if (actionInFlightRef.current) {
+      notify('error', 'Запрос на запуск рассылки уже выполняется. Подождите пару секунд.');
+      return;
+    }
+    actionInFlightRef.current = true;
     try {
       const res = await fetch('/api/admin/mailing/campaigns', {
         method: 'POST',
@@ -155,6 +191,7 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
       }
       const c = data.campaign;
       const estimate = data.loadEstimate;
+      setActiveRunningCampaignId(c.id);
       setProgressModalState({
         open: true,
         campaign: {
@@ -177,27 +214,179 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
           : undefined
       });
       loadCampaigns();
+      window.dispatchEvent(new CustomEvent('iismm:mailing-updated'));
     } catch (err: any) {
       notify('error', err?.message || 'Ошибка запуска рассылки');
+    } finally {
+      actionInFlightRef.current = false;
     }
   };
 
   const handleRetryFailed = async (sourceCampaignId: string) => {
-    const source = campaigns.find((c) => c.id === sourceCampaignId);
-    if (!source) return;
-    await handleLaunchCampaign({
-      channel: source.channel,
-      sourceType: source.sourceType || 'internal',
-      externalBotId: source.externalBotId || undefined,
-      coldListId: source.coldListId || undefined,
-      title: `${source.title || source.subject || 'Рассылка'} (повтор ошибок)`,
-      subject: source.subject,
-      content: source.content,
-      recipientUserIds: [],
-      batchSize: source.batchSize,
-      delayMs: source.delayMs,
-      retryFromCampaignId: source.id
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      const res = await fetch(
+        `/api/admin/mailing/campaigns/${encodeURIComponent(sourceCampaignId)}/retry-failed`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders
+          },
+          body: JSON.stringify({})
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.campaign) {
+        throw new Error(data.error || 'Не удалось запустить повторную отправку по ошибкам');
+      }
+      const c = data.campaign;
+      setActiveRunningCampaignId(c.id);
+      setProgressModalState({
+        open: true,
+        campaign: {
+          id: c.id,
+          channel: c.channel,
+          title: c.title || c.subject || 'Рассылка',
+          status: c.status,
+          batchSize: c.batchSize,
+          delayMs: c.delayMs,
+          totalRecipients: c.totalRecipients,
+          sentCount: c.sentCount,
+          failedCount: c.failedCount,
+          blockedCount: c.blockedCount,
+          deletedCount: c.deletedCount
+        },
+        batchSize: c.batchSize,
+        delayMs: c.delayMs,
+        estimateSummary: `Повторная отправка по ошибкам: сброшено в очередь ${data.resetCount} получателей. Все вложения, кнопки и настройки сохранены.`
+      });
+      loadCampaigns();
+      window.dispatchEvent(new CustomEvent('iismm:mailing-updated'));
+    } catch (err: any) {
+      notify('error', err?.message || 'Ошибка повторной отправки по ошибкам');
+    } finally {
+      actionInFlightRef.current = false;
+    }
+  };
+
+  const handleAppendMissingCampaign = async (camp: MailingCampaignRecord) => {
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      const res = await fetch(
+        `/api/admin/mailing/campaigns/${encodeURIComponent(camp.id)}/append-missing`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders
+          },
+          body: JSON.stringify({ autoStart: true })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Не удалось добавить оставшихся получателей');
+      }
+      notify('success', data.message || `Добавлено получателей: ${data.addedCount || 0}`);
+      const c = data.campaign;
+      if (c && (data.startedWorker || c.status === 'running')) {
+        setActiveRunningCampaignId(c.id);
+        setProgressModalState({
+          open: true,
+          campaign: {
+            id: c.id,
+            channel: c.channel,
+            title: c.title || c.subject || 'Рассылка',
+            status: c.status,
+            batchSize: c.batchSize,
+            delayMs: c.delayMs,
+            totalRecipients: c.totalRecipients,
+            sentCount: c.sentCount,
+            failedCount: c.failedCount,
+            blockedCount: c.blockedCount,
+            deletedCount: c.deletedCount
+          },
+          batchSize: c.batchSize,
+          delayMs: c.delayMs,
+          estimateSummary: data.message
+        });
+      }
+      loadCampaigns();
+      window.dispatchEvent(new CustomEvent('iismm:mailing-updated'));
+    } catch (err: any) {
+      notify('error', err?.message || 'Ошибка добавления оставшихся получателей');
+    } finally {
+      actionInFlightRef.current = false;
+    }
+  };
+
+  const handleOpenActiveCampaign = (camp: ActiveMailingCampaign) => {
+    setProgressModalState({
+      open: true,
+      campaign: camp,
+      batchSize: camp.batchSize,
+      delayMs: camp.delayMs,
+      estimateSummary: 'Активная фоновая рассылка — можно свернуть окно или закрыть браузер.'
     });
+  };
+
+  const handleResumeCampaign = async (camp: ActiveMailingCampaign) => {
+    if (actionInFlightRef.current) return;
+    if (activeRunningCampaignId === camp.id || camp.status === 'running') {
+      handleOpenActiveCampaign(camp);
+      return;
+    }
+    actionInFlightRef.current = true;
+    try {
+      const res = await fetch(
+        `/api/admin/mailing/campaigns/${encodeURIComponent(camp.id)}/resume`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders
+          },
+          body: JSON.stringify({
+            batchSize: camp.batchSize,
+            delayMs: camp.delayMs
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Не удалось возобновить рассылку');
+      }
+      const c = data.campaign || camp;
+      setActiveRunningCampaignId(c.id);
+      setProgressModalState({
+        open: true,
+        campaign: {
+          id: c.id,
+          channel: c.channel,
+          title: c.title || c.subject || 'Рассылка',
+          status: c.status || 'running',
+          batchSize: c.batchSize,
+          delayMs: c.delayMs,
+          totalRecipients: c.totalRecipients,
+          sentCount: c.sentCount,
+          failedCount: c.failedCount,
+          blockedCount: c.blockedCount,
+          deletedCount: c.deletedCount
+        },
+        batchSize: c.batchSize,
+        delayMs: c.delayMs,
+        estimateSummary: 'Рассылка возобновлена в фоне на сервере — можно свернуть окно или закрыть браузер.'
+      });
+      loadCampaigns();
+      window.dispatchEvent(new CustomEvent('iismm:mailing-updated'));
+    } catch (err: any) {
+      notify('error', err?.message || 'Ошибка возобновления рассылки');
+    } finally {
+      actionInFlightRef.current = false;
+    }
   };
 
   const handleRepeatInConstructor = (camp: MailingCampaignRecord) => {
@@ -397,17 +586,13 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
           campaigns={campaigns}
           isLoading={isLoadingCampaigns}
           userId={currentUser?.id}
+          activeRunningCampaignId={activeRunningCampaignId}
           onRefresh={loadCampaigns}
           onRepeatInConstructor={handleRepeatInConstructor}
-          onResumeCampaign={(camp) =>
-            setProgressModalState({
-              open: true,
-              campaign: camp,
-              batchSize: camp.batchSize,
-              delayMs: camp.delayMs
-            })
-          }
+          onResumeCampaign={(camp) => void handleResumeCampaign(camp)}
+          onOpenActiveCampaign={handleOpenActiveCampaign}
           onRetryFailedCampaign={handleRetryFailed}
+          onAppendMissingCampaign={handleAppendMissingCampaign}
           onNotify={notify}
         />
       )}
@@ -416,6 +601,7 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
         isOpen={progressModalState.open}
         campaign={progressModalState.campaign}
         userId={currentUser?.id}
+        modalSource="admin"
         initialBatchSize={progressModalState.batchSize}
         initialDelayMs={progressModalState.delayMs}
         initialEstimateSummary={progressModalState.estimateSummary}
@@ -423,8 +609,13 @@ export const AdminMailingPage: React.FC<AdminMailingPageProps> = ({ currentUser 
           setProgressModalState((prev) => ({ ...prev, open: false }));
           loadCampaigns();
           loadRecipients('telegram_rich');
+          void loadActiveCampaignState();
+          window.dispatchEvent(new CustomEvent('iismm:mailing-updated'));
         }}
-        onCampaignUpdated={loadCampaigns}
+        onCampaignUpdated={() => {
+          loadCampaigns();
+          void loadActiveCampaignState();
+        }}
       />
     </div>
   );

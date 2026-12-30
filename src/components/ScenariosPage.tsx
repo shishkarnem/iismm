@@ -63,6 +63,9 @@ import {
 import { createReplacedStarterNode, StarterTriggerType } from '../shared/scenarios/starterTriggerBuilder';
 import { layoutScenarioGraphParallelAware, repairScenarioGraphIfNeeded, toFiniteCoord } from '../shared/scenarios/scenarioGraphLayoutRepair';
 import { ScenarioPauseModal } from './scenarios/schedule/ScenarioPauseModal';
+import { useInfopovods } from './scenarios/infopovods/useInfopovods';
+import { InfopovodManagerPanel } from './scenarios/infopovods/InfopovodManagerPanel';
+import type { ScenarioNavTab } from './scenarios/views/config/ScenarioEditorHeader';
 
 export { NODE_DEFINITIONS };
 
@@ -80,7 +83,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [logs, setLogs] = useState<ScenarioLog[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'logs'>('list');
+  const [activeTab, setActiveTab] = useState<ScenarioNavTab>('list');
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [currentScenario, setCurrentScenario] = useState<Scenario | null>(null);
@@ -101,6 +104,8 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
     activeUserRole === 'admin' ||
     activeUserRole === 'superadmin';
   const { pricing } = usePricingConfig(activeUserId);
+  const infopovodsState = useInfopovods(activeUserId);
+  const activeInfopovodIds = new Set(infopovodsState.active.map((i) => i.id));
   const costs: ScenarioImageCosts = {
     cost829: pricing.imageModels.func_829,
     cost787: pricing.imageModels.func_787,
@@ -713,6 +718,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         statusMessage={statusMessage}
         onChangeTab={(tab) => setActiveTab(tab)}
         onClearStatus={() => setStatusMessage(null)}
+        infopovods={{ active: infopovodsState.active, todayIso: infopovodsState.todayIso, isLoading: infopovodsState.isLoading, savingId: infopovodsState.savingId, error: infopovodsState.error, onUpdate: infopovodsState.updateItem }}
       />
 
       <IirkaUndoBanner
@@ -747,6 +753,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
             currentScenarioFormat={currentScenarioFormat} storedFormat={storedScenarioFormat} isRssScenario={isRssScenario}
             nameError={nameError} isCheckingName={isCheckingName} editorViewMode={editorViewMode}
             isExecutingWorkflow={isExecutingWorkflow} isSavingScenario={isSavingScenario} totalWorkflowCost={totalWorkflowCost}
+            savedResumeStepsCount={currentScenario.lastStatus === 'failed' && currentScenario.lastRunAt && Date.now() - Date.parse(currentScenario.lastRunAt) < 86400000 ? Object.values(dbTestResults || {}).filter((r: any) => r?.mode === 'full' && r?.output && !r?.output?.skippedNoNewItems && r?.testedAt && Date.now() - Date.parse(r.testedAt) < 86400000).length : 0}
             onNameChange={handleScenarioNameChange}
             onToggleScenarioEnabled={() => void handleToggleScenarioEnabled(currentScenario)}
             onChangeViewMode={setEditorViewMode}
@@ -814,9 +821,16 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
         </div>
       )}
 
-      {activeTab === 'logs' && (
-        <ScenarioLogsTab logs={logs} onRefresh={fetchScenariosAndLogs} />
+      {activeTab === 'infopovods' && (
+        <InfopovodManagerPanel
+          items={infopovodsState.items} activeIds={activeInfopovodIds} todayIso={infopovodsState.todayIso}
+          nativeAdNoCtaEnabled={infopovodsState.nativeAdNoCtaEnabled} onToggleNativeAd={infopovodsState.updateNativeAdSetting}
+          isLoading={infopovodsState.isLoading} isSaving={infopovodsState.isSaving} savingId={infopovodsState.savingId}
+          error={infopovodsState.error} onClearError={() => infopovodsState.setError(null)} onRefresh={infopovodsState.refresh}
+          onCreate={infopovodsState.createItem} onUpdate={infopovodsState.updateItem} onDelete={infopovodsState.deleteItem} onResetDefaults={infopovodsState.resetDefaults}
+        />
       )}
+      {activeTab === 'logs' && <ScenarioLogsTab logs={logs} onRefresh={fetchScenariosAndLogs} />}
 
       <ScenarioCreateModal
         isOpen={isCreateModalOpen}
@@ -936,29 +950,17 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       />
 
       <ScenarioConnectModal
-        isOpen={edgesCtrl.isConnectModalOpen}
-        sourceNodeId={edgesCtrl.connectingSourceNodeId}
-        initialBranch={edgesCtrl.connectingBranch}
-        nodes={currentScenario?.nodes || []}
-        onClose={() => {
-          edgesCtrl.setIsConnectModalOpen(false);
-          edgesCtrl.setConnectingSourceNodeId(null);
-          edgesCtrl.setConnectingBranch(undefined);
-        }}
+        isOpen={edgesCtrl.isConnectModalOpen} sourceNodeId={edgesCtrl.connectingSourceNodeId}
+        initialBranch={edgesCtrl.connectingBranch} nodes={currentScenario?.nodes || []}
+        onClose={() => { edgesCtrl.setIsConnectModalOpen(false); edgesCtrl.setConnectingSourceNodeId(null); edgesCtrl.setConnectingBranch(undefined); }}
         onConnect={edgesCtrl.handleConnectNodes}
       />
 
       <ScenarioHelpModal helpPopup={helpPopup} onClose={() => setHelpPopup(null)} />
-
       <ScenarioDeleteConfirmModal
-        scenarioToDelete={scenarioToDelete}
-        blockToDeleteNode={blockToDeleteNode}
-        onCancel={() => {
-          setScenarioToDelete(null);
-          setBlockToDeleteId(null);
-        }}
-        onConfirmScenario={confirmDeleteScenario}
-        onConfirmBlock={confirmDeleteNode}
+        scenarioToDelete={scenarioToDelete} blockToDeleteNode={blockToDeleteNode}
+        onCancel={() => { setScenarioToDelete(null); setBlockToDeleteId(null); }}
+        onConfirmScenario={confirmDeleteScenario} onConfirmBlock={confirmDeleteNode}
       />
 
       <ScenarioImageBuilderBridge
@@ -975,8 +977,7 @@ export const ScenariosPage: React.FC<ScenariosPageProps> = ({
       />
 
       <ScenarioPauseModal
-        target={pauseModalScenario}
-        isSubmitting={Boolean(pauseModalScenario && togglingScenarioId === pauseModalScenario.id)}
+        target={pauseModalScenario} isSubmitting={Boolean(pauseModalScenario && togglingScenarioId === pauseModalScenario.id)}
         onClose={() => setPauseModalScenario(null)}
         onConfirmPause={async (id, payload) => { await handlePauseScenario(id, payload); }}
         onConfirmResume={async (id) => { await handleResumeScenario(id); }}

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   ExternalLink,
   Film,
@@ -22,6 +21,7 @@ export interface VkPostEditorTabProps {
   userId: string;
   initialText?: string;
   initialMediaUrls?: string[];
+  initialMediaItems?: Array<{ url?: string; posterUrl?: string; type?: string }>;
   onOpenImageBuilderWithRef?: (params: {
     permanentUrl: string;
     modelId: string;
@@ -29,8 +29,21 @@ export interface VkPostEditorTabProps {
   }) => void;
 }
 
-function guessKind(url: string): 'photo' | 'video' | 'doc' {
-  const clean = url.split('?')[0].split('#')[0].toLowerCase();
+function guessKind(
+  url: string,
+  mediaItems?: Array<{ url?: string; posterUrl?: string; type?: string }>
+): 'photo' | 'video' | 'doc' {
+  const cleanUrl = String(url || '').trim();
+  const metaMatch = (mediaItems || []).find(
+    (m) => String(m?.url || '').trim() === cleanUrl || String(m?.posterUrl || '').trim() === cleanUrl
+  );
+  if (metaMatch?.type) {
+    const t = String(metaMatch.type).toLowerCase();
+    if (t === 'video' || t === 'animation') return 'video';
+    if (t === 'photo' || t === 'image') return 'photo';
+    if (t === 'document' || t === 'doc') return 'doc';
+  }
+  const clean = cleanUrl.split('?')[0].split('#')[0].toLowerCase();
   if (/\.(mp4|mov|webm|mkv|avi|m4v)$/.test(clean)) return 'video';
   if (/\.(jpg|jpeg|png|webp|gif|bmp)$/.test(clean)) return 'photo';
   return 'doc';
@@ -40,6 +53,7 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
   userId,
   initialText = '',
   initialMediaUrls = [],
+  initialMediaItems = [],
   onOpenImageBuilderWithRef
 }) => {
   const [vkText, setVkText] = useState('');
@@ -72,10 +86,12 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data?.ok) return;
-      setConnected(Boolean(data.connected));
-      const list: VkTargetItem[] = Array.isArray(data.targets) ? data.targets : [];
-      setTargets(list);
-      setSelectedTargetIds(list.filter((t) => t.isSelected).map((t) => t.id));
+      const ownList: VkTargetItem[] = Array.isArray(data.targets) ? data.targets : [];
+      const teamList: VkTargetItem[] = Array.isArray(data.teamTargets) ? data.teamTargets : ownList;
+      const effectiveList = teamList.length > 0 ? teamList : ownList;
+      setConnected(Boolean(data.connected) || effectiveList.length > 0);
+      setTargets(effectiveList);
+      setSelectedTargetIds(effectiveList.filter((t) => t.isSelected && t.isOwn !== false).map((t) => t.id));
     } catch {
       // silent
     }
@@ -94,11 +110,11 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
         initialMediaUrls.slice(0, 10).map((url, idx) => ({
           id: `init_${idx}_${Date.now()}`,
           url,
-          kind: guessKind(url)
+          kind: guessKind(url, initialMediaItems)
         }))
       );
     }
-  }, [initialText, initialMediaUrls]);
+  }, [initialText, initialMediaUrls, initialMediaItems]);
 
   const handleCleanFromTelegram = async () => {
     setCleaning(true);
@@ -107,12 +123,42 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
       const res = await fetch('/api/vk/media/sanitize-text', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: initialText || vkText })
+        body: JSON.stringify({
+          text: initialText || vkText,
+          mediaUrls: attachments.map((a) => a.url)
+        })
       });
       const data = await res.json();
       if (!res.ok || !data?.ok) throw new Error(data?.error || 'Не удалось очистить разметку');
       setVkText(data.text || '');
-      setNoticeMsg('Разметка Telegram/HTML/Markdown успешно очищена под стену ВКонтакте.');
+
+      const extracted: string[] = Array.isArray(data.mediaUrls) ? data.mediaUrls : [];
+      let addedCount = 0;
+      if (extracted.length > 0) {
+        setAttachments((prev) => {
+          const existing = new Set(prev.map((a) => a.url));
+          const additions: VkPreviewAttachment[] = [];
+          for (const url of extracted) {
+            if (prev.length + additions.length >= 10) break;
+            if (!existing.has(url)) {
+              existing.add(url);
+              additions.push({
+                id: `ext_${Date.now()}_${additions.length}_${Math.random().toString(36).slice(2, 6)}`,
+                url,
+                kind: guessKind(url)
+              });
+            }
+          }
+          addedCount = additions.length;
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      }
+
+      setNoticeMsg(
+        addedCount > 0
+          ? `Разметка очищена под ВКонтакте. Из текста автоматически добавлено вложений: ${addedCount}.`
+          : 'Разметка Telegram/HTML/Markdown успешно очищена под стену ВКонтакте.'
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка очистки разметки');
     } finally {
@@ -216,10 +262,17 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
       const data = await res.json();
       if (!res.ok || !data?.ok) throw new Error(data?.error || 'Ошибка публикации во ВКонтакте');
       setResults(Array.isArray(data.results) ? data.results : []);
-      if (data.succeeded > 0 && data.failed === 0) {
+      const deferredCount = Number(data.deferred || 0);
+      if (data.succeeded > 0 && deferredCount === 0 && data.failed === 0) {
         setNoticeMsg(`Опубликовано на ${data.succeeded} площадок ВКонтакте!`);
-      } else if (data.succeeded > 0) {
-        setNoticeMsg(`Опубликовано: ${data.succeeded}, с ошибкой: ${data.failed}.`);
+      } else if (deferredCount > 0 && data.failed === 0) {
+        setNoticeMsg(
+          `Опубликовано: ${data.succeeded}. Перенесено из-за лимитов ВК: ${deferredCount} (уведомление отправлено в личные сообщения Telegram).`
+        );
+      } else if (data.succeeded > 0 || deferredCount > 0) {
+        setNoticeMsg(
+          `Опубликовано: ${data.succeeded}, перенесено по лимитам: ${deferredCount}, с ошибкой: ${data.failed}.`
+        );
       } else {
         setErrorMsg('Публикация не выполнена. Проверьте подробности ниже.');
       }
@@ -234,10 +287,10 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
 
   return (
     <div className="space-y-4 min-w-0">
-      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-orange-300 text-slate-900 text-[14px] font-semibold flex items-start gap-2">
-        <AlertCircle className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+      <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/85 via-pink-100/85 to-orange-100/85 border border-pink-300 text-slate-900 text-[14px] font-semibold flex items-start gap-2">
+        <Sparkles className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
         <span className="break-words">
-          Режим конструктора ВКонтакте (в разработке): функции ещё настраиваются и могут временно работать нестабильно. Лимиты: до 16 350 символов, до 10 вложений (берутся первые 10), видео до 1 ГБ.
+          Лимиты ВКонтакте: до 16 350 символов, до 10 вложений (берутся первые 10), видео до 1 ГБ.
         </span>
       </div>
 
@@ -450,18 +503,23 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
                   <div className="flex flex-wrap gap-2">
                     {targets.map((t) => {
                       const active = selectedTargetIds.includes(t.id);
+                      const typeLabel = t.targetType === 'group' ? 'сообщество' : 'личная';
+                      const ownerTag =
+                        t.isOwn === false
+                          ? ` · команда${t.ownerName ? `: ${t.ownerName}` : ''}`
+                          : '';
                       return (
                         <button
                           key={t.id}
                           type="button"
                           onClick={() => toggleTarget(t.id)}
-                          className={`px-3 py-1.5 rounded-xl border text-[14px] font-bold cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-xl border text-[14px] font-bold cursor-pointer text-left break-words ${
                             active
                               ? 'bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white border-pink-400'
                               : 'bg-white/80 text-slate-900 border-pink-300'
                           }`}
                         >
-                          {t.name}
+                          {t.name} ({typeLabel}{ownerTag})
                         </button>
                       );
                     })}
@@ -476,7 +534,7 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
                 className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 disabled:opacity-55 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
               >
                 {publishing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
-                <span>Опубликовать во ВКонтакте (в разработке)</span>
+                <span>Опубликовать во ВКонтакте</span>
               </button>
 
               {results.length > 0 && (
@@ -491,7 +549,14 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span>{r.name}: {r.ok ? 'опубликовано' : r.error || 'ошибка'}</span>
+                        <span className="break-words">
+                          {r.name}:{' '}
+                          {r.deferred
+                            ? `перенесено на ${r.deferredUntilLabel || 'следующее окно'} — ${r.deferredReason || 'лимит ВКонтакте'} (оповещение отправлено в личку Telegram)`
+                            : r.ok
+                            ? 'опубликовано'
+                            : r.error || 'ошибка'}
+                        </span>
                         {r.postUrl && (
                           <a
                             href={r.postUrl}
@@ -533,7 +598,7 @@ export const VkPostEditorTab: React.FC<VkPostEditorTabProps> = ({
             className="w-full px-6 py-3 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 disabled:opacity-55 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
           >
             {publishing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
-            <span>Опубликовать во ВКонтакте (в разработке)</span>
+            <span>Опубликовать во ВКонтакте</span>
           </button>
         </div>
       </div>

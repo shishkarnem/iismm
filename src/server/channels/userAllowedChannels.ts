@@ -42,8 +42,11 @@ export function getUserAllowedChannelsFromDb(rawUserId?: string): Channel[] {
   if (pgRows.length === 0) return [];
 
   const allDbChannels = pgRows.map(mapPgRowToChannel);
-  if (!rawUserId || !String(rawUserId).trim()) {
+  if (rawUserId === undefined) {
     return allDbChannels;
+  }
+  if (!String(rawUserId).trim()) {
+    return [];
   }
 
   const canonicalUserId = normalizeUserId(rawUserId);

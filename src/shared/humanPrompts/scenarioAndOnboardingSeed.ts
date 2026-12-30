@@ -705,7 +705,7 @@ export const SCENARIO_HUMAN_TEMPLATES: GenerationTemplateItem[] = [
       v2LayoutPreset: 'standup_monologue_v2',
       functionMode: 'func_829',
       maxChars: 900,
-      rssUrls: ['https://www.anekdot.ru/rss/export_top.xml'],
+      rssUrls: ['https://www.anekdot.ru/rss/export_j.xml'],
       rssTriggerMode: 'on_update',
       rssItemsCount: 1,
       rssDigestCombine: false

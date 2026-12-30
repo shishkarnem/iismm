@@ -5,7 +5,7 @@ import type { BlogPostComment, BlogPostData } from '../PostCardRenderer';
 import AudioField from '../AudioField';
 import GradientAudioPlayer from '../GradientAudioPlayer';
 import { getOrCreateGuestUser, updateGuestUserName } from '../../utils/guestUser';
-import { toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
+import { BRAND_ASSETS, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface PostCardCommentsSectionProps {
   post: BlogPostData;
@@ -72,8 +72,11 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
     try {
       const res = await fetch(`/api/blog/comments/${encodeURIComponent(commentId)}/like`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ delta })
+        headers: {
+          'Content-Type': 'application/json',
+          ...(currentUser?.id ? { 'x-user-id': String(currentUser.id) } : {})
+        },
+        body: JSON.stringify({ delta, userId: currentUser?.id ? String(currentUser.id) : undefined })
       });
       const data = await res.json();
       if (data?.success && typeof data.likesCount === 'number') {
@@ -430,18 +433,18 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                             <img
                               src={toBrowserMediaProxyUrl(comment.authorAvatar) || comment.authorAvatar}
                               alt={comment.authorName}
+                              referrerPolicy="no-referrer"
                               className="w-7 h-7 rounded-full object-cover border border-pink-300 cursor-pointer"
                               onClick={() => handleCommentAuthor(comment)}
                             />
                           ) : (
-                            <div
+                            <img
+                              src={toBrowserMediaProxyUrl(BRAND_ASSETS.defaultMascotAvatar) || BRAND_ASSETS.defaultMascotAvatar}
+                              alt={comment.authorName || 'Пользователь'}
+                              referrerPolicy="no-referrer"
                               onClick={() => handleCommentAuthor(comment)}
-                              className="w-7 h-7 rounded-full bg-gradient-to-r from-sky-300 via-pink-300 to-orange-300 flex items-center justify-center text-white text-[14px] font-bold cursor-pointer"
-                            >
-                              {comment.authorName
-                                ? comment.authorName.charAt(0).toUpperCase()
-                                : 'П'}
-                            </div>
+                              className="w-7 h-7 rounded-full object-cover border border-pink-300 cursor-pointer"
+                            />
                           )}
                           <button
                             type="button"
@@ -530,18 +533,18 @@ export const PostCardCommentsSection: React.FC<PostCardCommentsSectionProps> = (
                                   <img
                                     src={toBrowserMediaProxyUrl(reply.authorAvatar) || reply.authorAvatar}
                                     alt={reply.authorName}
+                                    referrerPolicy="no-referrer"
                                     className="w-6 h-6 rounded-full object-cover border border-pink-300 cursor-pointer"
                                     onClick={() => handleCommentAuthor(reply)}
                                   />
                                 ) : (
-                                  <div
+                                  <img
+                                    src={toBrowserMediaProxyUrl(BRAND_ASSETS.defaultMascotAvatar) || BRAND_ASSETS.defaultMascotAvatar}
+                                    alt={reply.authorName || 'Пользователь'}
+                                    referrerPolicy="no-referrer"
                                     onClick={() => handleCommentAuthor(reply)}
-                                    className="w-6 h-6 rounded-full bg-gradient-to-r from-pink-300 via-orange-300 to-sky-300 flex items-center justify-center text-white text-[14px] font-bold cursor-pointer"
-                                  >
-                                    {reply.authorName
-                                      ? reply.authorName.charAt(0).toUpperCase()
-                                      : 'П'}
-                                  </div>
+                                    className="w-6 h-6 rounded-full object-cover border border-pink-300 cursor-pointer"
+                                  />
                                 )}
                                 <button
                                   type="button"

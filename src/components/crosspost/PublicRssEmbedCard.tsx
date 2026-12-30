@@ -33,6 +33,7 @@ export const PublicRssEmbedCard: React.FC<PublicRssEmbedCardProps> = ({ channels
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const rssXmlUrl = `${origin}/rss/channel/${encodeURIComponent(cleanChannelKey)}.xml`;
+  const dzenRssUrl = `${origin}/rss/dzen/${encodeURIComponent(cleanChannelKey)}.xml`;
   const rssJsonUrl = `${origin}/api/public/rss/${encodeURIComponent(cleanChannelKey)}`;
   const embedUrl = `${origin}/embed/channel/${encodeURIComponent(cleanChannelKey)}?limit=6`;
 
@@ -165,6 +166,23 @@ export const PublicRssEmbedCard: React.FC<PublicRssEmbedCardProps> = ({ channels
                 icon={copiedId === 'rss_json' ? <Check size={15} /> : <Copy size={15} />}
                 label={copiedId === 'rss_json' ? 'Скопировано' : 'Копировать JSON'}
                 onClick={() => handleCopy(rssJsonUrl, 'rss_json')}
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={dzenRssUrl}
+                aria-label="Ссылка на RSS для Студии Дзена"
+                className="flex-1 min-w-0 bg-gradient-to-r from-sky-50/80 via-pink-50/80 to-orange-50/80 border border-orange-300 rounded-xl px-3.5 py-2 font-mono text-[14px] text-slate-900"
+              />
+              <ResponsiveActionBtn
+                variant="vivid"
+                alwaysShowLabel
+                icon={copiedId === 'rss_dzen' ? <Check size={15} /> : <Copy size={15} />}
+                label={copiedId === 'rss_dzen' ? 'Скопировано' : 'RSS для Дзена'}
+                onClick={() => handleCopy(dzenRssUrl, 'rss_dzen')}
               />
             </div>
           </div>

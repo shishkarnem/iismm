@@ -128,7 +128,7 @@ export function getSubscriptionsFromPg(followerId: string): any[] {
         targetId: v[0],
         targetName: cleanAuthorName(v[1]),
         targetUsername: v[2],
-        targetAvatar: isDefaultBrandAvatarUrl(rawAvatar) ? '' : rawAvatar,
+        targetAvatar: isDefaultBrandAvatarUrl(rawAvatar) ? BRAND_ASSETS.defaultMascotAvatar : rawAvatar,
         createdAt: v[4]
       };
     });
@@ -176,7 +176,7 @@ export function searchUsersInPg(query: string): any[] {
           name: fullName,
           username: cleanUser ? `@${cleanUser}` : `@user_${String(v[0]).slice(-4)}`,
           email: v[5] ? String(v[5]) : '',
-          avatar: cleanPhoto || (String(v[0]).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : ''),
+          avatar: cleanPhoto || (String(v[0]).startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.defaultMascotAvatar),
           role: v[7] || 'user'
         };
       });
@@ -267,7 +267,7 @@ export function getAuthorsCatalogFromPg(options: {
         const avatar =
           cleanUserAvatar ||
           cleanPhoto ||
-          (idStr.startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : '');
+          (idStr.startsWith('169262990') ? BRAND_ASSETS.ownerAvatar : BRAND_ASSETS.defaultMascotAvatar);
         const posts = (postCounts[idStr] || 0) + (tgStr ? postCounts[tgStr] || 0 : 0);
         const subs = (subCounts[idStr] || 0) + (tgStr ? subCounts[tgStr] || 0 : 0);
         const isSubscribed = mySubTargets.includes(idStr) || (tgStr ? mySubTargets.includes(tgStr) : false);

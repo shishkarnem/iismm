@@ -24,6 +24,7 @@ export interface PostStyleMetaPayload {
   markdownContent?: string;
   coverImageUrl?: string;
   mediaItems?: PostStyleMetaMediaItem[];
+  teamVisibility?: 'personal' | 'team';
 }
 
 function normalizeStyleMediaItems(raw: any): PostStyleMetaMediaItem[] | undefined {
@@ -93,7 +94,14 @@ export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | un
     ...(rawSuppressRss !== undefined ? { suppressRawFromRss: Boolean(rawSuppressRss) } : {}),
     ...(mdContent ? { markdownContent: mdContent } : {}),
     ...(coverUrl ? { coverImageUrl: coverUrl } : {}),
-    ...(mediaItems ? { mediaItems } : {})
+    ...(mediaItems ? { mediaItems } : {}),
+    ...(
+      (nested.teamVisibility ?? src.teamVisibility ?? parsedJson.teamVisibility) === 'personal'
+        ? { teamVisibility: 'personal' as const }
+        : (nested.teamVisibility ?? src.teamVisibility ?? parsedJson.teamVisibility) === 'team'
+        ? { teamVisibility: 'team' as const }
+        : {}
+    )
   };
 
   if (
@@ -107,6 +115,7 @@ export function extractStyleMetaFromPayload(src: any): PostStyleMetaPayload | un
     !merged.markdownContent &&
     !merged.coverImageUrl &&
     !merged.mediaItems &&
+    !merged.teamVisibility &&
     merged.publishToRss === undefined &&
     merged.suppressRawFromRss === undefined
   ) {

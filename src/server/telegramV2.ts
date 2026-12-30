@@ -894,11 +894,33 @@ export async function sendV2TelegramMessage(
         lastMessageId = sentMsgId || lastMessageId;
         successChannels.push(channel);
       } else {
-        const errorDesc = resultData?.description?.includes('bot is not a member')
-          ? `Бот не является администратором канала ${channel}. Добавьте бота @${
-              botConfig.botUsername?.replace(/^@/, '') || 'IIrkiBot'
-            } в канал с правами публикации.`
-          : resultData?.description || 'Ошибка отправки в Telegram';
+        const rawDesc = String(resultData?.description || '');
+        const lowerDesc = rawDesc.toLowerCase();
+        const isPrivateUserChat = /^\d+$/.test(String(channel).trim());
+        const errorDesc =
+          isPrivateUserChat &&
+          (lowerDesc.includes('bot was blocked by the user') ||
+            lowerDesc.includes('bot was blocked') ||
+            lowerDesc.includes("bot can't initiate conversation with a user") ||
+            lowerDesc.includes("can't initiate conversation"))
+            ? `Пользователь ${channel} заблокировал бота (${rawDesc}).`
+            : isPrivateUserChat &&
+              (lowerDesc.includes('user is deactivated') ||
+                lowerDesc.includes('input_user_deactivated'))
+            ? `Аккаунт пользователя ${channel} удалён или деактивирован (${rawDesc}).`
+            : isPrivateUserChat &&
+              (lowerDesc.includes('chat not found') ||
+                lowerDesc.includes('peer_id_invalid') ||
+                lowerDesc.includes('user not found'))
+            ? `Чат с пользователем ${channel} не найден (${rawDesc}).`
+            : !isPrivateUserChat &&
+              (lowerDesc.includes('bot is not a member') ||
+                lowerDesc.includes('bot was kicked') ||
+                lowerDesc.includes('not enough rights'))
+            ? `Бот не является администратором канала ${channel}. Добавьте бота @${
+                botConfig.botUsername?.replace(/^@/, '') || 'IIrkiBot'
+              } в канал с правами публикации.`
+            : rawDesc || 'Ошибка отправки в Telegram';
         channelErrMsg = errorDesc;
         errors.push(`Ошибка для ${channel}: ${errorDesc}`);
       }

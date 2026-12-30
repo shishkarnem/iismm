@@ -293,8 +293,8 @@ export const EmailHtmlMailingConstructor: React.FC<EmailHtmlMailingConstructorPr
         subject: subject.trim(),
         content: fullEmailHtml,
         recipientUserIds: selectedRecipientIds,
-        batchSize: Math.max(1, Math.min(20, Number(batchSize) || 3)),
-        delayMs: Math.max(500, Math.min(20000, Number(delayMs) || 2000))
+        batchSize: Math.max(1, Math.min(100, Number(batchSize) || 3)),
+        delayMs: Math.max(200, Math.min(90000, Number(delayMs) || 2000))
       });
     } finally {
       setIsLaunching(false);
@@ -653,12 +653,12 @@ export const EmailHtmlMailingConstructor: React.FC<EmailHtmlMailingConstructorPr
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[14px] font-bold text-slate-800 mb-1">
-                    Писем в пакете (1–20)
+                    Писем в пакете (1–100)
                   </label>
                   <input
                     type="number"
                     min={1}
-                    max={20}
+                    max={100}
                     value={batchSize}
                     onChange={(e) => setBatchSize(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-white/90 border border-pink-300 text-[14px] font-bold text-slate-900 focus:outline-none"
@@ -666,12 +666,12 @@ export const EmailHtmlMailingConstructor: React.FC<EmailHtmlMailingConstructorPr
                 </div>
                 <div>
                   <label className="block text-[14px] font-bold text-slate-800 mb-1">
-                    Пауза между пакетами (мс)
+                    Пауза между пакетами (мс, до 90 000)
                   </label>
                   <input
                     type="number"
-                    min={500}
-                    max={20000}
+                    min={200}
+                    max={90000}
                     step={200}
                     value={delayMs}
                     onChange={(e) => setDelayMs(e.target.value)}

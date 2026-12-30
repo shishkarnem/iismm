@@ -328,13 +328,23 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
   };
 
   const useSourceRefsEnabled = config.useSourceImageReferences !== false;
+  const maxRefsForActiveModel =
+    activeFn === 'func_791'
+      ? 16
+      : activeFn === 'func_829'
+      ? 14
+      : activeFn === 'func_818' || activeFn === 'func_826'
+      ? 10
+      : activeFn === 'func_787'
+      ? 4
+      : 0;
   const effectiveSourceRefsPreview = Array.from(
     new Set([
       ...(Array.isArray(lastOutput?.referenceUrlsUsed) ? lastOutput!.referenceUrlsUsed : []),
       ...sourcePreviewUrls
     ].map((u) => String(u || '').trim()).filter(Boolean))
-  ).slice(0, activeFn === 'func_829' ? 14 : 10);
-  const refsSupportedByModel = activeFn !== 'func_621';
+  ).slice(0, maxRefsForActiveModel);
+  const refsSupportedByModel = maxRefsForActiveModel > 0;
   const censorshipFallbackMode: CensorshipFallbackMode =
     config.censorshipFallbackMode === 'retry_safe_787' ||
     config.censorshipFallbackMode === 'continue_without_image'
@@ -359,7 +369,7 @@ export const ScenarioImageNodeConfig: React.FC<ScenarioImageNodeConfigProps> = (
             </span>
             <span className="text-[14px] text-slate-700 block leading-snug mt-0.5">
               {refsSupportedByModel
-                ? 'Поддерживается выбранной моделью (829 🍌🍌🍌 — до 14 фото, 826 Flux и 818 Muse — до 10, 791 GPT — до 16, 787 Free — до 4).'
+                ? `В сериях и каруселях прошлые сгенерированные кадры также автоматически передаются как референсы до лимита модели (текущая модель — до ${maxRefsForActiveModel} шт.; 791 GPT — до 16, 829 🍌🍌🍌 — до 14, 826 Flux и 818 Muse — до 10, 787 Free — до 4).`
                 : 'Для модели 621 Grok референсы не поддерживаются — переключитесь на 829 🍌🍌🍌, 826 Flux, 818 Muse, 791 GPT или 787 Free.'}
             </span>
           </span>

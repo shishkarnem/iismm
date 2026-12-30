@@ -9,6 +9,7 @@ import {
   User as UserIcon,
   Users
 } from 'lucide-react';
+import { normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../../constants/proTalkStorage';
 
 export interface VkPreviewAttachment {
   id: string;
@@ -47,6 +48,9 @@ export const VkWallPreviewCard: React.FC<VkWallPreviewCardProps> = ({
   autoConvertSquare
 }) => {
   const [carouselIdx, setCarouselIdx] = useState(0);
+  const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
+  const markBroken = (url: string) =>
+    setBrokenUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
 
   const visualItems = attachments.filter((a) => a.kind === 'photo' || a.kind === 'video').slice(0, 10);
   const docItems = attachments.filter((a) => a.kind === 'doc').slice(0, 10);
@@ -86,7 +90,7 @@ export const VkWallPreviewCard: React.FC<VkWallPreviewCardProps> = ({
                 {authorName || 'Стена ВКонтакте'}
               </div>
               <div className="text-[14px] text-slate-700">
-                Предпросмотр ВКонтакте (в разработке) · {layoutMode === 'carousel' ? 'Карусель' : 'Сетка'}
+                Предпросмотр ВКонтакте · {layoutMode === 'carousel' ? 'Карусель' : 'Сетка'}
               </div>
             </div>
           </div>
@@ -120,25 +124,42 @@ export const VkWallPreviewCard: React.FC<VkWallPreviewCardProps> = ({
         {visualItems.length > 0 && layoutMode === 'carousel' && currentVisual && (
           <div className="relative rounded-2xl overflow-hidden bg-white/65 border border-pink-300">
             {currentVisual.kind === 'photo' ? (
-              <img
-                src={currentVisual.url}
-                alt="Вложение ВКонтакте"
-                className="w-auto h-auto max-w-full max-h-[65vh] object-contain mx-auto block bg-white/60"
-              />
-            ) : (
-              <div className="p-5 min-h-[180px] flex flex-col items-center justify-center gap-2 text-center bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
-                <Film className="w-10 h-10 text-pink-600" />
-                <div className="text-[15px] font-extrabold text-slate-900 break-words">
-                  {sharedVideoTitle || 'Видео из ИИSMM'}
+              brokenUrls[currentVisual.url] ? (
+                <div className="p-5 min-h-[160px] flex flex-col items-center justify-center gap-2 text-center bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
+                  <AlertCircle className="w-8 h-8 text-rose-500" />
+                  <div className="text-[14px] font-bold text-slate-900 break-words">
+                    Не удалось загрузить изображение (возможна истекшая временная ссылка)
+                  </div>
                 </div>
-                {sharedVideoDescription && (
-                  <p className="text-[14px] text-slate-700 line-clamp-2 max-w-md break-words">
-                    {sharedVideoDescription}
-                  </p>
-                )}
-                <span className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold">
-                  {getVideoBadge(currentVisual)}
-                </span>
+              ) : (
+                <img
+                  src={normalizeProTalkMediaUrl(currentVisual.url) || currentVisual.url}
+                  alt="Вложение ВКонтакте"
+                  onError={() => markBroken(currentVisual.url)}
+                  className="w-auto h-auto max-w-full max-h-[65vh] object-contain mx-auto block bg-white/60"
+                />
+              )
+            ) : (
+              <div className="bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
+                <video
+                  src={toBrowserMediaProxyUrl(currentVisual.url)}
+                  controls
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-auto max-h-[65vh] object-contain mx-auto block"
+                />
+                <div className="p-3 flex flex-wrap items-center justify-between gap-2 border-t border-pink-200/80">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Film className="w-5 h-5 text-pink-600 shrink-0" />
+                    <span className="text-[14px] font-extrabold text-slate-900 break-words">
+                      {sharedVideoTitle || 'Видео из ИИSMM'}
+                    </span>
+                  </div>
+                  <span className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold shrink-0">
+                    {getVideoBadge(currentVisual)}
+                  </span>
+                </div>
               </div>
             )}
 
@@ -176,20 +197,39 @@ export const VkWallPreviewCard: React.FC<VkWallPreviewCardProps> = ({
                 className="rounded-2xl overflow-hidden bg-white/70 border border-pink-300 min-w-0"
               >
                 {att.kind === 'photo' ? (
-                  <img
-                    src={att.url}
-                    alt="Вложение"
-                    className="w-full h-auto max-h-[460px] object-contain mx-auto block bg-white/60"
-                  />
+                  brokenUrls[att.url] ? (
+                    <div className="min-h-[140px] p-3 flex flex-col items-center justify-center gap-1.5 text-center bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
+                      <AlertCircle className="w-6 h-6 text-rose-500 shrink-0" />
+                      <span className="text-[14px] font-bold text-slate-800 break-words">
+                        Изображение недоступно
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={normalizeProTalkMediaUrl(att.url) || att.url}
+                      alt="Вложение"
+                      onError={() => markBroken(att.url)}
+                      className="w-full h-auto max-h-[460px] object-contain mx-auto block bg-white/60"
+                    />
+                  )
                 ) : (
-                  <div className="min-h-[160px] p-3 flex flex-col items-center justify-center gap-1.5 text-center bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
-                    <Film className="w-7 h-7 text-pink-600 shrink-0" />
-                    <span className="text-[14px] font-bold text-slate-900 line-clamp-1 break-words">
-                      {sharedVideoTitle || 'Видео'}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold">
-                      {getVideoBadge(att)}
-                    </span>
+                  <div className="bg-gradient-to-br from-sky-100/80 via-pink-100/80 to-orange-100/80">
+                    <video
+                      src={toBrowserMediaProxyUrl(att.url)}
+                      controls
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-auto max-h-[360px] object-contain mx-auto block"
+                    />
+                    <div className="p-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-pink-200/80">
+                      <span className="text-[14px] font-bold text-slate-900 line-clamp-1 break-words">
+                        {sharedVideoTitle || 'Видео'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white text-[14px] font-bold shrink-0">
+                        {getVideoBadge(att)}
+                      </span>
+                    </div>
                   </div>
                 )}
               </div>

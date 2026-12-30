@@ -42,6 +42,7 @@ import { ImageBuilderModal } from './image-builder';
 import { canUseOtryv, hasRainbowHeart } from '../utils/tariff/tariffUtils';
 import { TariffGateModal } from './tariffs/TariffGateBanner';
 import { formatChatLastMessagePreview } from '../utils/chat/chatPreviewFormatter';
+import { CopyScenarioButton, getCopyableScenarioId } from './post-card/CopyScenarioButton';
 
 const BANNED_BOT_NAMES = [
   'дмитрий performance',
@@ -153,6 +154,9 @@ interface SocialPost {
   sharesCount: number;
   messageFormat?: 'v2' | 'rich' | 'markdown' | 'html' | 'auto';
   views?: number;
+  scenarioId?: string;
+  canCopyScenario?: boolean;
+  styleMeta?: { scenarioId?: string } | null;
   inlineButtons?: Array<Array<{ text: string; url?: string; callback_data?: string; callbackData?: string; style?: string; color?: string; type?: string }>>;
 }
 
@@ -473,6 +477,9 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
       topComment: p.topComment || undefined,
       sharesCount: Number(p.sharesCount || p.shares || 0),
       views: Number(p.views || 0),
+      scenarioId: p.scenarioId || p.styleMeta?.scenarioId || undefined,
+      canCopyScenario: typeof p.canCopyScenario === 'boolean' ? p.canCopyScenario : undefined,
+      styleMeta: p.styleMeta || undefined,
       messageFormat: detectPostFormat(contentText, p.messageFormat),
       inlineButtons: parsedButtons
     } as SocialPost & { createdAtMs?: number; slug?: string };
@@ -3063,6 +3070,16 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                         </div>
                       </div>
 
+                      {getCopyableScenarioId(post) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <CopyScenarioButton
+                            post={post}
+                            currentUserId={String(activeUser?.id || activeUser?.telegramId || '').trim() || undefined}
+                            compact
+                          />
+                        </div>
+                      )}
+
                       {/* Most popular comment preview in social feed */}
                       {post.comments.length === 0 && post.topComment && (
                         <div
@@ -4213,7 +4230,7 @@ export default function IirkySocialNetwork({ user, currentUser, onUpdateUser, cu
                   </div>
                   <h2 className="text-xl font-black text-slate-900">Модуль "В разработке и соцсети"</h2>
                   <p className="text-xs text-slate-600 font-medium mt-1 max-w-2xl leading-relaxed">
-                    Здесь разрабатываются новые автономные интеграции с соцсетями (Telegram, ВК, YouTube, TenChat), совместный смарт-кросспостинг и партнерские соглашения.
+                    Здесь разрабатываются новые автономные интеграции с соцсетями (YouTube, TenChat), совместный смарт-кросспостинг и партнерские соглашения. Telegram и ВКонтакте уже работают.
                   </p>
                 </div>
                 <div className="shrink-0 p-3 bg-white/90 backdrop-blur-md rounded-2xl border border-pink-200/80 shadow-2xs text-center">

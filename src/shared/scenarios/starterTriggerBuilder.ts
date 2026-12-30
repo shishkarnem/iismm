@@ -6,7 +6,8 @@ export type StarterTriggerType =
   | 'trigger_schedule'
   | 'trigger_manual'
   | 'trigger_telegram_webhook'
-  | 'trigger_rss_feed';
+  | 'trigger_rss_feed'
+  | 'trigger_ok_group';
 
 export interface StarterTriggerOption {
   type: StarterTriggerType;
@@ -39,6 +40,13 @@ export const STARTER_TRIGGER_OPTIONS: StarterTriggerOption[] = [
     badge: 'Rss'
   },
   {
+    type: 'trigger_ok_group',
+    title: 'Мониторинг группы Одноклассников',
+    shortLabel: 'Группа OK.ru',
+    description: 'Автоматический запуск при появлении нового поста в группе OK.ru для пересылки в Telegram или ВК.',
+    badge: 'OK.ru'
+  },
+  {
     type: 'trigger_manual',
     title: 'Ручной запуск',
     shortLabel: 'Вручную',
@@ -52,7 +60,8 @@ export function isStarterTriggerType(nodeType?: string | null): nodeType is Star
     nodeType === 'trigger_schedule' ||
     nodeType === 'trigger_manual' ||
     nodeType === 'trigger_telegram_webhook' ||
-    nodeType === 'trigger_rss_feed'
+    nodeType === 'trigger_rss_feed' ||
+    nodeType === 'trigger_ok_group'
   );
 }
 
@@ -111,6 +120,19 @@ export function buildDefaultStarterNodePayload(
           media: true,
           authorCategory: false
         }
+      }
+    };
+  }
+
+  if (type === 'trigger_ok_group') {
+    return {
+      title: 'Парсер группы Одноклассников',
+      subtitle: 'Мониторинг OK.ru • каждые 10 мин.',
+      scheduleLabel: 'Мониторинг группы OK.ru (каждые 10 мин.)',
+      config: {
+        okSourceGroupId: '',
+        okSourceTargetId: '',
+        okPollIntervalMinutes: 10
       }
     };
   }

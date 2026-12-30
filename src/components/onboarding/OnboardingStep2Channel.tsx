@@ -13,8 +13,15 @@ import {
 import { Channel } from '../../types';
 import { ChannelBotAddWizard } from '../channels/ChannelBotAddWizard';
 import { ChannelBrandingEditor } from '../channels/ChannelBrandingEditor';
+import { VkChannelsToolbar } from '../channels/vk/VkChannelsToolbar';
+import { OkChannelsToolbar } from '../channels/ok/OkChannelsToolbar';
+import { DzenChannelsToolbar } from '../channels/dzen/DzenChannelsToolbar';
+import { TelegraphChannelsToolbar } from '../channels/telegraph/TelegraphChannelsToolbar';
+import { LjChannelsToolbar } from '../channels/livejournal/LjChannelsToolbar';
+import { BastyonChannelsToolbar } from '../channels/bastyon/BastyonChannelsToolbar';
+import { BoostyChannelsToolbar } from '../channels/boosty/BoostyChannelsToolbar';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
-import { STEP2_CHANNEL_LOGO_TEST_TEMPLATES } from './onboardingTypes';
+import { OnboardingNetworkTrack, STEP2_CHANNEL_LOGO_TEST_TEMPLATES } from './onboardingTypes';
 import { OnboardingTelegramPreviewCard } from '../onboarding-preview/OnboardingTelegramPreviewCard';
 
 export interface OnboardingStep2ChannelProps {
@@ -22,6 +29,7 @@ export interface OnboardingStep2ChannelProps {
   telegramId?: number;
   channels: Channel[];
   selectedChannelId: string;
+  networkTrack?: OnboardingNetworkTrack;
   onSelectChannelId: (channelId: string) => void;
   onCompletedStep2: (channelId?: string) => Promise<void> | void;
   onRefresh: () => Promise<void> | void;
@@ -44,6 +52,7 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
   telegramId,
   channels,
   selectedChannelId,
+  networkTrack = 'telegram',
   onSelectChannelId,
   onCompletedStep2,
   onRefresh
@@ -176,9 +185,81 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
     }
   };
 
+  const showTgSection = networkTrack === 'telegram' || networkTrack === 'multi';
+  const showVkSection = networkTrack === 'vk' || networkTrack === 'multi';
+  const showOkSection = networkTrack === 'ok' || networkTrack === 'multi';
+  const showDzenSection = networkTrack === 'dzen' || networkTrack === 'multi';
+  const showTelegraphSection = networkTrack === 'telegraph' || networkTrack === 'multi';
+  const showLjSection = networkTrack === 'livejournal' || networkTrack === 'multi';
+  const showBastyonSection = networkTrack === 'bastyon' || networkTrack === 'multi';
+  const showBoostySection = networkTrack === 'boosty' || networkTrack === 'multi';
+
   return (
     <div className="space-y-4 min-w-0">
-      {channels.length > 0 && (
+      {showVkSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение ВКонтакте (личная стена и сообщества):
+          </div>
+          <VkChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showOkSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение Одноклассников (личная стена и группы):
+          </div>
+          <OkChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showDzenSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение Дзена (личная RSS 2.0-лента или @zen_sync_bot):
+          </div>
+          <DzenChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showTelegraphSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение Telegraph (создание аккаунта telegra.ph в 1 клик):
+          </div>
+          <TelegraphChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showLjSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение LiveJournal (ЖЖ — личный журнал и сообщества):
+          </div>
+          <LjChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showBastyonSection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение Bastyon (Pocketnet — быстрый режим или Webhook-мост):
+          </div>
+          <BastyonChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showBoostySection && (
+        <div className="space-y-2 min-w-0">
+          <div className="text-[14px] font-extrabold text-slate-900">
+            Подключение Boosty (кросспостинг из Telegram, ВК, ОК и Дзена):
+          </div>
+          <BoostyChannelsToolbar userId={userId} />
+        </div>
+      )}
+
+      {showTgSection && channels.length > 0 && (
         <div className="p-4 rounded-3xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300 space-y-3 min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
@@ -212,7 +293,7 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
         </div>
       )}
 
-      {(channels.length === 0 || showAddAnother) && (
+      {showTgSection && (channels.length === 0 || showAddAnother) && (
         <ChannelBotAddWizard
           userId={userId}
           onChannelConnected={async (ch) => {
@@ -228,7 +309,7 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
         />
       )}
 
-      {activeChannel && !showAddAnother && (
+      {showTgSection && activeChannel && !showAddAnother && (
         <div className="space-y-3 min-w-0">
           <div className="flex items-center gap-2 px-1 text-[14px] font-bold text-slate-800">
             <Sparkles className="w-4 h-4 text-pink-600 shrink-0" />
@@ -250,7 +331,8 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
         </div>
       )}
 
-      {/* Test Logo Templates in v2 and Rich right on Step 2 */}
+      {/* Test Logo Templates in v2 and Rich right on Step 2 (Telegram track) */}
+      {showTgSection && (
       <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-sky-50/88 via-pink-50/88 via-orange-50/88 via-pink-50/88 to-sky-50/88 border border-pink-300 space-y-3.5 min-w-0">
         <div className="flex items-start gap-2.5 min-w-0">
           <ImageIcon className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
@@ -370,6 +452,7 @@ export const OnboardingStep2Channel: React.FC<OnboardingStep2ChannelProps> = ({
           />
         )}
       </div>
+      )}
 
       <div className="flex items-center justify-between gap-3 flex-wrap pt-2 border-t border-pink-200/80">
         <button

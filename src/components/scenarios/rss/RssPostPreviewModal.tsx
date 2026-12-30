@@ -87,7 +87,7 @@ export const RssPostPreviewModal: React.FC<RssPostPreviewModalProps> = ({ item, 
           </div>
 
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-            {(formattedDate || item.author || (item.categories && item.categories.length > 0)) && (
+            {(formattedDate || item.author || (item.categories && item.categories.length > 0) || mediaList.length > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-[14px] text-slate-800">
                 {formattedDate && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/85 border border-pink-300 font-medium">
@@ -101,6 +101,14 @@ export const RssPostPreviewModal: React.FC<RssPostPreviewModalProps> = ({ item, 
                     <span>{item.author}</span>
                   </span>
                 )}
+                {Array.isArray(item.categories) && item.categories.slice(0, 6).map((cat, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center px-2.5 py-1 rounded-xl bg-gradient-to-r from-sky-100/90 via-pink-100/90 to-orange-100/90 border border-pink-300 font-semibold text-slate-900"
+                  >
+                    #{cat}
+                  </span>
+                ))}
                 {mediaList.length > 0 && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/85 border border-pink-300 font-medium">
                     <ImageIcon size={14} className="text-orange-600 shrink-0" />
@@ -110,7 +118,10 @@ export const RssPostPreviewModal: React.FC<RssPostPreviewModalProps> = ({ item, 
               </div>
             )}
 
-            <div className="p-4 rounded-2xl bg-white/90 border border-pink-300 text-slate-900">
+            <div className="p-4 rounded-2xl bg-white/90 border border-pink-300 text-slate-900 space-y-2">
+              <div className="text-[14px] font-bold text-pink-700">
+                Полный текст материала ({displayContent.length} симв.):
+              </div>
               <MarkdownRenderer
                 content={displayContent}
                 format={format}
@@ -119,6 +130,17 @@ export const RssPostPreviewModal: React.FC<RssPostPreviewModalProps> = ({ item, 
                 attachmentUrls={mediaList}
               />
             </div>
+
+            {item.fullText && item.formattedText && item.fullText.trim() !== item.formattedText.trim() && (
+              <div className="p-3.5 rounded-2xl bg-sky-50/85 border border-pink-200 text-slate-800 space-y-1.5">
+                <div className="text-[14px] font-bold text-sky-800">
+                  Исходный текст из ленты:
+                </div>
+                <div className="text-[14px] whitespace-pre-line break-words leading-relaxed">
+                  {item.fullText}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="p-4 sm:px-5 border-t border-pink-300/80 bg-white/65 flex flex-wrap items-center justify-between gap-2">

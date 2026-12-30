@@ -34,6 +34,10 @@ const NETWORK_LABELS: Record<SocialNetwork, { name: string; icon: string; bg: st
   ok: { name: 'Одноклассники', icon: '🟠', bg: 'bg-orange-500/10 hover:bg-orange-500/20', text: 'text-orange-500' },
   tenchat: { name: 'TenChat', icon: '🔴', bg: 'bg-red-500/10 hover:bg-red-500/20', text: 'text-red-500' },
   dzen: { name: 'Яндекс.Дзен', icon: '☯️', bg: 'bg-amber-600/10 hover:bg-amber-600/20', text: 'text-amber-700' },
+  telegraph: { name: 'Telegraph', icon: '📄', bg: 'bg-sky-500/10 hover:bg-sky-500/20', text: 'text-sky-700' },
+  livejournal: { name: 'LiveJournal (ЖЖ)', icon: '✏️', bg: 'bg-sky-500/10 hover:bg-sky-500/20', text: 'text-sky-700' },
+  bastyon: { name: 'Bastyon', icon: '⚡', bg: 'bg-sky-500/10 hover:bg-sky-500/20', text: 'text-sky-700' },
+  boosty: { name: 'Boosty', icon: '🔥', bg: 'bg-orange-500/10 hover:bg-orange-500/20', text: 'text-orange-700' },
   setka: { name: 'Сетка', icon: '🕸️', bg: 'bg-sky-600/10 hover:bg-sky-600/20', text: 'text-sky-700' },
   tiktok: { name: 'TikTok', icon: '🎵', bg: 'bg-black/10 hover:bg-black/20', text: 'text-slate-800' }
 };
@@ -226,6 +230,38 @@ export default function ChannelList({
         'Введите юзернейм канала (начинающийся с @) или скопируйте числовой ID ниже.'
       ],
       warning: 'Бот не собирает данные ваших пользователей. Все права шифруются через Telegram BOT API.'
+    },
+    telegraph: {
+      title: 'Интеграция Telegraph (telegra.ph)',
+      steps: [
+        'Откройте вкладку «Каналы» → «Telegraph» и нажмите «Подключить».',
+        'Выберите «Создать в 1 клик» или вставьте существующий access_token.',
+        'Публикуйте лонгриды с фото и ссылками из редактора «Посты» и сценариев.'
+      ]
+    },
+    livejournal: {
+      title: 'Интеграция LiveJournal (ЖЖ)',
+      steps: [
+        'Откройте вкладку «Каналы» → «LiveJournal (ЖЖ)» и нажмите «Подключить».',
+        'Введите логин (имя журнала) и пароль (при 2FA используйте пароль приложения).',
+        'После проверки подтянутся доступные сообщества — публикуйте из «Посты» и сценариев с тегами и <lj-cut>.'
+      ]
+    },
+    bastyon: {
+      title: 'Интеграция Bastyon (Pocketnet)',
+      steps: [
+        'Откройте вкладку «Каналы» → «Bastyon» и нажмите «Подключить».',
+        'Укажите ссылку, @handle или P-адрес — профиль подтянется из публичного узла Bastyon без приватного ключа.',
+        'Быстрый режим сразу готовит посты по правилам (заголовок ≤140, до 5 тегов, до 10 фото, Markdown), а Webhook-мост даёт автопубликацию.'
+      ]
+    },
+    boosty: {
+      title: 'Интеграция Boosty',
+      steps: [
+        'Откройте вкладку «Каналы» → «Boosty» и нажмите «Подключить».',
+        'Вставьте ссылку boosty.to/ваш-блог — данные блога подтянутся автоматически без пароля и cookie.',
+        'Переносите посты из Telegram, ВК, ОК, Дзена и RSS с тизером, уровнями доступа и тегами — или подключите Webhook-мост для автопубликации.'
+      ]
     },
     vk: {
       title: 'Интеграция паблика ВКонтакте',

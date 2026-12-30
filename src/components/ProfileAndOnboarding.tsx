@@ -18,6 +18,7 @@ import Channels from '../pages/Channels';
 import ProfileHeader from './ProfileHeader';
 import { TelegramIdLinkCard } from './profile/TelegramIdLinkCard';
 import { VkProfileButton } from './profile/VkProfileButton';
+import { OkProfileButton } from './profile/OkProfileButton';
 import BillingTransactionsSection, { formatBillingDateTime } from './profile/BillingTransactionsSection';
 import { ReferralPartnerSection, ReferralStatsData } from './profile/ReferralPartnerSection';
 import { getGroupedTimezones } from '../utils/timezones';
@@ -43,8 +44,11 @@ interface ProfileAndOnboardingProps {
   channelsCount?: number;
   postsCount?: number;
   createdPostsCount?: number;
+  draftingPostsCount?: number;
   scheduledPostsCount?: number;
+  errorPostsCount?: number;
   publishedPostsCount?: number;
+  totalDeliveriesCount?: number;
   totalViews?: number;
   totalClicks?: number;
   earningsRub?: number;
@@ -64,8 +68,11 @@ export default function ProfileAndOnboarding({
   channelsCount = 0,
   postsCount = 0,
   createdPostsCount = 0,
+  draftingPostsCount,
   scheduledPostsCount = 0,
+  errorPostsCount = 0,
   publishedPostsCount = 0,
+  totalDeliveriesCount = 0,
   totalViews = 18100,
   totalClicks = 1410,
   earningsRub = 14500,
@@ -73,8 +80,9 @@ export default function ProfileAndOnboarding({
   onOpenOnboardingTour
 }: ProfileAndOnboardingProps) {
 
-  // Check if user status in database is admin
-  const isAdmin = user.role === 'admin' || user.role === 'superadmin' || user.email === 'shishkarnem@gmail.com' || user.email === 'airoborent@gmail.com' || user.id === '169262990' || user.telegramId === 169262990 || (user.name && user.name.toLowerCase().includes('шишкар'));
+  // Check if user status in database is admin or superadmin
+  const normalizedRole = String(user.role || '').trim().toLowerCase();
+  const isAdmin = normalizedRole === 'admin' || normalizedRole === 'superadmin';
 
   // Drive active tab based on path name (with query fallback)
   const getTabFromPath = (path: string) => {
@@ -214,7 +222,7 @@ export default function ProfileAndOnboarding({
 
   // Real-time Live PostgreSQL Profile State
   const [liveProfile, setLiveProfile] = useState<any>({
-    balance: (user.balance ?? 0),
+    balance: (user.balance ?? user.iirky ?? user.tokens ?? 0),
     balance_pay: (user.balance_pay ?? 0),
     balance_free: (user.balance_free ?? ((user.balance_start ?? 0) + (user.balance_ref || 0) + (user.balance_tarif || 0) + (user.balance_admin || 0))),
     balance_start: (user.balance_start ?? 0),
@@ -263,35 +271,74 @@ export default function ProfileAndOnboarding({
   const [allUsersList, setAllUsersList] = useState<any[]>([]);
 
   const fetchLiveProfile = async () => {
-    try {
-      const activeUserId = user.id || '16926299042';
-      const res = await fetch(`/api/user-profile?userId=${encodeURIComponent(activeUserId)}`);
-      const data = await res.json();
-      if (data.success && data.user) {
-        setLiveProfile(data.user);
-        if (onUpdateUser) {
-          onUpdateUser({
-            ...user,
-            ...data.user,
-            tariff: data.user.tariff || user.tariff,
-            iirky: data.user.balance ?? ((Number(data.user.balance_pay) || 0) + (Number(data.user.balance_free) || 0))
-          });
+    const activeUserId = String(user.id || user.telegramId || '').trim();
+    if (!activeUserId) return;
+    const delays = [600, 1200, 2200, 3500, 5000, 6000];
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const res = await fetch(`/api/user-profile?userId=${encodeURIComponent(activeUserId)}`, {
+          cache: 'no-store',
+          headers: { 'x-user-id': activeUserId }
+        });
+        if (!res.ok) {
+          if ((res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length) {
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+            continue;
+          }
+          break;
         }
+        const data = await res.json();
+        if (data.success && data.user) {
+          setLiveProfile(data.user);
+          if (onUpdateUser) {
+            onUpdateUser({
+              ...user,
+              ...data.user,
+              tariff: data.user.tariff || user.tariff,
+              iirky: data.user.balance ?? ((Number(data.user.balance_pay) || 0) + (Number(data.user.balance_free) || 0))
+            });
+          }
+        }
+        break;
+      } catch (e) {
+        if (attempt < delays.length) {
+          await new Promise((r) => setTimeout(r, delays[attempt]));
+          continue;
+        }
+        console.warn('Error loading live user profile from PostgreSQL:', e);
       }
-    } catch (e) {
-      console.warn('Error loading live user profile from PostgreSQL:', e);
     }
   };
 
   const fetchTransactions = async () => {
-    try {
-      const res = await fetch(`/api/billing/transactions?userId=${user.id || '16926299042'}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.transactions)) {
-        setTransactionsList(data.transactions);
+    const activeUserId = String(user.id || user.telegramId || '').trim();
+    if (!activeUserId) return;
+    const delays = [800, 1800, 3000, 5000];
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const res = await fetch(`/api/billing/transactions?userId=${encodeURIComponent(activeUserId)}`, {
+          cache: 'no-store',
+          headers: { 'x-user-id': activeUserId }
+        });
+        if (!res.ok) {
+          if ((res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length) {
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+            continue;
+          }
+          break;
+        }
+        const data = await res.json();
+        if (data.success && Array.isArray(data.transactions)) {
+          setTransactionsList(data.transactions);
+        }
+        break;
+      } catch (e) {
+        if (attempt < delays.length) {
+          await new Promise((r) => setTimeout(r, delays[attempt]));
+          continue;
+        }
+        console.warn('Error fetching billing transactions from PostgreSQL:', e);
       }
-    } catch (e) {
-      console.warn('Error fetching billing transactions from PostgreSQL:', e);
     }
   };
 
@@ -410,8 +457,23 @@ export default function ProfileAndOnboarding({
       fetchLiveProfile();
       fetchTransactions();
     };
+    const onSynced = (ev: Event) => {
+      const synced = (ev as CustomEvent<any>).detail;
+      if (synced && typeof synced === 'object') {
+        const sameUser =
+          (synced.id && String(synced.id) === String(user?.id || '')) ||
+          (synced.telegramId && Number(synced.telegramId) === Number(user?.telegramId || 0));
+        if (sameUser) {
+          setLiveProfile((prev: any) => ({ ...prev, ...synced }));
+        }
+      }
+    };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    window.addEventListener('iismm-user-profile-synced', onSynced);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('iismm-user-profile-synced', onSynced);
+    };
   }, [user?.id, user?.balanceRub, user?.iirky, activeTab]);
 
   // Withdrawal logic
@@ -452,9 +514,14 @@ export default function ProfileAndOnboarding({
       setChannelsList(channels);
       setLocalChannels(channels);
     } else {
-      const activeUserId = user.id || '';
-      const queryParam = activeUserId ? `?userId=${encodeURIComponent(activeUserId)}` : '';
-      const reqHeaders: Record<string, string> = activeUserId ? { 'x-user-id': activeUserId } : {};
+      const activeUserId = String(user.id || '').trim();
+      if (!activeUserId) {
+        setChannelsList([]);
+        setLocalChannels([]);
+        return;
+      }
+      const queryParam = `?userId=${encodeURIComponent(activeUserId)}`;
+      const reqHeaders: Record<string, string> = { 'x-user-id': activeUserId };
       fetch(`/api/channels${queryParam}`, { headers: reqHeaders })
         .then(res => res.json())
         .then(data => {
@@ -1917,7 +1984,7 @@ export default function ProfileAndOnboarding({
                     { id: 'tariffs', label: 'Тарифы', icon: Trophy, color: 'text-amber-500' },
                     { id: 'referrals', label: 'Партнерка', icon: Award, color: 'text-sky-500' },
                     { id: 'multiplayer', label: 'Команды', icon: Users, color: 'text-purple-500' },
-                    ...(isAdmin || activeTab === 'admin' ? [{ id: 'admin', label: 'Админка 👑', icon: ShieldCheck, color: 'text-pink-500' }] : [])
+                    ...(isAdmin ? [{ id: 'admin', label: 'Админка 👑', icon: ShieldCheck, color: 'text-pink-500' }] : [])
                   ].map(tab => (
                     <button
                       type="button"
@@ -2014,7 +2081,7 @@ export default function ProfileAndOnboarding({
           {user.tariff !== 'vip' && <Lock className={`w-3.5 h-3.5 ${activeTab === 'multiplayer' ? 'text-white/90' : 'text-slate-400'}`} />}
         </button>
 
-        {(isAdmin || activeTab === 'admin') && (
+        {isAdmin && (
           <button
             type="button"
             onClick={() => setActiveTab('admin')}
@@ -2044,8 +2111,11 @@ export default function ProfileAndOnboarding({
             />
           )}
 
-          {/* Compact VK linking button (full community settings live on /channels) */}
-          <VkProfileButton userId={String(user.id || '16926299042')} />
+          {/* Compact VK & OK.ru linking buttons (full settings live on /channels) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <VkProfileButton userId={String(user.id || '16926299042')} />
+            <OkProfileButton userId={String(user.id || '16926299042')} />
+          </div>
 
           {/* REALTIME BALANCE BREAKDOWN WIDGET */}
           <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md rounded-3xl p-5 sm:p-6 border border-pink-300 shadow-md text-left space-y-4">
@@ -2169,119 +2239,244 @@ export default function ProfileAndOnboarding({
           </div>
 
           {/* STATS TILES */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
             {/* Connected Channels List Section */}
-            <div className="bg-white/80 backdrop-blur-2xl rounded-[28px] p-5 border border-white/80 shadow-[0_10px_25px_rgba(236,72,153,0.05)] text-left flex flex-col justify-between space-y-3">
-              <div className="flex justify-between items-center text-slate-400">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-500 flex items-center justify-center">
-                    <Radio className="w-4 h-4 text-orange-500" />
+            <div className="bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/75 via-pink-100/80 to-sky-100/80 backdrop-blur-xl rounded-[28px] p-5 border border-pink-300 shadow-sm text-left flex flex-col gap-3.5 min-w-0">
+              <div className="flex justify-between items-center gap-2 border-b border-pink-200/80 pb-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-400 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Radio className="w-4.5 h-4.5 text-white" />
                   </div>
-                  <div>
-                    <span className="text-sm font-black text-slate-800 tracking-tight block">Подключенные каналы</span>
-                  </div>
+                  <span className="text-[15px] font-extrabold text-slate-900 tracking-tight break-words">Подключенные каналы</span>
                 </div>
-                <span className="text-xl font-black font-mono text-slate-900 bg-orange-100/60 px-3 py-1 rounded-xl border border-orange-200/60">{localChannels.length}</span>
+                <span className="text-[16px] font-black font-mono text-slate-900 bg-white/75 px-3 py-1 rounded-xl border border-pink-300 shrink-0">{localChannels.length}</span>
               </div>
 
               {localChannels.length > 0 ? (
-                <div className="space-y-2 pt-1">
-                  {localChannels.map((ch: any) => (
-                    <div key={ch.id || ch.username || ch.name} className="flex items-center justify-between p-2.5 rounded-2xl bg-gradient-to-r from-sky-50/70 via-pink-50/50 to-orange-50/50 border border-pink-100 gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="relative w-9 h-9 rounded-xl overflow-hidden shrink-0 border border-pink-200 bg-white shadow-2xs flex items-center justify-center">
-                          <img
-                            src={toBrowserMediaProxyUrl(ch.photoUrl || ch.avatarUrl) || `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || '').replace('@', ''))}`}
-                            alt={ch.name || 'Канал'}
-                            className="w-full h-full object-cover"
-                            onError={(e) => {
-                              const target = e.currentTarget;
-                              target.onerror = null;
-                              target.src = `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || 'chan').replace('@', ''))}`;
-                            }}
-                          />
-                          <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-sky-500 text-white text-[8px] font-black flex items-center justify-center border border-white">
-                            {ch.type === 'vk' ? 'V' : 'T'}
+                <div className="space-y-2.5 flex-1 flex flex-col justify-between min-w-0">
+                  <div className="space-y-2 min-w-0">
+                    {localChannels.map((ch: any) => (
+                      <div key={ch.id || ch.username || ch.name} className="flex flex-wrap sm:flex-nowrap items-center justify-between p-2.5 rounded-2xl bg-white/65 border border-pink-200 gap-2 min-w-0">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="relative w-10 h-10 rounded-xl overflow-hidden shrink-0 border border-pink-300 bg-white shadow-2xs flex items-center justify-center">
+                            <img
+                              src={toBrowserMediaProxyUrl(ch.photoUrl || ch.avatarUrl) || `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || '').replace('@', ''))}`}
+                              alt={ch.name || 'Канал'}
+                              className="w-full h-full object-cover"
+                              onError={(e) => {
+                                const target = e.currentTarget;
+                                target.onerror = null;
+                                target.src = `/api/channel-avatar/${encodeURIComponent((ch.username || ch.id || 'chan').replace('@', ''))}`;
+                              }}
+                            />
+                            <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-gradient-to-r from-sky-500 to-pink-500 text-white text-[10px] font-black flex items-center justify-center border border-white">
+                              {ch.type === 'vk' ? 'V' : 'T'}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[14px] font-extrabold text-slate-900 truncate block">{ch.name || ch.title || ch.username}</span>
+                            <span className="text-[14px] font-mono text-slate-700 truncate block">{ch.username || ch.channel_id || '@канал'}</span>
                           </div>
                         </div>
-                        <div className="min-w-0">
-                          <span className="text-xs font-extrabold text-slate-800 truncate block">{ch.name || ch.title || ch.username}</span>
-                          <span className="text-[10px] font-mono text-slate-500 truncate block">{ch.username || ch.channel_id || '@канал'}</span>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`text-[14px] font-bold px-2.5 py-0.5 rounded-lg border shrink-0 ${
+                            ch.isActive !== false
+                              ? 'bg-sky-100/90 text-sky-900 border-sky-300'
+                              : 'bg-rose-100/90 text-rose-800 border-rose-300'
+                          }`}>
+                            {ch.isActive !== false ? 'Активен' : 'Неактивен'}
+                          </span>
+
+                          <button
+                            onClick={() => handleVerifyChannel(ch.id)}
+                            disabled={verifyingChannelId === ch.id}
+                            title="Проверить наличие бота в канале"
+                            className="px-2.5 py-1 bg-white/80 hover:bg-white text-slate-800 text-[14px] font-bold rounded-lg border border-pink-300 transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 text-pink-600 ${verifyingChannelId === ch.id ? 'animate-spin' : ''}`} />
+                            <span className="hidden sm:inline">Обновить</span>
+                          </button>
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-lg border shrink-0 ${
-                          ch.isActive !== false 
-                            ? 'bg-sky-100 text-sky-800 border-sky-200' 
-                            : 'bg-rose-100 text-rose-700 border-rose-200'
-                        }`}>
-                          {ch.isActive !== false ? 'Активен' : 'Неактивен'}
-                        </span>
-
-                        <button
-                          onClick={() => handleVerifyChannel(ch.id)}
-                          disabled={verifyingChannelId === ch.id}
-                          title="Проверить наличие бота в канале"
-                          className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-bold rounded-lg border border-slate-200 transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3 h-3 text-pink-500 ${verifyingChannelId === ch.id ? 'animate-spin' : ''}`} />
-                          <span className="hidden sm:inline">Обновить</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  <button 
+                    ))}
+                  </div>
+                  <button
                     onClick={() => {
                       window.history.pushState(null, '', '/channels');
                       window.dispatchEvent(new Event('popstate'));
                     }}
-                    className="w-full mt-2 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white font-extrabold text-xs rounded-xl shadow-xs hover:opacity-95 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                    className="w-full py-2.5 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-extrabold text-[14px] rounded-xl shadow-xs hover:opacity-95 transition-all cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                     <span>Управление каналами (+ Добавить)</span>
                   </button>
                 </div>
               ) : (
-                <div className="p-4 rounded-2xl bg-gradient-to-r from-sky-50/60 via-pink-50/40 to-orange-50/40 border border-pink-200/80 text-center space-y-2">
-                  <p className="text-xs text-slate-600 font-semibold">Каналы еще не подключены</p>
-                  <button 
+                <div className="flex-1 p-4 rounded-2xl bg-white/60 border border-pink-200/80 text-center flex flex-col items-center justify-center gap-3">
+                  <p className="text-[14px] text-slate-800 font-semibold">Каналы еще не подключены</p>
+                  <button
                     onClick={() => {
                       window.history.pushState(null, '', '/channels');
                       window.dispatchEvent(new Event('popstate'));
                     }}
-                    className="px-4 py-2 bg-gradient-to-r from-sky-400 via-pink-500 to-orange-400 text-white font-extrabold text-xs rounded-xl shadow-xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                    className="px-4 py-2.5 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-extrabold text-[14px] rounded-xl shadow-xs hover:opacity-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                     <span>Подключить канал</span>
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Posts Stats Tile (Created, Scheduled, Published) */}
-            <div className="bg-white/80 backdrop-blur-2xl rounded-[28px] p-5 border border-white/80 shadow-[0_10px_25px_rgba(236,72,153,0.05)] text-left flex flex-col justify-between space-y-3">
-              <div className="flex justify-between items-center text-slate-400">
-                <span className="text-[14px] font-bold text-slate-600">Статистика постов</span>
-                <div className="w-8 h-8 rounded-xl bg-pink-50 text-pink-500 flex items-center justify-center">
-                  <FileText className="w-4 h-4" />
+            {/* Posts Stats Dashboard (Synced 1:1 with Drafts /posts) */}
+            {(() => {
+              const totalPosts = createdPostsCount || (postsCount || 0);
+              const computedDrafting =
+                draftingPostsCount !== undefined
+                  ? draftingPostsCount
+                  : Math.max(0, totalPosts - scheduledPostsCount - errorPostsCount - publishedPostsCount);
+              const goPosts = () => {
+                window.history.pushState(null, '', '/posts');
+                window.dispatchEvent(new Event('popstate'));
+              };
+              const goNewPost = () => {
+                window.history.pushState(null, '', '/posts/redactor');
+                window.dispatchEvent(new Event('popstate'));
+              };
+
+              const publishedPct = totalPosts > 0 ? Math.min(100, Math.round((publishedPostsCount / totalPosts) * 100)) : 0;
+              const scheduledPct = totalPosts > 0 ? Math.min(100, Math.round((scheduledPostsCount / totalPosts) * 100)) : 0;
+              const draftingPct = totalPosts > 0 ? Math.min(100, Math.round((computedDrafting / totalPosts) * 100)) : 0;
+
+              return (
+                <div className="bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/75 via-pink-100/80 to-sky-100/80 backdrop-blur-xl rounded-[28px] p-5 border border-pink-300 shadow-sm text-left flex flex-col gap-3.5 min-w-0 h-full">
+                  <div className="flex justify-between items-center gap-2 border-b border-pink-200/80 pb-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 to-orange-400 text-white flex items-center justify-center shrink-0 shadow-xs">
+                        <FileText className="w-4.5 h-4.5 text-white" />
+                      </div>
+                      <span className="text-[15px] font-extrabold text-slate-900 tracking-tight break-words">
+                        Статистика постов
+                      </span>
+                    </div>
+                    <span
+                      title="Всего постов и черновиков"
+                      className="text-[16px] font-black font-mono text-slate-900 bg-white/80 px-3 py-1 rounded-xl border border-pink-300 shrink-0"
+                    >
+                      {totalPosts}
+                    </span>
+                  </div>
+
+                  <div className="flex-1 flex flex-col justify-between gap-3 min-w-0">
+                    {/* 2x2 Status Grid (Matches Drafts buckets 1:1) */}
+                    <div className="grid grid-cols-2 gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={goPosts}
+                        className="p-3 rounded-2xl bg-white/70 hover:bg-white/90 border border-pink-300/90 flex flex-col items-start justify-between gap-1.5 min-w-0 cursor-pointer transition-all text-left"
+                      >
+                        <span className="text-[14px] font-bold text-slate-700 leading-tight break-words">
+                          Отправлено
+                        </span>
+                        <span className="text-2xl font-black font-mono bg-gradient-to-r from-sky-600 via-pink-600 to-orange-500 bg-clip-text text-transparent leading-none">
+                          {publishedPostsCount}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={goPosts}
+                        className="p-3 rounded-2xl bg-white/70 hover:bg-white/90 border border-orange-300/90 flex flex-col items-start justify-between gap-1.5 min-w-0 cursor-pointer transition-all text-left"
+                      >
+                        <span className="text-[14px] font-bold text-slate-700 leading-tight break-words">
+                          Отложено
+                        </span>
+                        <span className="text-2xl font-black font-mono text-orange-600 leading-none">
+                          {scheduledPostsCount}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={goPosts}
+                        className="p-3 rounded-2xl bg-white/70 hover:bg-white/90 border border-sky-300/90 flex flex-col items-start justify-between gap-1.5 min-w-0 cursor-pointer transition-all text-left"
+                      >
+                        <span className="text-[14px] font-bold text-slate-700 leading-tight break-words">
+                          Черновики
+                        </span>
+                        <span className="text-2xl font-black font-mono text-sky-700 leading-none">
+                          {computedDrafting}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={goPosts}
+                        className="p-3 rounded-2xl bg-white/70 hover:bg-white/90 border border-rose-300/90 flex flex-col items-start justify-between gap-1.5 min-w-0 cursor-pointer transition-all text-left"
+                      >
+                        <span className="text-[14px] font-bold text-slate-700 leading-tight break-words">
+                          Ошибки
+                        </span>
+                        <span className="text-2xl font-black font-mono text-rose-600 leading-none">
+                          {errorPostsCount}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Stacked Progress Distribution Bar */}
+                    <div className="space-y-1.5 px-0.5">
+                      <div className="w-full h-2.5 rounded-full bg-white/75 border border-pink-200 overflow-hidden flex">
+                        {publishedPct > 0 && (
+                          <div
+                            className="h-full bg-gradient-to-r from-sky-500 via-pink-500 to-orange-400 transition-all"
+                            style={{ width: `${publishedPct}%` }}
+                          />
+                        )}
+                        {scheduledPct > 0 && (
+                          <div
+                            className="h-full bg-orange-400 transition-all"
+                            style={{ width: `${scheduledPct}%` }}
+                          />
+                        )}
+                        {draftingPct > 0 && (
+                          <div
+                            className="h-full bg-sky-300 transition-all"
+                            style={{ width: `${draftingPct}%` }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[14px] text-slate-700 font-semibold">
+                        <span className="break-words">Отправок в каналы и соцсети</span>
+                        <span className="font-mono font-black text-slate-900 bg-white/75 px-2 py-0.5 rounded-lg border border-pink-200 shrink-0">
+                          {totalDeliveriesCount}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={goPosts}
+                        className="w-full py-2.5 px-3 bg-white/80 hover:bg-white text-slate-900 border border-pink-300 font-extrabold text-[14px] rounded-xl shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <FileText className="w-4 h-4 text-pink-600 shrink-0" />
+                        <span className="truncate">Черновики</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={goNewPost}
+                        className="w-full py-2.5 px-3 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-extrabold text-[14px] rounded-xl shadow-xs hover:opacity-95 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Создать пост</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-center pt-1">
-                <div className="p-2 sm:p-2.5 rounded-2xl bg-sky-50/70 border border-sky-100 flex flex-col items-center justify-center">
-                  <span className="text-[14px] font-bold text-slate-600 block truncate w-full text-center">Создано</span>
-                  <span className="text-lg sm:text-xl font-black font-mono text-slate-800 block mt-0.5">{createdPostsCount}</span>
-                </div>
-                <div className="p-2 sm:p-2.5 rounded-2xl bg-amber-50/70 border border-amber-100 flex flex-col items-center justify-center">
-                  <span className="text-[14px] font-bold text-slate-600 block truncate w-full text-center">Отложено</span>
-                  <span className="text-lg sm:text-xl font-black font-mono text-slate-800 block mt-0.5">{scheduledPostsCount}</span>
-                </div>
-                <div className="p-2 sm:p-2.5 rounded-2xl bg-pink-50/70 border border-pink-100 flex flex-col items-center justify-center">
-                  <span className="text-[14px] font-bold text-slate-600 block truncate w-full text-center">Отправлено</span>
-                  <span className="text-lg sm:text-xl font-black font-mono text-slate-800 block mt-0.5">{publishedPostsCount}</span>
-                </div>
-              </div>
-            </div>
+              );
+            })()}
           </div>
 
           <PWAInstallCard />
@@ -4052,7 +4247,7 @@ export default function ProfileAndOnboarding({
       )}
 
       {/* --- TAB CONTENT: ADMIN SECTION (Inside Profile) --- */}
-      {activeTab === 'admin' && (
+      {isAdmin && activeTab === 'admin' && (
         <div className="space-y-6 text-left">
           <AdminPage 
             currentUser={user}
@@ -4067,7 +4262,7 @@ export default function ProfileAndOnboarding({
       <AnimatePresence>
         {showTelegramAuth && (
           <TelegramIdLinkCard
-            userId={String(user.id || '16926299042')}
+            userId={String(user.id || '')}
             isModal={true}
             isOpen={showTelegramAuth}
             onClose={() => setShowTelegramAuth(false)}
@@ -4191,7 +4386,7 @@ export default function ProfileAndOnboarding({
                       <div className="w-16 h-16 rounded-2xl overflow-hidden border border-pink-300 shadow-xs relative bg-white flex items-center justify-center">
                         <img 
                           referrerPolicy="no-referrer"
-                          src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.heartAvatar)} 
+                          src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.defaultMascotAvatar) || (normalizeProTalkMediaUrl(user.photoUrl || user.avatarUrl) || BRAND_ASSETS.defaultMascotAvatar)} 
                           alt="Аватар Telegram"
                           className="w-full h-full object-cover"
                           onError={(e) => {

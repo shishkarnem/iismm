@@ -111,10 +111,10 @@ export function sanitizeSmtpConfig(raw: Partial<DbSmtpConfig>, existingPass = ''
     pass: keepExistingPass ? existingPass : rawPass,
     fromName: String(raw.fromName || 'ИИSMM').trim() || 'ИИSMM',
     fromEmail: String(raw.fromEmail || raw.user || '').trim(),
-    defaultTelegramBatchSize: Math.min(20, Math.max(1, Number(raw.defaultTelegramBatchSize) || 5)),
-    defaultTelegramDelayMs: Math.min(30000, Math.max(100, Number(raw.defaultTelegramDelayMs) || 1000)),
-    defaultEmailBatchSize: Math.min(15, Math.max(1, Number(raw.defaultEmailBatchSize) || 3)),
-    defaultEmailDelayMs: Math.min(30000, Math.max(200, Number(raw.defaultEmailDelayMs) || 2000)),
+    defaultTelegramBatchSize: Math.min(100, Math.max(1, Number(raw.defaultTelegramBatchSize) || 5)),
+    defaultTelegramDelayMs: Math.min(90000, Math.max(100, Number(raw.defaultTelegramDelayMs) || 1000)),
+    defaultEmailBatchSize: Math.min(100, Math.max(1, Number(raw.defaultEmailBatchSize) || 3)),
+    defaultEmailDelayMs: Math.min(90000, Math.max(200, Number(raw.defaultEmailDelayMs) || 2000)),
     updatedAt: new Date().toISOString()
   };
 }

@@ -30,6 +30,7 @@ import {
   enforceTelegramHardCeiling,
   extractExpectedFooterFromExample
 } from './protalk/semanticLengthGuard';
+import { getPromptInfopovodVars } from './infopovods/infopovodService';
 
 export interface ProTalkResponse {
   title: string;
@@ -69,12 +70,14 @@ export async function generateTopicFromHistory(
   );
 
   const historyTitles = cleanPubs.map((t, idx) => `${idx + 1}. ${t}`).join('\n');
+  const topicInfoVars = await getPromptInfopovodVars(options?.userId, 'text');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic_category: topicCategory,
     history_days_limit: historyDaysLimit,
     history_count: cleanPubs.length,
     history_titles: historyTitles,
-    upstream_context: String(options?.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    upstream_context: String(options?.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    infopovod_block: topicInfoVars.infopovod_block
   });
   const promptForTopic = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
@@ -269,6 +272,7 @@ export async function generateProkhorPrompt(
       `\nЗапрещено повторять или дублировать эти темы и идеи — придумай свежий угол подачи и уникальные формулировки.`;
   }
 
+  const prokhorInfoVars = await getPromptInfopovodVars(extraParams?.userId, 'text');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic: titleVal || 'Придумай выразительный заголовок в тему',
     user_prompt: userPromptVal,
@@ -291,9 +295,26 @@ export async function generateProkhorPrompt(
     is_compact_media_caption: isCompactMediaCaption,
     include_heading: includeHeading,
     need_image_prompt: needImagePrompt,
-    image_prompt_max_chars: imagePromptMaxChars
+    image_prompt_max_chars: imagePromptMaxChars,
+    infopovod_block: prokhorInfoVars.infopovod_block,
+    native_ad_rule: prokhorInfoVars.native_ad_rule
   });
-  const promptTemplate = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
+  const fallbackExtras = [
+    prokhorInfoVars.infopovod_block && !promptRecord.user_prompt_template.includes('infopovod_block')
+      ? prokhorInfoVars.infopovod_block
+      : '',
+    prokhorInfoVars.native_ad_rule && !promptRecord.user_prompt_template.includes('native_ad_rule')
+      ? prokhorInfoVars.native_ad_rule
+      : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const promptTemplate = [
+    combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt),
+    fallbackExtras
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   // 1. TRY PROTALK API
   if (protalkBotId && protalkBotToken) {
@@ -562,94 +583,74 @@ export async function callProTalkFunction621(options: {
     throw new ProTalkBotError(mod621.reason || 'Промпт изображения отклонен модератором (Функция 763). Иирки не списаны.', 'MODERATION_763_VIOLATION');
   }
 
+  const { buildResilientNoRetryMessage, getImageGenModelProfile, isFastImageFetchError, shouldNoRetrySlowError } = await import('./image-gen/shared/imageGenProfiles');
+  const profile621 = getImageGenModelProfile('func_621');
   console.log(`[ProTalk Function 621] Running image generation for prompt: "${prompt.slice(0, 60)}..." (model: ${model}, chat_id: ${effectiveLogChatId})`);
-  const base621Prompt = (prompt || '').replace(/[\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1100) || 'A beautiful futuristic concept art, high detailed 8k';
+  const base621Prompt = (prompt || '').replace(/[\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, profile621.maxPromptChars) || 'A beautiful futuristic concept art, high detailed 8k';
   const hiddenRule621 = 'Избегать текста и избегать инфографики.';
-  const outbound621Prompt =
-    skipHiddenRule || base621Prompt.toLowerCase().includes('избегать текста и избегать инфографики')
-      ? base621Prompt
-      : `${base621Prompt.replace(/[.!?\s]+$/, '')}. Обязательное правило: ${hiddenRule621}`;
-
-  const dedupKey621 = buildAiDedupSignature({
-    fn: 'fn_621',
-    userId,
-    prompt: outbound621Prompt,
-    extra: { aspectRatio, outputFormat, model }
-  });
-
+  const outbound621Prompt = skipHiddenRule || base621Prompt.toLowerCase().includes('избегать текста и избегать инфографики')
+    ? base621Prompt
+    : `${base621Prompt.replace(/[.!?\s]+$/, '')}. Обязательное правило: ${hiddenRule621}`;
+  const dedupKey621 = buildAiDedupSignature({ fn: 'fn_621', userId, prompt: outbound621Prompt, extra: { aspectRatio, outputFormat, model } });
   const { value: result621, fromDedupCache } = await runWithAiHourlyDedup({
     dedupKey: dedupKey621,
     signal,
     executor: async () => {
       try {
         const payload = {
-          function_id: 621,
-          functions_base_id: "appkq3HrzrxYxoAV8",
-          bot_id: Number(protalkBotId) || 66275,
-          bot_token: protalkBotToken,
-          arguments: {
-            prompt: outbound621Prompt,
-            aspect_ratio: aspectRatio,
-            output_format: outputFormat,
-            log_url: effectiveLogUrl,
-            log_chat_id: effectiveLogChatId
-          }
+          function_id: 621, functions_base_id: "appkq3HrzrxYxoAV8", bot_id: Number(protalkBotId) || 66275, bot_token: protalkBotToken,
+          arguments: { prompt: outbound621Prompt, aspect_ratio: aspectRatio, output_format: outputFormat, log_url: effectiveLogUrl, log_chat_id: effectiveLogChatId }
         };
-
         let resData: any = null;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= profile621.maxAttempts; attempt++) {
           throwIfAborted(signal);
-          const { signal: reqSignal, cleanup } = composeAbortSignal(75000, signal);
+          const attemptStartedAt = Date.now();
+          const { signal: reqSignal, cleanup } = composeAbortSignal(profile621.timeoutMs, signal);
           try {
             const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-              signal: reqSignal
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: reqSignal
             });
+            const elapsedMs = Date.now() - attemptStartedAt;
             if (res.ok) {
               resData = await res.json();
               const fnErr = extractProTalkFunctionError(resData);
               if (fnErr) {
-                if (/502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr) && attempt < 3) {
-                  await sleepWithSignal(1200 * attempt, signal);
+                if (shouldNoRetrySlowError(0, fnErr, elapsedMs, profile621)) {
+                  throw new ProTalkBotError(buildResilientNoRetryMessage(profile621, fnErr, elapsedMs), 'GATEWAY_504_NO_RETRY');
+                }
+                if ((isFastImageFetchError(fnErr) || /502|503|rate limit/i.test(fnErr)) && attempt < profile621.maxAttempts) {
+                  await sleepWithSignal(profile621.fastTransientRetryDelayMs, signal);
                   continue;
                 }
-                throw new ProTalkBotError(`Функция 621 вернула ошибку: ${fnErr}`, fnErr);
+                throw new ProTalkBotError(`${profile621.label} вернула ошибку: ${fnErr}`, fnErr);
               }
               break;
             }
             const errText = await res.text().catch(() => '');
             const aiErr = isAiErrorResponse(errText);
-            const isTransient =
-              res.status === 429 ||
-              res.status >= 500 ||
-              /502|503|504|gateway|time-out|timeout/i.test(errText);
-            if (isTransient && attempt < 3) {
-              await sleepWithSignal(1200 * attempt, signal);
+            if (shouldNoRetrySlowError(res.status, errText, elapsedMs, profile621)) {
+              throw new ProTalkBotError(buildResilientNoRetryMessage(profile621, `HTTP ${res.status}`, elapsedMs), 'GATEWAY_504_NO_RETRY');
+            }
+            if ((res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503) && attempt < profile621.maxAttempts) {
+              await sleepWithSignal(profile621.fastTransientRetryDelayMs, signal);
               continue;
             }
-            if (aiErr) {
-              throw new ProTalkBotError(`Функция 621 вернула ошибку: HTTP ${res.status} (${aiErr})`, aiErr);
-            }
-            throw new ProTalkBotError(`Функция 621 вернула статус ${res.status}`, errText.slice(0, 200));
+            if (aiErr) throw new ProTalkBotError(`${profile621.label} вернула ошибку: HTTP ${res.status} (${aiErr})`, aiErr);
+            throw new ProTalkBotError(`${profile621.label} вернула статус ${res.status}`, errText.slice(0, 200));
           } catch (innerErr: any) {
-            if (isScenarioAbortedError(innerErr) || signal?.aborted) {
-              throwIfAborted(signal);
-              throw innerErr;
-            }
+            const elapsedMs = Date.now() - attemptStartedAt;
+            if (isScenarioAbortedError(innerErr) || signal?.aborted) { throwIfAborted(signal); throw innerErr; }
+            if (innerErr?.rawError === 'GATEWAY_504_NO_RETRY') throw innerErr;
             const errMsg = String(innerErr?.message || '');
-            const isTransientErr =
-              !isProTalkBotError(innerErr) ||
-              /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(errMsg);
-            if (isTransientErr && attempt < 3) {
-              await sleepWithSignal(1200 * attempt, signal);
+            if (innerErr?.name === 'TimeoutError' || innerErr?.name === 'AbortError' || shouldNoRetrySlowError(0, errMsg, elapsedMs, profile621)) {
+              throw new ProTalkBotError(buildResilientNoRetryMessage(profile621, errMsg || 'timeout', elapsedMs), 'GATEWAY_504_NO_RETRY');
+            }
+            if (!isProTalkBotError(innerErr) && /econnreset|fetch failed|network|socket/i.test(errMsg) && attempt < profile621.maxAttempts) {
+              await sleepWithSignal(profile621.fastTransientRetryDelayMs, signal);
               continue;
             }
             throw innerErr;
-          } finally {
-            cleanup();
-          }
+          } finally { cleanup(); }
         }
 
         const imgObj = resData?.images?.[0] || resData?.result?.images?.[0] || resData?.data?.[0];
@@ -704,6 +705,9 @@ export async function callProTalkFunction621(options: {
               hostProtocol
             });
             if (saved.publicUrl) finalPublicUrl = saved.publicUrl;
+            if (!saved.isPermanent) {
+              console.warn('[protalk:621] Generated image not persisted to permanent TGF:', finalPublicUrl.slice(0, 140));
+            }
           }
 
           return {
@@ -873,11 +877,16 @@ ${limitedHistory.map((t, idx) => `${idx + 1}. "${t}"`).join('\n')}
   if (styleContext?.templatePrompt) styleLines.push(`Направление контент-плана: ${styleContext.templatePrompt}`);
   const styleSection = styleLines.join('\n');
 
-  const neuroplanDbPrompt = await getRequiredScenarioPrompt('neuroplan', 'plan_15_days');
+  const [neuroplanDbPrompt, neuroInfoVars] = await Promise.all([
+    getRequiredScenarioPrompt('neuroplan', 'plan_15_days'),
+    getPromptInfopovodVars(userId, 'text')
+  ]);
   const renderedNeuroplanUser = renderPromptTemplate(neuroplanDbPrompt.user_prompt_template, {
     idea: idea.trim(),
     style_section: styleSection,
-    history_section: historySection.trim()
+    history_section: historySection.trim(),
+    infopovod_block: neuroInfoVars.infopovod_block,
+    native_ad_rule: neuroInfoVars.native_ad_rule
   });
   const prompt = combineSystemAndUserPrompt(neuroplanDbPrompt.system_prompt, renderedNeuroplanUser);
 

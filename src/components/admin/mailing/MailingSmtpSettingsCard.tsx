@@ -237,7 +237,7 @@ export const MailingSmtpSettingsCard: React.FC<MailingSmtpSettingsCardProps> = (
               <input
                 type="number"
                 min={1}
-                max={20}
+                max={100}
                 value={tgBatch}
                 onChange={(e) => setTgBatch(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-pink-300 text-[14px] font-mono text-slate-900"
@@ -248,7 +248,7 @@ export const MailingSmtpSettingsCard: React.FC<MailingSmtpSettingsCardProps> = (
               <input
                 type="number"
                 min={200}
-                max={30000}
+                max={90000}
                 step={100}
                 value={tgDelay}
                 onChange={(e) => setTgDelay(e.target.value)}
@@ -260,7 +260,7 @@ export const MailingSmtpSettingsCard: React.FC<MailingSmtpSettingsCardProps> = (
               <input
                 type="number"
                 min={1}
-                max={15}
+                max={100}
                 value={emailBatch}
                 onChange={(e) => setEmailBatch(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-pink-300 text-[14px] font-mono text-slate-900"
@@ -271,7 +271,7 @@ export const MailingSmtpSettingsCard: React.FC<MailingSmtpSettingsCardProps> = (
               <input
                 type="number"
                 min={200}
-                max={30000}
+                max={90000}
                 step={100}
                 value={emailDelay}
                 onChange={(e) => setEmailDelay(e.target.value)}

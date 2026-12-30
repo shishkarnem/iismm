@@ -6,7 +6,7 @@ import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import { apiRouter } from "./src/server/api";
 import { DB } from "./src/server/db";
-import { flushPendingPgWrites, getPgDB } from "./src/server/db/postgres";
+import { flushPendingPgWrites, getPgCoreDB, getPgDB } from "./src/server/db/postgres";
 import { startCentralizedCronWorker } from "./src/server/cronWorker";
 import { registerSeoCrawlRoutes, registerSeoSsrHtmlRoutes } from "./src/server/seo/seoRoutes";
 import { registerAppVersionRoutes } from "./src/server/seo/appVersionRoutes";
@@ -19,8 +19,11 @@ import { truncateToLastSentenceFit } from "./src/shared/humanPrompts/sentenceCla
 import { registerChannelBrandingRoutes } from "./src/server/channels/channelBrandingRoutes";
 import { registerOnboardingRoutes } from "./src/server/onboarding/onboardingRoutes";
 import { registerTelegramUsersBatchRoutes } from "./src/server/admin/telegramUsersBatchRoutes";
+import { registerTgVerifyJobRoutes, resumeInterruptedTgVerifyJobsOnStartup } from "./src/server/admin/tgVerifyWorker";
+import { reconcileInterruptedScenariosOnStartup } from "./src/server/admin/startupReconciler";
 import { registerAdminMailingRoutes } from "./src/server/admin/mailing/mailingRoutes";
 import { registerColdMailingRoutes } from "./src/server/admin/mailing/cold/coldMailingRoutes";
+import { resumeInterruptedMailingsOnStartup } from "./src/server/admin/mailing/worker/mailingWorker";
 import { registerEcosystemProductsRoutes } from "./src/server/admin/ecosystemProductsRoutes";
 import { syncSmtpEnvSecretsToDb } from "./src/server/admin/mailing/smtpConfigService";
 import { normalizeStoredGalleryAvatarUrlsInDb } from "./src/server/channelAvatarService";
@@ -37,6 +40,16 @@ import { normalizeProTalkMediaUrl } from "./src/constants/proTalkStorage";
 import { registerParserAndCrosspostRoutes } from "./src/server/parser/parserRoutes";
 import { startParserSyncTransport } from "./src/server/parser/sync/parserPollingAndWatchdog";
 import { registerPublicRssAndEmbedRoutes } from "./src/server/crosspost/rssAndEmbedRoutes";
+import { registerExternalCrosspostRoutes } from "./src/server/crosspost/platforms/platformRoutes";
+import { registerOkRoutes } from "./src/server/ok/okRouter";
+import { registerDzenRoutes } from "./src/server/dzen/dzenRouter";
+import { registerTelegraphRoutes } from "./src/server/telegraph/telegraphRouter";
+import { registerLiveJournalRoutes } from "./src/server/livejournal/ljRouter";
+import { registerBastyonRoutes } from "./src/server/bastyon/bastyonRouter";
+import { registerBoostyRoutes } from "./src/server/boosty/boostyRouter";
+import { startPeriodicDbCleanup } from "./src/server/maintenance/dbCleanupService";
+import { getPromptInfopovodVars } from "./src/server/infopovods/infopovodService";
+import { syncInfopovodAndNativeAdIntoDbPrompts } from "./src/server/infopovods/infopovodPromptMigration";
 
 dotenv.config();
 
@@ -110,6 +123,7 @@ registerOnboardingRoutes(app);
 
 // Admin Cascading Batch Telegram User Verification & Full Gallery Photo Sync
 registerTelegramUsersBatchRoutes(app);
+registerTgVerifyJobRoutes(app);
 
 // Admin Mailing Section (Telegram Rich & Email HTML + PostgreSQL SMTP config)
 registerAdminMailingRoutes(app);
@@ -118,8 +132,45 @@ registerColdMailingRoutes(app);
 // Telegram Parser Bot (@iismmAI), Crossposting Rules, Channel Slot Queue & Public RSS/Embed Widgets
 registerParserAndCrosspostRoutes(app);
 registerPublicRssAndEmbedRoutes(app);
+registerExternalCrosspostRoutes(app);
 
-// Ensure all /api data endpoints wait for Cloud PostgreSQL hydration if accessed during startup,
+const isCoreFastApiPath = (reqPath: string): boolean => {
+  return (
+    reqPath.startsWith("/auth/") ||
+    reqPath === "/admin/session" ||
+    reqPath === "/admin/login" ||
+    reqPath === "/admin/logout" ||
+    reqPath === "/users/me" ||
+    reqPath === "/user-profile" ||
+    reqPath === "/user/profile" ||
+    reqPath === "/user" ||
+    reqPath === "/channels" ||
+    reqPath.startsWith("/channels/") ||
+    reqPath === "/dzen" ||
+    reqPath.startsWith("/dzen/") ||
+    reqPath === "/ok" ||
+    reqPath.startsWith("/ok/") ||
+    reqPath === "/vk" ||
+    reqPath.startsWith("/vk/") ||
+    reqPath === "/livejournal" ||
+    reqPath.startsWith("/livejournal/") ||
+    reqPath === "/bastyon" ||
+    reqPath.startsWith("/bastyon/") ||
+    reqPath === "/boosty" ||
+    reqPath.startsWith("/boosty/") ||
+    reqPath === "/tarifs" ||
+    reqPath.startsWith("/tarifs/") ||
+    reqPath === "/tariffs" ||
+    reqPath.startsWith("/tariffs/") ||
+    reqPath === "/onboarding" ||
+    reqPath.startsWith("/onboarding/") ||
+    reqPath === "/teams" ||
+    reqPath.startsWith("/teams/")
+  );
+};
+
+// Ensure /api data endpoints wait for Cloud PostgreSQL hydration if accessed during startup:
+// auth, profile, channels, teams, and social config wait only for fast Phase 1 core tables (~2-3s),
 // while /api/status and /health respond immediately for deployment health checks.
 app.use("/api", async (req, _res, next) => {
   if (req.path === "/status" || req.path === "/health") {
@@ -127,14 +178,25 @@ app.use("/api", async (req, _res, next) => {
   }
   if (!isPgDbReady) {
     try {
-      await getPgDB();
-      isPgDbReady = true;
+      if (isCoreFastApiPath(req.path)) {
+        await getPgCoreDB();
+      } else {
+        await getPgDB();
+        isPgDbReady = true;
+      }
     } catch (err) {
       console.warn("[API DB Readiness] Continuing after startup hydration warning:", err);
     }
   }
   next();
 });
+
+registerOkRoutes(app);
+registerDzenRoutes(app);
+registerTelegraphRoutes(app);
+registerLiveJournalRoutes(app);
+registerBastyonRoutes(app);
+registerBoostyRoutes(app);
 
 // Register tgsmm2 API Router
 app.use("/api", apiRouter);
@@ -354,6 +416,7 @@ app.post("/api/ai/rewrite", async (req, res) => {
       ? `(Учитывай референс видео от пользователя: "${videoExampleRef}")`
       : '';
 
+    const rewriteInfoVars = await getPromptInfopovodVars(String(req.body?.userId || ''), 'text');
     const userPrompt = renderPromptTemplate(rewritePromptRec.user_prompt_template, {
       style_source: styleUrlOrChannel || referenceChannelSelected || 'креативный, профессиональный, вовлекающий',
       reference_channel_rules: referenceChannelRules,
@@ -362,7 +425,9 @@ app.post("/api/ai/rewrite", async (req, res) => {
       source_content: content,
       image_instruction: imageInstruction,
       video_instruction: videoInstruction,
-      format_system_prompt: formatPromptRec.system_prompt
+      format_system_prompt: formatPromptRec.system_prompt,
+      infopovod_block: rewriteInfoVars.infopovod_block,
+      native_ad_rule: rewriteInfoVars.native_ad_rule
     });
 
     const combinedPrompt = `${combineSystemAndUserPrompt(rewritePromptRec.system_prompt, userPrompt)}\n\n${buildAntiSlopInstructionBlock()}`;
@@ -419,9 +484,12 @@ app.post("/api/ai/improve", async (req, res) => {
       getRequiredScenarioPrompt('format_beauty_post', targetFmt)
     ]);
 
+    const improveInfoVars = await getPromptInfopovodVars(String(req.body?.userId || ''), 'text');
     const userPrompt = renderPromptTemplate(improvePromptRec.user_prompt_template, {
       format_system_prompt: beautyFormatRec.system_prompt,
-      source_content: content
+      source_content: content,
+      infopovod_block: improveInfoVars.infopovod_block,
+      native_ad_rule: improveInfoVars.native_ad_rule
     });
 
     const response = await ai.models.generateContent({
@@ -544,6 +612,7 @@ app.post("/api/ai/generate", async (req, res) => {
       ? 'Обязательно найди актуальную информацию в интернете по этой теме перед написанием, чтобы подкрепить текст реальными фактами.'
       : '';
 
+    const genInfoVars = await getPromptInfopovodVars(String(req.body?.userId || ''), 'text');
     const userPrompt = renderPromptTemplate(genPromptRec.user_prompt_template, {
       platform: platform || 'Telegram',
       topic,
@@ -554,7 +623,9 @@ app.post("/api/ai/generate", async (req, res) => {
       image_instruction: imageInstruction,
       video_instruction: videoInstruction,
       search_instruction: searchInstruction,
-      format_system_prompt: genFormatRec.system_prompt
+      format_system_prompt: genFormatRec.system_prompt,
+      infopovod_block: genInfoVars.infopovod_block,
+      native_ad_rule: genInfoVars.native_ad_rule
     });
 
     // Configure tools if search is requested
@@ -993,9 +1064,20 @@ async function bootstrap() {
       await syncSmtpEnvSecretsToDb().catch((e) => console.warn("[SMTP DB] Env sync warning:", e));
       await normalizeStoredGalleryAvatarUrlsInDb();
       startCentralizedCronWorker(15000);
+      void resumeInterruptedMailingsOnStartup().catch((e) =>
+        console.warn("[MailingWorker] Startup resume warning:", e)
+      );
+      void resumeInterruptedTgVerifyJobsOnStartup().catch((e) =>
+        console.warn("[TgVerifyWorker] Startup resume warning:", e)
+      );
+      void reconcileInterruptedScenariosOnStartup().catch((e) =>
+        console.warn("[StartupReconciler] Startup warning:", e)
+      );
       void startParserSyncTransport().catch((e) =>
         console.warn("[ParserSync] Startup warning:", e)
       );
+      startPeriodicDbCleanup();
+      void syncInfopovodAndNativeAdIntoDbPrompts().catch(() => null);
     } catch (err) {
       console.error("[PostgreSQL ProTalk iismm2] Startup initialization error:", err);
     }

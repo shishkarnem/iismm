@@ -12,7 +12,11 @@ import { AdminPromptsTab } from './admin/prompts/AdminPromptsTab';
 import { AdminEcosystemProductsTab } from './admin/ecosystem/AdminEcosystemProductsTab';
 import { notifyPricingConfigUpdated } from '../hooks/usePricingConfig';
 
+import { AdminAccessGate } from './admin/security/AdminAccessGate';
+import { UserAccount } from '../types';
+
 interface SystemAdminProps {
+  currentUser?: UserAccount;
   currentUserEmail: string;
   triggerToast: (type: 'success' | 'error', message: string) => void;
   onDeleteDayRequest?: (id: string) => Promise<void>;
@@ -22,19 +26,19 @@ interface SystemAdminProps {
 type AdminSubTab = 'sql' | 'prompts' | 'ecosystem' | 'bot' | 'triggers' | 'posts' | 'settings' | 'pricing' | 'users';
 
 export default function SystemAdmin({
-  currentUserEmail = 'shishkarnem@gmail.com',
+  currentUser,
+  currentUserEmail = '',
   triggerToast = (type, msg) => console.log(type, msg),
   onDeleteDayRequest,
   onEditPost
 }: Partial<SystemAdminProps>) {
-  const [systemPasswordInput, setSystemPasswordInput] = useState('');
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return sessionStorage.getItem('system_admin_unlocked') === 'true';
-    }
-    return false;
-  });
-  const [passwordError, setPasswordError] = useState('');
+  const effectiveUser: UserAccount = currentUser || ({
+    id: '',
+    email: currentUserEmail || '',
+    role: 'user',
+    balance: 0,
+    createdAt: new Date().toISOString()
+  } as UserAccount);
   const [activeSubTab, setActiveSubTab] = useState<AdminSubTab>('sql');
 
   const [users, setUsers] = useState<User[]>([]);
@@ -51,18 +55,6 @@ export default function SystemAdmin({
   const [cronLoading, setCronLoading] = useState(false);
   const [runningCronId, setRunningCronId] = useState<string | null>(null);
 
-  const handleUnlockSystemAdmin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (systemPasswordInput.trim() === 'wkL35eTm') {
-      setIsUnlocked(true);
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem('system_admin_unlocked', 'true');
-      }
-      setPasswordError('');
-    } else {
-      setPasswordError('Неверный системный пароль доступа');
-    }
-  };
 
   const fetchPosts = async () => {
     setPostsLoading(true);
@@ -289,51 +281,8 @@ export default function SystemAdmin({
     { value: 'users', label: 'Пользователи и балансы', icon: <Users size={16} /> }
   ];
 
-  if (!isUnlocked) {
-    return (
-      <div className="min-h-[400px] flex items-center justify-center p-4">
-        <div className="max-w-md w-full p-[1.5px] rounded-3xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 shadow-xl">
-          <div className="rounded-[22.5px] bg-gradient-to-r from-sky-100/85 via-pink-100/85 via-orange-100/85 via-pink-100/85 to-sky-100/85 backdrop-blur-xl p-6 sm:p-8 space-y-6 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 flex items-center justify-center mx-auto text-white shadow-md">
-              <Shield className="w-8 h-8" />
-            </div>
-            <div className="space-y-1.5">
-              <h2 className="text-[20px] font-bold bg-gradient-to-r from-sky-700 via-pink-600 via-orange-600 via-pink-600 to-sky-700 bg-clip-text text-transparent">
-                Вход в системное администрирование
-              </h2>
-              <p className="text-[14px] text-slate-700 font-medium">
-                Для доступа к системным параметрам введите главный пароль
-              </p>
-            </div>
-            <form onSubmit={handleUnlockSystemAdmin} className="space-y-4 text-left">
-              <div className="space-y-1.5">
-                <label className="text-[14px] text-slate-800 font-bold block">Пароль доступа</label>
-                <input
-                  type="password"
-                  value={systemPasswordInput}
-                  onChange={(e) => setSystemPasswordInput(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                  className="w-full px-4 py-3 bg-white/85 border border-pink-300 rounded-xl text-[14px] text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-pink-400"
-                />
-              </div>
-              {passwordError && (
-                <p className="text-[14px] text-rose-600 font-semibold text-center">{passwordError}</p>
-              )}
-              <button
-                type="submit"
-                className="w-full py-3 px-6 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-bold rounded-xl shadow-md hover:brightness-105 transition-all cursor-pointer"
-              >
-                Войти в панель
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
+    <AdminAccessGate currentUser={effectiveUser}>
     <div className="space-y-6 pb-12 min-w-0">
       {/* Переключатель разделов: вертикальный выпадающий список на мобильных и градиентные вкладки на десктопе */}
       <div className="lg:hidden">
@@ -408,6 +357,15 @@ export default function SystemAdmin({
           settings={settings}
           settingsLoading={settingsLoading}
           isSavingSettings={isSavingSettings}
+          adminUserId={
+            String(
+              users.find(
+                (u) =>
+                  String(u.email || '').toLowerCase() ===
+                  String(currentUserEmail || '').toLowerCase()
+              )?.id || '16926299042'
+            )
+          }
           onChangeSettings={setSettings}
           onSaveSettings={handleSaveSettings}
           triggerToast={triggerToast}
@@ -445,5 +403,6 @@ export default function SystemAdmin({
         />
       )}
     </div>
+    </AdminAccessGate>
   );
 }

@@ -87,6 +87,10 @@ const PLATFORM_CONFIG: Record<SocialNetwork, { name: string; emoji: string; bg: 
   ok: { name: 'Одноклассники', emoji: '🟠', bg: 'bg-gradient-to-br from-orange-400 to-orange-600', iconClass: 'text-orange-500', brandColor: '#ed812b' },
   tenchat: { name: 'TenChat', emoji: '👔', bg: 'bg-gradient-to-br from-sky-500 to-pink-500', iconClass: 'text-teal-650', brandColor: '#0052cc' },
   dzen: { name: 'Дзен', emoji: '☯️', bg: 'bg-gradient-to-br from-neutral-800 to-neutral-950', iconClass: 'text-zinc-900', brandColor: '#000000' },
+  telegraph: { name: 'Telegraph', emoji: '📄', bg: 'bg-gradient-to-br from-sky-500 via-pink-500 to-orange-500', iconClass: 'text-sky-600', brandColor: '#0284c7' },
+  livejournal: { name: 'LiveJournal (ЖЖ)', emoji: '✏️', bg: 'bg-gradient-to-br from-sky-500 via-pink-500 to-orange-500', iconClass: 'text-sky-700', brandColor: '#004359' },
+  bastyon: { name: 'Bastyon', emoji: '⚡', bg: 'bg-gradient-to-br from-sky-500 via-pink-500 to-orange-500', iconClass: 'text-sky-700', brandColor: '#0077ff' },
+  boosty: { name: 'Boosty', emoji: '🔥', bg: 'bg-gradient-to-br from-orange-400 via-pink-500 to-sky-500', iconClass: 'text-orange-600', brandColor: '#f15f2c' },
   tiktok: { name: 'TikTok', emoji: '🎵', bg: 'bg-gradient-to-br from-teal-400 via-stone-900 to-rose-400', iconClass: 'text-neutral-900', brandColor: '#01f1e2' },
   max: { name: 'Max', emoji: '⭐', bg: 'bg-gradient-to-br from-gray-800 to-zinc-950', iconClass: 'text-zinc-950', brandColor: '#111827' }
 };

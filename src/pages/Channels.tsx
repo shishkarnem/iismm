@@ -25,6 +25,13 @@ import ProfileHeader from '../components/ProfileHeader';
 import { ChannelBotAddWizard } from '../components/channels/ChannelBotAddWizard';
 import { ChannelBrandingEditor } from '../components/channels/ChannelBrandingEditor';
 import { VkChannelsToolbar } from '../components/channels/vk/VkChannelsToolbar';
+import { OkChannelsToolbar } from '../components/channels/ok/OkChannelsToolbar';
+import { DzenChannelsToolbar } from '../components/channels/dzen/DzenChannelsToolbar';
+import { TelegraphChannelsToolbar } from '../components/channels/telegraph/TelegraphChannelsToolbar';
+import { LjChannelsToolbar } from '../components/channels/livejournal/LjChannelsToolbar';
+import { BastyonChannelsToolbar } from '../components/channels/bastyon/BastyonChannelsToolbar';
+import { BoostyChannelsToolbar } from '../components/channels/boosty/BoostyChannelsToolbar';
+import { HubPlatformFilter, SocialPlatformHubBar } from '../components/channels/SocialPlatformHubBar';
 import { ChannelAvatarUploader } from '../components/selections/ChannelAvatarUploader';
 import { AutoGrowVoiceTextarea } from '../components/ui-kit/AutoGrowVoiceTextarea';
 import { usePricingConfig } from '../hooks/usePricingConfig';
@@ -57,6 +64,7 @@ export default function Channels({
   const descCostLabel = formatIirkyCount(pricing.textAi.channelDescription);
 
   const [isAddingNew, setIsAddingNew] = useState(false);
+  const [hubPlatform, setHubPlatform] = useState<HubPlatformFilter>('all');
   const [isMobileTabModalOpen, setIsMobileTabModalOpen] = useState(false);
 
   // Manual creation states
@@ -385,9 +393,50 @@ export default function Channels({
         </div>
       )}
 
-      {/* Compact VKontakte toolbar (mobile icons + desktop buttons) opening centered modals */}
-      <VkChannelsToolbar userId={activeUserId} />
+      {/* Unified platform switcher (Telegram · VKontakte · Odnoklassniki) */}
+      <SocialPlatformHubBar
+        activePlatform={hubPlatform}
+        onChange={setHubPlatform}
+        telegramCount={channels.length}
+      />
 
+      {/* Compact VKontakte toolbar */}
+      {(hubPlatform === 'all' || hubPlatform === 'vk') && (
+        <VkChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact Odnoklassniki toolbar (personal wall, multi-group, limits & queue) */}
+      {(hubPlatform === 'all' || hubPlatform === 'okru') && (
+        <OkChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact Dzen toolbar (multi-tenant RSS 2.0 feeds, @zen_sync_bot & domain verification) */}
+      {(hubPlatform === 'all' || hubPlatform === 'dzen') && (
+        <DzenChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact Telegraph toolbar (1-click telegra.ph accounts & longread publishing) */}
+      {(hubPlatform === 'all' || hubPlatform === 'telegraph') && (
+        <TelegraphChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact LiveJournal toolbar (personal blogs & communities via XML-RPC) */}
+      {(hubPlatform === 'all' || hubPlatform === 'livejournal') && (
+        <LjChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact Bastyon toolbar (Pocketnet profile lookup, rule converter & webhook bridge) */}
+      {(hubPlatform === 'all' || hubPlatform === 'bastyon') && (
+        <BastyonChannelsToolbar userId={activeUserId} />
+      )}
+
+      {/* Compact Boosty toolbar (crosspost from TG/VK/OK/Dzen, teaser, tiers & webhook bridge) */}
+      {(hubPlatform === 'all' || hubPlatform === 'boosty') && (
+        <BoostyChannelsToolbar userId={activeUserId} />
+      )}
+
+      {(hubPlatform === 'all' || hubPlatform === 'telegram') && (
+      <div className="space-y-4 min-w-0">
       {/* Bot Connection + Immediate Post-Connect Avatar & 1-Iirka Description Editor */}
       <ChannelBotAddWizard
         userId={activeUserId}
@@ -400,7 +449,7 @@ export default function Channels({
       {/* Manual Channel Addition Toggle & Form */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <h3 className="text-[16px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 via-pink-600 to-sky-600 bg-clip-text text-transparent">
-          Мои подключенные каналы ({channels.length})
+          Подключенные каналы Telegram ({channels.length})
         </h3>
         <button
           type="button"
@@ -613,6 +662,19 @@ export default function Channels({
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-xl text-[14px] font-extrabold bg-gradient-to-r from-sky-500 via-pink-500 to-orange-500 text-white shrink-0">
+                                Telegram
+                              </span>
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-xl text-[14px] font-bold bg-white/85 border border-pink-300 text-slate-900 shrink-0">
+                                {(() => {
+                                  const chOwner = String(ch.userId || '').trim();
+                                  const me = String(activeUserId || '').trim();
+                                  const isSameAdmin =
+                                    (chOwner === '169262990' || chOwner === '16926299042') &&
+                                    (me === '169262990' || me === '16926299042');
+                                  return !chOwner || chOwner === me || isSameAdmin ? 'Мой' : 'Команда';
+                                })()}
+                              </span>
                               <h4 className="font-extrabold text-slate-900 text-[16px] break-words">
                                 {ch.name}
                               </h4>
@@ -733,6 +795,8 @@ export default function Channels({
           </div>
         </div>
       </div>
+      </div>
+      )}
 
       {/* Delete Confirmation Modal (light translucent gradient, zero dark overlay) */}
       {deletingChannel && (

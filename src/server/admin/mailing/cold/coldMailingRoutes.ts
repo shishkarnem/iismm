@@ -139,11 +139,25 @@ export function registerColdMailingRoutes(app: Express): void {
         return;
       }
       const statusFilter = String(req.query.status || 'all').trim();
-      const [users, stats] = await Promise.all([
-        listExternalTgUsers(botId, statusFilter),
+      const previewLimit = Math.max(
+        1,
+        Math.min(5000, Number(req.query.limit) || (statusFilter === 'Активный' ? 50000 : 200))
+      );
+      const [users, activeUsers, stats] = await Promise.all([
+        statusFilter === 'Активный'
+          ? listExternalTgUsers(botId, 'Активный', 0)
+          : listExternalTgUsers(botId, statusFilter, previewLimit),
+        statusFilter === 'Активный'
+          ? Promise.resolve<Awaited<ReturnType<typeof listExternalTgUsers>> | null>(null)
+          : listExternalTgUsers(botId, 'Активный', 0),
         getExternalTgBotStats(botId)
       ]);
-      res.json({ success: true, users, stats });
+      res.json({
+        success: true,
+        users,
+        activeUsers: activeUsers ?? users,
+        stats
+      });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'Ошибка загрузки базы Telegram ID' });
     }
@@ -218,7 +232,11 @@ export function registerColdMailingRoutes(app: Express): void {
         bot,
         batchSize: Number(req.body?.batchSize) || 5,
         delayMs: Number(req.body?.delayMs) || 350,
-        onlyUnchecked: req.body?.onlyUnchecked !== false
+        onlyUnchecked: req.body?.onlyUnchecked !== false,
+        onlyErrors: Boolean(req.body?.onlyErrors),
+        excludeTelegramIds: Array.isArray(req.body?.excludeTelegramIds)
+          ? req.body.excludeTelegramIds.map((id: any) => Number(id)).filter((id: number) => Number.isFinite(id))
+          : undefined
       });
       res.json({ success: true, ...result });
     } catch (err: any) {

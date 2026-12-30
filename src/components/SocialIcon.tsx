@@ -95,6 +95,50 @@ export default function SocialIcon({ platform, className = '', size = 16 }: Soci
           <path d="M12 0L14.733 9.267L24 12L14.733 14.733L12 24L9.267 14.733L0 12L9.267 9.267L12 0Z" />
         </svg>
       );
+    case 'telegraph':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width={size}
+          height={size}
+          className={`${defaultColors} ${className}`}
+        >
+          <path d="M4 4h16v3.5h-6.2V20h-3.6V7.5H4V4z" />
+        </svg>
+      );
+    case 'livejournal':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width={size}
+          height={size}
+          className={`${defaultColors} ${className}`}
+        >
+          <path d="M3 3l5.5 2.2 9.8 9.8-3.3 3.3-9.8-9.8L3 3zm13.4 13.4l2.1-2.1L21 17l-4 4-0.6-4.6z" />
+        </svg>
+      );
+    case 'bastyon':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width={size}
+          height={size}
+          className={`${defaultColors} ${className}`}
+        >
+          <path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3l5.6 3.1-5.6 3.1-5.6-3.1L12 4.3zm-6 4.8l5 2.8v6.2l-5-2.8V9.1zm7 9v-6.2l5-2.8v6.2l-5 2.8z" />
+        </svg>
+      );
+    case 'boosty':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width={size}
+          height={size}
+          className={`${defaultColors} ${className}`}
+        >
+          <path d="M13.6 2L6.8 14.3h4.1l-1.5 7.7 7.8-12.5h-4.3L13.6 2z" />
+        </svg>
+      );
     case 'tenchat':
       return (
         <svg 

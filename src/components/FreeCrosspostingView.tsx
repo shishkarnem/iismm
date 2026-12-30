@@ -18,6 +18,11 @@ import { TelegramParserCrosspostSection } from './crosspost/TelegramParserCrossp
 import { ChannelQueueSettingsCard } from './crosspost/ChannelQueueSettingsCard';
 import { PublicRssEmbedCard } from './crosspost/PublicRssEmbedCard';
 import { RssPresetsCatalogCard } from './crosspost/RssPresetsCatalogCard';
+import { ExternalPlatformsManager } from './crosspost/platforms/ExternalPlatformsManager';
+import { DzenRssCard } from './crosspost/dzen/DzenRssCard';
+import { LjChannelsToolbar } from './channels/livejournal/LjChannelsToolbar';
+import { BastyonChannelsToolbar } from './channels/bastyon/BastyonChannelsToolbar';
+import { BoostyChannelsToolbar } from './channels/boosty/BoostyChannelsToolbar';
 import {
   deduplicateChannels,
   formatChannelOptionLabel,
@@ -35,7 +40,11 @@ type CrosspostSectionFilter =
   | 'channel_queue'
   | 'rss_presets'
   | 'rss_embed'
-  | 'dzen_setka';
+  | 'external_api'
+  | 'dzen_setka'
+  | 'livejournal'
+  | 'bastyon'
+  | 'boosty';
 
 const SECTION_OPTIONS: Array<{ value: CrosspostSectionFilter; label: string }> = [
   { value: 'tg_parser', label: 'Парсинг (@iismmAI)' },
@@ -43,7 +52,11 @@ const SECTION_OPTIONS: Array<{ value: CrosspostSectionFilter; label: string }> =
   { value: 'channel_queue', label: 'Очередь канала (слоты)' },
   { value: 'rss_presets', label: 'Внешние Rss-ленты (10 готовых)' },
   { value: 'rss_embed', label: 'Лента Rss и виджет на сайт' },
-  { value: 'dzen_setka', label: 'Дзен и Сетка' }
+  { value: 'external_api', label: 'Внешние площадки (API)' },
+  { value: 'dzen_setka', label: 'Дзен и Сетка' },
+  { value: 'livejournal', label: 'LiveJournal (ЖЖ)' },
+  { value: 'bastyon', label: 'Bastyon (Pocketnet)' },
+  { value: 'boosty', label: 'Boosty (TG/ВК/ОК → Boosty)' }
 ];
 
 export default function FreeCrosspostingView({ channels = [], currentUser }: FreeCrosspostingViewProps) {
@@ -143,9 +156,29 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
       {/* SECTION 5: PUBLIC RSS & WEBSITE WIDGET */}
       {activeSection === 'rss_embed' && <PublicRssEmbedCard channels={dedupedChannels} />}
 
-      {/* SECTION 5: DZEN & SETKA */}
+      {/* SECTION 6: EXTERNAL PLATFORMS (WAVE 1 API) */}
+      {activeSection === 'external_api' && <ExternalPlatformsManager currentUser={currentUser} />}
+
+      {/* SECTION 6B: LIVEJOURNAL (XML-RPC) */}
+      {activeSection === 'livejournal' && (
+        <LjChannelsToolbar userId={String(currentUser?.id || currentUser?.telegram_id || '')} />
+      )}
+
+      {/* SECTION 6C: BASTYON (POCKETNET) */}
+      {activeSection === 'bastyon' && (
+        <BastyonChannelsToolbar userId={String(currentUser?.id || currentUser?.telegram_id || '')} />
+      )}
+
+      {/* SECTION 6D: BOOSTY (CROSSPOST FROM TG/VK/OK/DZEN) */}
+      {activeSection === 'boosty' && (
+        <BoostyChannelsToolbar userId={String(currentUser?.id || currentUser?.telegram_id || '')} />
+      )}
+
+      {/* SECTION 7: DZEN & SETKA */}
       {activeSection === 'dzen_setka' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          <DzenRssCard channels={dedupedChannels} currentUser={currentUser} />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-gradient-to-r from-sky-100/90 via-pink-100/90 via-orange-100/90 via-pink-100/90 to-sky-100/90 backdrop-blur-md border border-pink-200/80 rounded-3xl p-5 md:p-6 shadow-xs flex flex-col justify-between space-y-6">
             <div className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-pink-200/70 pb-4">
@@ -453,6 +486,7 @@ export default function FreeCrosspostingView({ channels = [], currentUser }: Fre
               </a>
             </div>
           </div>
+        </div>
         </div>
       )}
 

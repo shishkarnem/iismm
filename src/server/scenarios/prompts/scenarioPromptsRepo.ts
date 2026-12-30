@@ -596,6 +596,11 @@ export async function seedMissingScenarioPromptsInDb(): Promise<{ inserted: numb
     }
   } catch {}
 
+  try {
+    const { syncInfopovodAndNativeAdIntoDbPrompts } = await import('../../infopovods/infopovodPromptMigration');
+    await syncInfopovodAndNativeAdIntoDbPrompts({ force: true }).catch(() => null);
+  } catch {}
+
   lastLocalMutationAt = Date.now();
   invalidateScenarioPromptsCache();
   return { inserted, total: existing.length + inserted };

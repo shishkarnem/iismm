@@ -72,6 +72,12 @@ export function canonicalizeArticleUrl(rawUrl: string): string {
     return u.toString();
   } catch { return trimmed.split('#')[0]; }
 }
+function getDistinctItemFragment(rawUrl: string): string {
+  try {
+    const h = new URL(String(rawUrl || '').trim()).hash.replace(/^#/, '').trim();
+    return h && !/^(?:top|comments?|more|readmore|reply|respond|content|main|header|footer|share|disqus_thread)$/i.test(h) ? h : '';
+  } catch { return ''; }
+}
 function extractVideoLinksFromContent(rawHtml: string, mediaUrls: string[]): string[] {
   const found: string[] = [];
   const push = (val?: string) => {
@@ -652,17 +658,25 @@ export async function fetchAndMergeRssFeeds(urls: string[]): Promise<{
     }
   }
 
-  // Cross-feed deduplication by canonical URL (or contentHash fallback), merging independent source hosts
+  // Cross-feed deduplication by canonical URL (or contentHash fallback), merging independent source hosts.
+  // Preserve distinct items that share a base URL with different #fragment IDs (e.g. anekdot.ru/#1657802)
+  // or distinct guids within the same feed.
   // For Hacker News feeds (frontpage + newest), count hnrss.org as one host and prefer frontpage metrics
   const dedupMap = new Map<string, ParsedRssItem & { _sourceHosts: Set<string>; _isHnFrontpage: boolean }>();
   for (const it of rawItems) {
-    const key = it.canonicalUrl || it.discussionUrl || it.contentHash;
+    const baseKey = it.canonicalUrl || it.discussionUrl || it.contentHash;
+    const frag = getDistinctItemFragment(it.link);
+    let key = frag ? `${baseKey}#${frag}` : baseKey;
     const isFrontpage = /hnrss\.org\/frontpage/i.test(it.feedUrl);
     const hostKey = /hnrss\.org/i.test(it.feedUrl)
       ? 'hnrss.org'
       : it.fromFeedHost || getNormalizedHost(it.feedUrl) || getNormalizedHost(it.link);
 
-    const existing = dedupMap.get(key);
+    let existing = dedupMap.get(key);
+    if (existing && existing.feedUrl === it.feedUrl && ((existing.guid && it.guid && existing.guid !== it.guid) || (existing.contentHash && it.contentHash && existing.contentHash !== it.contentHash))) {
+      key = `${key}::${crypto.createHash('sha1').update(`${it.guid || ''}|${it.link || ''}|${it.contentHash || ''}`).digest('hex').slice(0, 10)}`;
+      existing = dedupMap.get(key);
+    }
     if (!existing) {
       const hosts = new Set<string>();
       if (hostKey) hosts.add(hostKey);

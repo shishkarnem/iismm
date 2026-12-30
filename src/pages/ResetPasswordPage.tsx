@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { UserAccount } from '../types';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl } from '../constants/proTalkStorage';
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
+import { PasswordInput } from '../components/ui-kit/inputs/PasswordInput';
 
 interface ResetPasswordPageProps {
   onSuccessLogin: (user: UserAccount) => void;
@@ -145,14 +146,13 @@ export default function ResetPasswordPage({ onSuccessLogin, onNavigate }: ResetP
                   <label className="text-[14px] text-slate-700 font-bold block">
                     Новый пароль
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     placeholder="••••••••"
                     value={newPassword}
                     onChange={e => setNewPassword(e.target.value)}
                     required
                     minLength={4}
-                    className="w-full bg-white/80 border border-pink-300 p-3 rounded-xl text-[14px] focus:ring-2 focus:ring-pink-400 focus:bg-white focus:outline-none font-medium transition-all"
+                    inputClassName="w-full bg-white/80 border border-pink-300 p-3 rounded-xl text-[14px] focus:ring-2 focus:ring-pink-400 focus:bg-white focus:outline-none font-medium transition-all"
                   />
                 </div>
 
@@ -160,14 +160,13 @@ export default function ResetPasswordPage({ onSuccessLogin, onNavigate }: ResetP
                   <label className="text-[14px] text-slate-700 font-bold block">
                     Подтвердите новый пароль
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     placeholder="••••••••"
                     value={confirmPassword}
                     onChange={e => setConfirmPassword(e.target.value)}
                     required
                     minLength={4}
-                    className="w-full bg-white/80 border border-pink-300 p-3 rounded-xl text-[14px] focus:ring-2 focus:ring-pink-400 focus:bg-white focus:outline-none font-medium transition-all"
+                    inputClassName="w-full bg-white/80 border border-pink-300 p-3 rounded-xl text-[14px] focus:ring-2 focus:ring-pink-400 focus:bg-white focus:outline-none font-medium transition-all"
                   />
                 </div>
 

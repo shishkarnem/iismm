@@ -3,6 +3,7 @@ import { AlertCircle, ArrowLeft, FileText, Plus, Sparkles } from 'lucide-react';
 import { Channel, DayRequest, PostTemplate, User } from '../types';
 import { canUseRazgon } from '../utils/tariff/tariffUtils';
 import { pickRandomMorningTimeMsk } from '../utils/schedule/morningTimeRandomizer';
+import { getPostStatusBucket } from '../utils/formatting/postStats';
 import {
   consumeTakeStylePayload,
   GenerationTemplateItem,
@@ -16,6 +17,24 @@ const ScenariosPage = lazy(() =>
 const FreeCrosspostingView = lazy(() => import('../components/FreeCrosspostingView'));
 const VkPostEditorTab = lazy(() =>
   import('../components/post-editor/vk/VkPostEditorTab').then((m) => ({ default: m.VkPostEditorTab }))
+);
+const OkPostEditorTab = lazy(() =>
+  import('../components/post-editor/ok/OkPostEditorTab').then((m) => ({ default: m.OkPostEditorTab }))
+);
+const DzenPostEditorTab = lazy(() =>
+  import('../components/post-editor/dzen/DzenPostEditorTab').then((m) => ({ default: m.DzenPostEditorTab }))
+);
+const TelegraphPostEditorTab = lazy(() =>
+  import('../components/post-editor/telegraph/TelegraphPostEditorTab').then((m) => ({ default: m.TelegraphPostEditorTab }))
+);
+const LjPostEditorTab = lazy(() =>
+  import('../components/post-editor/livejournal/LjPostEditorTab').then((m) => ({ default: m.LjPostEditorTab }))
+);
+const BastyonPostEditorTab = lazy(() =>
+  import('../components/post-editor/bastyon/BastyonPostEditorTab').then((m) => ({ default: m.BastyonPostEditorTab }))
+);
+const BoostyPostEditorTab = lazy(() =>
+  import('../components/post-editor/boosty/BoostyPostEditorTab').then((m) => ({ default: m.BoostyPostEditorTab }))
 );
 
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
@@ -110,7 +129,22 @@ export default function Posts({
   const currentSubTab = currentPath ? getSubTabFromPath(currentPath) : localSubTab;
 
   const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
-  const [editorPlatform, setEditorPlatform] = useState<'telegram' | 'vk'>('telegram');
+  const [editorPlatform, setEditorPlatform] = useState<'telegram' | 'vk' | 'okru' | 'dzen' | 'telegraph' | 'livejournal' | 'bastyon' | 'boosty'>('telegram');
+
+  const isVkPostRecord = (post?: DayRequest | null): boolean => {
+    if (!post) return false;
+    const cat = String(post.category || '').trim().toLowerCase();
+    const ch = String(post.channel || '').trim().toLowerCase();
+    const tpl = String(post.requestTemplate || '').trim().toLowerCase();
+    const metaPlatform = String((post as any)?.styleMeta?.platform || '').trim().toLowerCase();
+    return (
+      metaPlatform === 'vk' ||
+      cat === 'вконтакте' ||
+      cat.includes('вконтакте') ||
+      ch === 'вконтакте' ||
+      tpl.startsWith('сценарий вконтакте:')
+    );
+  };
 
   const [isFallbackFetching, setIsFallbackFetching] = useState(false);
   const [fallbackPost, setFallbackPost] = useState<DayRequest | null>(null);
@@ -186,35 +220,6 @@ export default function Posts({
     () => Array.from(new Set(dayRequests.map((r) => r.category).filter(Boolean))) as string[],
     [dayRequests]
   );
-
-  const getPostStatusBucket = (post: DayRequest): 'scheduled' | 'error' | 'published' | 'other' => {
-    const raw = String(post.status || '').toLowerCase().trim();
-    if (raw === 'ошибка' || raw === 'failed' || raw === 'error') return 'error';
-    if (
-      raw === 'опубликован' ||
-      raw === 'опубликовано' ||
-      raw === 'отправлен' ||
-      raw === 'отправлено' ||
-      raw === 'published' ||
-      raw === 'sent' ||
-      raw === 'успешно' ||
-      Boolean(post.isPublished) ||
-      Boolean(post.published)
-    ) {
-      return 'published';
-    }
-    if (
-      raw === 'запланирован' ||
-      raw === 'запланировано' ||
-      raw === 'отложено' ||
-      raw === 'scheduled' ||
-      raw === 'pending' ||
-      (raw !== 'отменено' && raw !== 'cancelled' && Boolean(post.triggerSchedule?.enabled))
-    ) {
-      return 'scheduled';
-    }
-    return 'other';
-  };
 
   const baseFilteredPosts = useMemo(() => {
     return dayRequests.filter((post) => {
@@ -500,6 +505,14 @@ export default function Posts({
   const activePost = dayRequestsWithFallback.find((p) => p.id === activePostId);
 
   useEffect(() => {
+    if (activePost) {
+      setEditorPlatform(isVkPostRecord(activePost) ? 'vk' : 'telegram');
+    } else if (!activePostId && takeStyleDraft) {
+      setEditorPlatform('telegram');
+    }
+  }, [activePost?.id, activePostId, Boolean(takeStyleDraft)]);
+
+  useEffect(() => {
     if (!activePostId) {
       setFallbackPost(null);
       setFallbackNotFound(false);
@@ -575,38 +588,154 @@ export default function Posts({
 
   // Режим редактирования выбранного поста или создания нового по кнопке «Взять стиль»
   if ((activePostId && activePost) || (takeStyleDraft && !activePostId)) {
-    const initialVkMedia = [
-      ...(Array.isArray(activePost?.attachmentUrls) ? activePost.attachmentUrls : []),
-      ...(activePost?.attachmentUrl ? [activePost.attachmentUrl] : [])
-    ].filter(Boolean);
+    const activeMediaItems: Array<{ url?: string; posterUrl?: string; type?: string }> =
+      Array.isArray((activePost as any)?.styleMeta?.mediaItems)
+        ? (activePost as any).styleMeta.mediaItems
+        : [];
+    const initialVkMedia = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(activePost?.attachmentUrls) ? activePost.attachmentUrls : []),
+          ...(Array.isArray((activePost as any)?.albumUrls) ? (activePost as any).albumUrls : []),
+          ...activeMediaItems.map((m) => m?.url || m?.posterUrl || ''),
+          ...(activePost?.attachmentUrl ? [activePost.attachmentUrl] : [])
+        ]
+          .map((u) => String(u || '').trim())
+          .filter(Boolean)
+      )
+    );
 
     return (
       <div className="space-y-4 min-w-0">
-        {/* Platform tab switcher: Telegram (V2/Rich) vs VKontakte (in development) */}
+        {/* Platform switcher: Telegram (V2/Rich) · VKontakte · Odnoklassniki */}
         <div className="p-[1.5px] rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 shadow-sm min-w-0">
-          <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/88 via-pink-100/88 via-orange-100/88 via-pink-100/88 to-sky-100/88 backdrop-blur-xl p-2 flex flex-col sm:flex-row gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setEditorPlatform('telegram')}
-              className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
-                editorPlatform === 'telegram'
-                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
-                  : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
-              }`}
-            >
-              Telegram (V2 / Rich)
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditorPlatform('vk')}
-              className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
-                editorPlatform === 'vk'
-                  ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
-                  : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
-              }`}
-            >
-              ВКонтакте (в разработке)
-            </button>
+          <div className="rounded-[14.5px] bg-gradient-to-r from-sky-100/88 via-pink-100/88 via-orange-100/88 via-pink-100/88 to-sky-100/88 backdrop-blur-xl p-2 min-w-0">
+            {/* Mobile: dropdown select (no horizontal scroll!) */}
+            <div className="sm:hidden">
+              <select
+                value={editorPlatform}
+                onChange={(e) => setEditorPlatform(e.target.value as 'telegram' | 'vk' | 'okru' | 'dzen' | 'telegraph' | 'livejournal' | 'bastyon' | 'boosty')}
+                aria-label="Площадка публикации"
+                className="w-full h-11 px-3.5 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-extrabold cursor-pointer"
+              >
+                <option value="telegram" className="text-slate-900 bg-white">
+                  Telegram (V2 / Rich)
+                </option>
+                <option value="vk" className="text-slate-900 bg-white">
+                  ВКонтакте
+                </option>
+                <option value="okru" className="text-slate-900 bg-white">
+                  Одноклассники
+                </option>
+                <option value="dzen" className="text-slate-900 bg-white">
+                  Дзен (RSS 2.0)
+                </option>
+                <option value="telegraph" className="text-slate-900 bg-white">
+                  Telegraph (telegra.ph)
+                </option>
+                <option value="livejournal" className="text-slate-900 bg-white">
+                  LiveJournal (ЖЖ)
+                </option>
+                <option value="bastyon" className="text-slate-900 bg-white">
+                  Bastyon (Pocketnet)
+                </option>
+                <option value="boosty" className="text-slate-900 bg-white">
+                  Boosty
+                </option>
+              </select>
+            </div>
+
+            {/* Desktop: gradient buttons (wrap cleanly on narrower screens) */}
+            <div className="hidden sm:flex flex-wrap gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('telegram')}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'telegram'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Telegram (V2 / Rich)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('vk')}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'vk'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                ВКонтакте
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('okru')}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'okru'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Одноклассники
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('dzen')}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'dzen'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Дзен
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('telegraph')}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'telegraph'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Telegraph
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('livejournal')}
+                className={`flex-1 min-w-[120px] px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'livejournal'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                LiveJournal
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('bastyon')}
+                className={`flex-1 min-w-[120px] px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'bastyon'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Bastyon
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorPlatform('boosty')}
+                className={`flex-1 min-w-[120px] px-4 py-2.5 rounded-xl text-[14px] font-extrabold transition-all cursor-pointer border ${
+                  editorPlatform === 'boosty'
+                    ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-slate-900 border-pink-300'
+                }`}
+              >
+                Boosty
+              </button>
+            </div>
           </div>
         </div>
 
@@ -627,9 +756,148 @@ export default function Posts({
                 />
               </div>
               <VkPostEditorTab
+                key={activePostId || 'new-vk'}
                 userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
                 initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
                 initialMediaUrls={initialVkMedia}
+                initialMediaItems={activeMediaItems}
+              />
+            </div>
+          ) : editorPlatform === 'okru' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <OkPostEditorTab
+                key={activePostId || 'new-ok'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialMediaUrls={initialVkMedia}
+              />
+            </div>
+          ) : editorPlatform === 'dzen' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <DzenPostEditorTab
+                key={activePostId || 'new-dzen'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialTitle={activePost?.title || ''}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialCoverUrl={initialVkMedia[0] || ''}
+              />
+            </div>
+          ) : editorPlatform === 'telegraph' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <TelegraphPostEditorTab
+                key={activePostId || 'new-telegraph'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialTitle={activePost?.title || ''}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialCoverUrl={initialVkMedia[0] || ''}
+              />
+            </div>
+          ) : editorPlatform === 'livejournal' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <LjPostEditorTab
+                key={activePostId || 'new-lj'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialTitle={activePost?.title || ''}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialCoverUrl={initialVkMedia[0] || ''}
+              />
+            </div>
+          ) : editorPlatform === 'bastyon' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <BastyonPostEditorTab
+                key={activePostId || 'new-bastyon'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialTitle={activePost?.title || ''}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialCoverUrl={initialVkMedia[0] || ''}
+              />
+            </div>
+          ) : editorPlatform === 'boosty' ? (
+            <div className="space-y-4 min-w-0">
+              <div className="flex justify-start">
+                <ResponsiveActionBtn
+                  icon={<ArrowLeft size={16} />}
+                  label="Назад к списку постов"
+                  onClick={() => {
+                    setEditorPlatform('telegram');
+                    setTakeStyleDraft(null);
+                    setActivePostId(null);
+                  }}
+                  variant="outline"
+                  alwaysShowLabel={true}
+                />
+              </div>
+              <BoostyPostEditorTab
+                key={activePostId || 'new-boosty'}
+                userId={String(currentUser?.id || userProfilePostsId || '16926299042')}
+                initialTitle={activePost?.title || ''}
+                initialText={activePost?.postText || activePost?.promptText || takeStyleDraft?.styleDesc || ''}
+                initialCoverUrl={initialVkMedia[0] || ''}
               />
             </div>
           ) : (

@@ -140,7 +140,9 @@ export default function SuperadminPanel({
 
       <TelegramUsersSyncModal
         isOpen={isSyncModalOpen}
+        userId={_currentUser?.id}
         onClose={() => setIsSyncModalOpen(false)}
+        onReopen={() => setIsSyncModalOpen(true)}
         onSyncComplete={handleSyncComplete}
       />
     </div>

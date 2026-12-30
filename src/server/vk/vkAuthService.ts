@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import { getVkServerConfig } from './vkConfig';
 import {
+  getCachedVkReadResponse,
+  setCachedVkReadResponse,
+  waitVkLaneRateLimit
+} from './limits/vkProtection';
+import {
   VkAccountRow,
   getVkAccount,
   getVkOAuthStateRow,
@@ -118,10 +123,15 @@ export function resolveVkRedirectUri(configuredUrls: string[], requestOriginHint
 export async function createVkAuthUrl(params: {
   userId: string;
   requestOriginHint?: string;
+  callbackMode?: 'postmessage' | 'redirect';
 }): Promise<{
   url: string;
   nonce: string;
   redirectUri: string;
+  state: string;
+  appId: string;
+  scope: string;
+  origin: string;
 }> {
   pruneExpiredStates();
   const cfg = await getVkServerConfig();
@@ -152,21 +162,36 @@ export async function createVkAuthUrl(params: {
     console.warn('[vkAuthService] Could not persist OAuth state to PG (using memory fallback):', err instanceof Error ? err.message : String(err));
   });
 
-  // Request basic profile scopes + extended publishing scopes (VK grants those approved for the app)
-  const scope = 'vkid.personal_info email groups wall photos video docs';
+  // Request basic profile scopes + all 14 extended scopes enabled in VK ID cabinet
+  const scope =
+    'vkid.personal_info email phone groups wall photos video docs stories stats market friends status pages notifications notes';
   const authUrl = new URL('https://id.vk.ru/authorize');
   authUrl.searchParams.set('response_type', 'code');
   authUrl.searchParams.set('client_id', cfg.appId);
+  authUrl.searchParams.set('app_id', cfg.appId);
   authUrl.searchParams.set('redirect_uri', redirectUri);
   authUrl.searchParams.set('state', state);
   authUrl.searchParams.set('code_challenge', codeChallenge);
   authUrl.searchParams.set('code_challenge_method', 'S256');
   authUrl.searchParams.set('scope', scope);
 
+  // Use VK ID Web SDK postMessage callback mode by default so id.vk.ru sends
+  // { code, device_id, state } directly to window.opener without redirecting
+  // through reverse proxies that block percent-encoded query strings.
+  if (params.callbackMode !== 'redirect' && origin) {
+    authUrl.searchParams.set('origin', origin);
+    authUrl.searchParams.set('sdk_type', 'vkid');
+    authUrl.searchParams.set('v', '2.6.12');
+  }
+
   return {
     url: authUrl.toString(),
     nonce,
-    redirectUri
+    redirectUri,
+    state,
+    appId: cfg.appId,
+    scope,
+    origin
   };
 }
 
@@ -398,13 +423,17 @@ export async function exchangeVkAuthorizationCode(params: {
  * Thread-safe (mutex-locked) access token getter with single-use refresh_token rotation.
  * Prevents parallel cron jobs from double-spending the refresh_token and killing the VK session.
  */
-export async function getValidVkAccessToken(userId: string): Promise<string | null> {
+export async function getValidVkAccessToken(
+  userId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<string | null> {
   const key = String(userId);
+  const forceRefresh = Boolean(options?.forceRefresh);
   const acc = await getVkAccount(key);
   if (!acc || !acc.access_token) return null;
 
-  // Still valid with 2-minute safety margin
-  if (Number(acc.expires_at || 0) > Date.now() + 120_000) {
+  // Still valid with 2-minute safety margin (unless caller explicitly requests refresh after error_code 5)
+  if (!forceRefresh && Number(acc.expires_at || 0) > Date.now() + 120_000) {
     return acc.access_token;
   }
 
@@ -419,7 +448,7 @@ export async function getValidVkAccessToken(userId: string): Promise<string | nu
     try {
       const freshAcc = await getVkAccount(key);
       if (!freshAcc) return null;
-      if (Number(freshAcc.expires_at || 0) > Date.now() + 120_000) {
+      if (!forceRefresh && Number(freshAcc.expires_at || 0) > Date.now() + 120_000) {
         return freshAcc.access_token;
       }
       if (!freshAcc.refresh_token) return freshAcc.access_token;
@@ -509,16 +538,22 @@ export async function syncVkTargetsForUser(userId: string): Promise<{
 
   if (token) {
     try {
-      const apiUrl = new URL('https://api.vk.ru/method/groups.get');
-      apiUrl.searchParams.set('access_token', token);
-      apiUrl.searchParams.set('v', cfg.apiVersion || '5.199');
-      apiUrl.searchParams.set('filter', 'admin,editor');
-      apiUrl.searchParams.set('extended', '1');
-      apiUrl.searchParams.set('count', '100');
-      apiUrl.searchParams.set('fields', 'photo_100,photo_200,screen_name,type');
+      const cacheKey = `groups.get:${userId}`;
+      let data = getCachedVkReadResponse<any>(cacheKey);
+      if (!data) {
+        await waitVkLaneRateLimit(userId, 'read');
+        const apiUrl = new URL('https://api.vk.ru/method/groups.get');
+        apiUrl.searchParams.set('access_token', token);
+        apiUrl.searchParams.set('v', cfg.apiVersion || '5.199');
+        apiUrl.searchParams.set('filter', 'admin,editor');
+        apiUrl.searchParams.set('extended', '1');
+        apiUrl.searchParams.set('count', '100');
+        apiUrl.searchParams.set('fields', 'photo_100,photo_200,screen_name,type');
 
-      const res = await fetch(apiUrl.toString(), { signal: AbortSignal.timeout(12_000) });
-      const data = await res.json().catch(() => ({} as any));
+        const res = await fetch(apiUrl.toString(), { signal: AbortSignal.timeout(12_000) });
+        data = await res.json().catch(() => ({} as any));
+        if (!data?.error) setCachedVkReadResponse(cacheKey, data);
+      }
 
       if (data?.error) {
         const code = Number(data.error?.error_code || 0);
@@ -620,16 +655,22 @@ export async function addVkCommunityByLink(
     role: string;
   } | null = null;
 
-  const tryLookup = async (token: string): Promise<typeof groupInfo> => {
+  const tryLookup = async (token: string, laneKey: string): Promise<typeof groupInfo> => {
     if (!token) return null;
-    const apiUrl = new URL('https://api.vk.ru/method/groups.getById');
-    apiUrl.searchParams.set('access_token', token);
-    apiUrl.searchParams.set('v', cfg.apiVersion || '5.199');
-    apiUrl.searchParams.set('group_id', identifier);
-    apiUrl.searchParams.set('fields', 'photo_100,photo_200,screen_name,type');
+    const cacheKey = `groups.getById:${identifier.toLowerCase()}`;
+    let data = getCachedVkReadResponse<any>(cacheKey);
+    if (!data) {
+      await waitVkLaneRateLimit(laneKey, 'read');
+      const apiUrl = new URL('https://api.vk.ru/method/groups.getById');
+      apiUrl.searchParams.set('access_token', token);
+      apiUrl.searchParams.set('v', cfg.apiVersion || '5.199');
+      apiUrl.searchParams.set('group_id', identifier);
+      apiUrl.searchParams.set('fields', 'photo_100,photo_200,screen_name,type');
 
-    const res = await fetch(apiUrl.toString(), { signal: AbortSignal.timeout(12_000) });
-    const data = await res.json().catch(() => ({} as any));
+      const res = await fetch(apiUrl.toString(), { signal: AbortSignal.timeout(12_000) });
+      data = await res.json().catch(() => ({} as any));
+      if (!data?.error) setCachedVkReadResponse(cacheKey, data);
+    }
     if (data?.error) return null;
 
     // VK API 5.199 returns { response: { groups: [...] } } or legacy { response: [...] }
@@ -653,7 +694,9 @@ export async function addVkCommunityByLink(
     };
   };
 
-  groupInfo = (await tryLookup(serviceToken)) || (await tryLookup(userToken || ''));
+  groupInfo =
+    (await tryLookup(serviceToken, 'service')) ||
+    (await tryLookup(userToken || '', userId));
 
   if (!groupInfo) {
     // Allow fallback when the user pasted a pure numeric group_id

@@ -10,12 +10,15 @@ import { Channel, DayRequest, UserAccount } from '../../types';
 import {
   OnboardingStateRecord,
   OnboardingAccountInfo,
-  ONBOARDING_TARIFF_CARDS
+  ONBOARDING_TARIFF_CARDS,
+  ONBOARDING_TRACK_OPTIONS,
+  OnboardingNetworkTrack
 } from './onboardingTypes';
 import { OnboardingStep1Account } from './OnboardingStep1Account';
 import { OnboardingStep2Channel } from './OnboardingStep2Channel';
 import { OnboardingStep3Post } from './OnboardingStep3Post';
 import { OnboardingStep4ScenarioRunner } from '../onboarding-preview/OnboardingStep4ScenarioRunner';
+import { OkPresetTemplatesBar } from '../scenarios/ok/OkPresetTemplatesBar';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 
 export interface OnboardingTourBannerProps {
@@ -112,7 +115,7 @@ export const OnboardingTourBanner: React.FC<OnboardingTourBannerProps> = ({
               Быстрый вводный тур за 4 шага ({doneCount} из 4 выполнено)
             </div>
             <div className="text-[14px] text-slate-700 font-medium break-words">
-              Получите +300 Иирок, оформите канал, протестируйте пост и запустите автосценарий
+              Выберите свою сеть: Telegram, ВКонтакте, Одноклассники, Дзен или все сразу — и запустите первый пост и сценарий
             </div>
           </div>
         </div>
@@ -163,12 +166,29 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
   onRefreshAll,
   onCompletionChange
 }) => {
-  const userId = user?.id || '16926299042';
+  const userId = user?.id ? String(user.id) : '';
+  const trackStorageKey = userId ? `iismm_onboarding_track_${userId}` : 'iismm_onboarding_track';
+  const [networkTrack, setNetworkTrack] = useState<OnboardingNetworkTrack>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage.getItem(trackStorageKey) : null;
+      if (saved === 'telegram' || saved === 'vk' || saved === 'ok' || saved === 'multi') return saved;
+    } catch {}
+    return 'telegram';
+  });
   const [activeStep, setActiveStep] = useState<number>(1);
   const [stateRecord, setStateRecord] = useState<OnboardingStateRecord | null>(null);
   const [accountInfo, setAccountInfo] = useState<OnboardingAccountInfo | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string>('');
   const [scenarioSavedId, setScenarioSavedId] = useState<string>('');
+
+  const handleSelectTrack = (nextTrack: OnboardingNetworkTrack) => {
+    setNetworkTrack(nextTrack);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(trackStorageKey, nextTrack);
+      }
+    } catch {}
+  };
 
   const fetchOnboardingStatus = useCallback(async () => {
     if (!userId) return;
@@ -249,9 +269,28 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
   );
   const allFourCompleted = step1Done && step2Done && step3Done && step4Done;
 
+  const step2Title =
+    networkTrack === 'vk'
+      ? '2. Страница и группы ВК'
+      : networkTrack === 'ok'
+      ? '2. Профиль и группы OK'
+      : networkTrack === 'dzen'
+      ? '2. Канал и RSS Дзена'
+      : networkTrack === 'telegraph'
+      ? '2. Аккаунт Telegraph'
+      : networkTrack === 'livejournal'
+      ? '2. Журнал LiveJournal'
+      : networkTrack === 'bastyon'
+      ? '2. Канал Bastyon'
+      : networkTrack === 'boosty'
+      ? '2. Блог Boosty'
+      : networkTrack === 'multi'
+      ? '2. Все площадки'
+      : '2. Свой канал';
+
   const stepItems = [
-    { num: 1, title: '1. Аккаунт и +300', done: step1Done },
-    { num: 2, title: '2. Свой канал', done: step2Done },
+    { num: 1, title: networkTrack === 'vk' || networkTrack === 'ok' || networkTrack === 'dzen' || networkTrack === 'telegraph' || networkTrack === 'livejournal' || networkTrack === 'bastyon' || networkTrack === 'boosty' ? '1. Вход (TG по желанию)' : '1. Аккаунт и +300', done: step1Done },
+    { num: 2, title: step2Title, done: step2Done },
     { num: 3, title: '3. Пост и тест', done: step3Done },
     { num: 4, title: '4. Автосценарий', done: step4Done },
     { num: 5, title: 'Возможности тарифов', done: Boolean(stateRecord?.tourCompleted || allFourCompleted) }
@@ -279,6 +318,47 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
               <X className="w-4 h-4 text-pink-600" />
               <span>Закрыть</span>
             </button>
+          </div>
+
+          {/* Network Track Selector (mobile dropdown + desktop 4-col grid, no horizontal scroll) */}
+          <div className="p-3 rounded-2xl bg-white/75 border border-pink-300 space-y-2 min-w-0">
+            <div className="text-[14px] font-extrabold text-slate-900">
+              Какую соцсеть настраиваем сейчас? (можно переключить в любой момент)
+            </div>
+            <div className="sm:hidden">
+              <GradientSelect
+                label="Выберите соцсеть для вводного тура"
+                value={networkTrack}
+                onChange={(val) => handleSelectTrack(val as OnboardingNetworkTrack)}
+                options={ONBOARDING_TRACK_OPTIONS.map((t) => ({
+                  value: t.id,
+                  label: t.title,
+                  hint: t.description
+                }))}
+              />
+            </div>
+            <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {ONBOARDING_TRACK_OPTIONS.map((opt) => {
+                const isPicked = networkTrack === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectTrack(opt.id)}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer min-w-0 ${
+                      isPicked
+                        ? 'bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white border-pink-400 shadow-sm'
+                        : 'bg-white/85 hover:bg-white text-slate-900 border-pink-300'
+                    }`}
+                  >
+                    <div className="text-[14px] font-extrabold break-words">{opt.title}</div>
+                    <div className={`text-[14px] leading-snug mt-0.5 break-words ${isPicked ? 'text-white/95' : 'text-slate-700'}`}>
+                      {opt.badge}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Mobile Step Selector (No horizontal scrolling on mobile!) */}
@@ -325,6 +405,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
             <OnboardingStep1Account
               userId={userId}
               account={accountInfo}
+              networkTrack={networkTrack}
               onRefreshAccount={async () => {
                 await fetchOnboardingStatus();
                 await onRefreshAll();
@@ -343,6 +424,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
               telegramId={resolvedTelegramId}
               channels={channels}
               selectedChannelId={selectedChannelId}
+              networkTrack={networkTrack}
               onSelectChannelId={(id) => setSelectedChannelId(id)}
               onRefresh={async () => {
                 await onRefreshAll();
@@ -367,6 +449,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
               telegramId={resolvedTelegramId}
               channels={channels}
               selectedChannelId={selectedChannelId}
+              networkTrack={networkTrack}
               onAddDayRequest={onAddDayRequest}
               onOpenPostConstructor={(postId) => {
                 persistProgress({ step3Done: true, createdPostId: postId, currentStep: 4 });
@@ -386,9 +469,26 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
             />
           )}
 
-          {/* Step 4: Instant Scenario Template Creation + Live Test Run + Formatted Result Preview */}
+          {/* Step 4: Instant Scenario Template Creation + Network Presets */}
           {activeStep === 4 && (
-            <OnboardingStep4ScenarioRunner
+            <div className="space-y-4 min-w-0">
+              {(networkTrack === 'vk' || networkTrack === 'ok' || networkTrack === 'multi') && (
+                <div className="p-4 rounded-3xl bg-white/80 border border-pink-300 space-y-3 min-w-0">
+                  <div className="text-[14px] font-bold text-slate-800 break-words">
+                    Готовые шаблоны сценариев для выбранной соцсети — нажмите любой, чтобы открыть конструктор сценариев:
+                  </div>
+                  <OkPresetTemplatesBar
+                    defaultFilter={networkTrack}
+                    onSelectPreset={async () => {
+                      await persistProgress({ step4Done: true, currentStep: 5 });
+                      await onRefreshAll();
+                      onClose();
+                      onNavigate('/scenarios');
+                    }}
+                  />
+                </div>
+              )}
+              <OnboardingStep4ScenarioRunner
               userId={userId}
               telegramId={resolvedTelegramId}
               channels={channels}
@@ -424,6 +524,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
                 setActiveStep(5);
               }}
             />
+            </div>
           )}
 
           {/* Final Screen (Step 5): What Tariffs Give + CTA to /tarif */}
@@ -476,16 +577,25 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-3 flex-wrap pt-2 border-t border-pink-300/70">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await persistProgress({ tourCompleted: true, dismissed: true });
-                    onClose();
-                  }}
-                  className="px-4 py-2.5 rounded-2xl bg-white/90 hover:bg-white border border-pink-300 text-slate-800 text-[14px] font-extrabold cursor-pointer"
-                >
-                  Завершить вводный тур
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(2)}
+                    className="px-4 py-2.5 rounded-2xl bg-white/90 hover:bg-white border border-sky-300 text-slate-900 text-[14px] font-extrabold cursor-pointer"
+                  >
+                    Настроить ещё одну соцсеть
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await persistProgress({ tourCompleted: true, dismissed: true });
+                      onClose();
+                    }}
+                    className="px-4 py-2.5 rounded-2xl bg-white/90 hover:bg-white border border-pink-300 text-slate-800 text-[14px] font-extrabold cursor-pointer"
+                  >
+                    Завершить вводный тур
+                  </button>
+                </div>
 
                 <button
                   type="button"

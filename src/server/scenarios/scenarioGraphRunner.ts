@@ -875,6 +875,95 @@ export async function executeSingleScenarioNode(params: {
     });
   }
 
+  if (nodeType === 'action_publish_vk') {
+    const { executeVkPublishScenarioNode } = await import('../vk/scenario/vkScenarioPublishHelper');
+    return executeVkPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest,
+      runStartedAt: runStartedAt || (runningContext.runStartedAt ? new Date(runningContext.runStartedAt) : new Date())
+    });
+  }
+
+  if (nodeType === 'action_publish_ok') {
+    const { executeOkPublishScenarioNode } = await import('../ok/okScenarioHelper');
+    return executeOkPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'action_publish_dzen') {
+    const { executeDzenPublishScenarioNode } = await import('../dzen/dzenScenarioHelper');
+    return executeDzenPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'action_publish_telegraph') {
+    const { executeTelegraphPublishScenarioNode } = await import('../telegraph/telegraphScenarioHelper');
+    return executeTelegraphPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'action_publish_livejournal') {
+    const { executeLiveJournalPublishScenarioNode } = await import('../livejournal/ljScenarioHelper');
+    return executeLiveJournalPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'action_publish_bastyon') {
+    const { executeBastyonPublishScenarioNode } = await import('../bastyon/bastyonScenarioHelper');
+    return executeBastyonPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'action_publish_boosty') {
+    const { executeBoostyPublishScenarioNode } = await import('../boosty/boostyScenarioHelper');
+    return executeBoostyPublishScenarioNode({
+      config,
+      runningContext,
+      cleanUserId,
+      isTestRun,
+      allowLivePublishInTest
+    });
+  }
+
+  if (nodeType === 'trigger_ok_group') {
+    const { executeOkGroupTriggerNode } = await import('../ok/okScenarioHelper');
+    return executeOkGroupTriggerNode({
+      config,
+      runningContext,
+      cleanUserId,
+      scenarioId: scenarioMeta?.id,
+      isTestRun
+    });
+  }
+
   if (nodeType === 'notify_author') {
     return {
       output: { notified: true },

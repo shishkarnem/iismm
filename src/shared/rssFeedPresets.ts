@@ -47,10 +47,10 @@ export interface RssTriggerNodeConfig {
 export const RSS_PRESET_FEEDS: RssPresetFeedItem[] = [
   {
     id: 'anekdot_top',
-    url: 'https://www.anekdot.ru/rss/export_top.xml',
-    title: 'Топ лучших анекдотов (Anekdot.ru)',
+    url: 'https://www.anekdot.ru/rss/export_j.xml',
+    title: 'Свежая десятка анекдотов (Anekdot.ru)',
     category: 'Юмор и развлечения',
-    description: 'Свежие рейтинговые анекдоты и короткие смешные истории каждый день.',
+    description: 'Свежие полные анекдоты с текстом каждый день (export_j.xml).',
     recommendedFormat: 'v2'
   },
   {
@@ -369,18 +369,18 @@ export function normalizeRssTriggerConfig(raw?: Record<string, any>): RssTrigger
   const itemsCount = Math.max(1, Math.min(30, Number.isFinite(rawCount) ? Math.round(rawCount) : 1));
   const explicitDaysRaw = src.rssMaxAgeDays ?? src.maxAgeDays;
   const rawMaxAgeHours = Number(src.rssMaxAgeHours ?? src.maxAgeHours ?? 168);
+  const hasExplicitHours = src.rssMaxAgeHours !== undefined || src.maxAgeHours !== undefined;
+  const maxAgeHours = hasExplicitHours && Number.isFinite(rawMaxAgeHours)
+    ? rawMaxAgeHours <= 0
+      ? 0
+      : Math.max(1, Math.min(168, Math.round(rawMaxAgeHours)))
+    : explicitDaysRaw !== undefined && explicitDaysRaw !== null && explicitDaysRaw !== ''
+    ? Math.max(0, Math.min(7, Math.round(Number(explicitDaysRaw) || 0))) * 24
+    : 168;
   const maxAgeDays =
-    explicitDaysRaw !== undefined && explicitDaysRaw !== null && explicitDaysRaw !== ''
-      ? Math.max(1, Math.min(7, Math.round(Number(explicitDaysRaw) || 7)))
-      : !Number.isFinite(rawMaxAgeHours) || rawMaxAgeHours <= 0
-      ? 7
-      : Math.max(1, Math.min(7, Math.ceil(Math.min(168, rawMaxAgeHours) / 24)));
-  const maxAgeHours =
-    explicitDaysRaw !== undefined && explicitDaysRaw !== null && explicitDaysRaw !== ''
-      ? maxAgeDays * 24
-      : !Number.isFinite(rawMaxAgeHours) || rawMaxAgeHours <= 0
-      ? 168
-      : Math.max(24, Math.min(168, Math.round(rawMaxAgeHours)));
+    maxAgeHours <= 0
+      ? 0
+      : Math.max(1, Math.min(7, Math.ceil(maxAgeHours / 24)));
 
   const rawMediaMode = String(src.rssSourceMediaMode ?? src.sourceMediaMode ?? '')
     .trim()

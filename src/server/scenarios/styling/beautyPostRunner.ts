@@ -36,6 +36,7 @@ import {
   stripAllCapsWords,
   visibleV2Length
 } from './beautyFormatHelpers';
+import { getPromptInfopovodVars } from '../../infopovods/infopovodService';
 
 export { buildFormattedTopicHeadingLine, buildV2TextStylingContext };
 
@@ -133,11 +134,22 @@ export async function runV2BeautyAiPolishPass(params: {
   const defaultRulesText =
     'Оформи текст чисто в Telegram HTML v2 (<b>, <i>, <code>, <blockquote>, <tg-spoiler>), без markdown-решеток #, с одинарными переносами строк \\n или строго в ритме абзацев примера.';
 
+  const v2InfoVars = await getPromptInfopovodVars(cleanUserId, 'text');
+  const v2FallbackExtras = [
+    v2InfoVars.infopovod_block && !promptRecord.user_prompt_template.includes('infopovod_block')
+      ? v2InfoVars.infopovod_block
+      : '',
+    v2InfoVars.native_ad_rule && !promptRecord.user_prompt_template.includes('native_ad_rule')
+      ? v2InfoVars.native_ad_rule
+      : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic,
     style_title: v2Styling.resolvedStyleTitle,
     style_prompt: v2Styling.resolvedStylePrompt || 'Естественная, живая и читабельная авторская подача.',
-    extra_wishes: v2Styling.extraWishes,
+    extra_wishes: [v2Styling.extraWishes, v2FallbackExtras].filter(Boolean).join('\n\n'),
     preset_title: v2Styling.presetTitle || 'Свободное оформление v2',
     preset_rules: v2Styling.presetRules || defaultRulesText,
     target_min_chars: safeTargetMin,
@@ -146,7 +158,9 @@ export async function runV2BeautyAiPolishPass(params: {
     heading_rule: v2Styling.headingRule,
     format_flags_rules: v2Styling.formatFlagsRules,
     example_section: v2Styling.exampleSection,
-    source_text: sourceText
+    source_text: sourceText,
+    infopovod_block: v2InfoVars.infopovod_block,
+    native_ad_rule: v2InfoVars.native_ad_rule
   });
 
   const stylistPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
@@ -538,7 +552,18 @@ ${rawFormatExample.slice(0, 3500)}
     mediaBlocks.length > 0
       ? `В тексте присутствуют маркеры иллюстраций (${mediaBlocks.map((_, idx) => `[[MEDIA_${idx + 1}]]`).join(', ')}). ОБЯЗАТЕЛЬНО сохрани каждый маркер [[MEDIA_N]] на отдельной строке с пустыми строками вокруг в соответствующей главе и НЕ заменяй их на ссылки.`
       : '';
-  const effectiveExtraWishes = [extraWishes, mediaHintLine].filter(Boolean).join('\n');
+  const richInfoVars = await getPromptInfopovodVars(cleanUserId, 'text');
+  const richFallbackExtras = [
+    richInfoVars.infopovod_block && !promptRecord.user_prompt_template.includes('infopovod_block')
+      ? richInfoVars.infopovod_block
+      : '',
+    richInfoVars.native_ad_rule && !promptRecord.user_prompt_template.includes('native_ad_rule')
+      ? richInfoVars.native_ad_rule
+      : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const effectiveExtraWishes = [extraWishes, mediaHintLine, richFallbackExtras].filter(Boolean).join('\n');
   const compactStylePrompt =
     mediaBlocks.length > 0 && resolvedStyle.prompt.length > 1500
       ? resolvedStyle.prompt.slice(0, 1500).trim()
@@ -557,7 +582,9 @@ ${rawFormatExample.slice(0, 3500)}
     heading_rule: headingRule,
     format_flags_rules: formatFlagsRules,
     example_section: exampleSection,
-    source_text: maskedSourceText
+    source_text: maskedSourceText,
+    infopovod_block: richInfoVars.infopovod_block,
+    native_ad_rule: richInfoVars.native_ad_rule
   });
   const stylistPrompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 

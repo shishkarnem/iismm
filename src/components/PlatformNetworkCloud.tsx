@@ -34,7 +34,6 @@ const orbitalParams: Record<string, { r: number; speed: number; phase: number; i
   tiktok: { r: 180, speed: 0.75, phase: 3.2, inclination: -0.4 },
   max: { r: 200, speed: 0.68, phase: 1.9, inclination: 0.35 },
   pinterest: { r: 220, speed: 0.6, phase: 4.1, inclination: 0.15 },
-  linkedin: { r: 240, speed: 0.54, phase: 2.7, inclination: -0.25 },
   discord: { r: 260, speed: 0.48, phase: 5.2, inclination: 0.2 },
   x: { r: 280, speed: 0.42, phase: 0.4, inclination: -0.12 },
   dzen: { r: 300, speed: 0.36, phase: 2.5, inclination: -0.35 },
@@ -49,7 +48,7 @@ export function PlatformNetworkCloud() {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [pulseCounter, setPulseCounter] = useState(389);
 
-  // Define 14 platform nodes spread across the orbits
+  // Define 13 platform nodes spread across the orbits
   const initialNodes: PlatformNode[] = [
     { id: 'tg', name: 'Telegram', color: '#24A1DE', shadowColor: 'rgba(36,161,222,0.6)', logo: 'tg', status: 'Шлюз: Онлайн', speed: '5 мс', bx: 0, by: -1, bz: 0 },
     { id: 'vk', name: 'ВКонтакте', color: '#0077FF', shadowColor: 'rgba(0,119,255,0.6)', logo: 'vk', status: 'API Коннект', speed: '8 мс', bx: 0.9, by: -0.2, bz: 0.4 },
@@ -59,7 +58,6 @@ export function PlatformNetworkCloud() {
     { id: 'tiktok', name: 'TikTok', color: '#000000', shadowColor: 'rgba(0,0,0,0.6)', logo: 'tiktok', status: 'Видео Стриминг', speed: '9 мс', bx: -0.6, by: -0.5, bz: -0.7 },
     { id: 'max', name: 'Max', color: '#002CC4', shadowColor: 'rgba(0,44,196,0.6)', logo: 'max', status: 'Трансляция', speed: '16 мс', bx: -0.1, by: 0.9, bz: -0.9 },
     { id: 'pinterest', name: 'Pinterest', color: '#BD081C', shadowColor: 'rgba(189,8,28,0.6)', logo: 'pinterest', status: 'Доски Активны', speed: '14 мс', bx: 0.4, by: -0.6, bz: -0.3 },
-    { id: 'linkedin', name: 'LinkedIn', color: '#0077B5', shadowColor: 'rgba(0,119,181,0.6)', logo: 'linkedin', status: 'Про Коннект', speed: '13 мс', bx: -0.8, by: 0.5, bz: 0.5 },
     { id: 'discord', name: 'Discord', color: '#5865F2', shadowColor: 'rgba(88,101,242,0.6)', logo: 'discord', status: 'Сервер Онлайн', speed: '6 мс', bx: 0.2, by: 0.8, bz: -0.2 },
     { id: 'x', name: 'Twitter / X', color: '#111111', shadowColor: 'rgba(17,17,17,0.6)', logo: 'x', status: 'X API Шлюз', speed: '6 мс', bx: 0.8, by: -0.7, bz: 0.1 },
     { id: 'dzen', name: 'Дзен', color: '#FF3300', shadowColor: 'rgba(255,51,0,0.6)', logo: 'dzen', status: 'Синхронизация', speed: '12 мс', bx: 0.5, by: 0.7, bz: 0.8 },
@@ -154,12 +152,6 @@ export function PlatformNetworkCloud() {
         return (
           <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] text-white fill-current">
             <path d="M12 0C5.373 0 0 5.373 0 12c0 5.084 3.163 9.426 7.627 11.174-.105-.949-.2-2.405.042-3.441.218-.937 1.407-5.965 1.407-5.965s-.359-.719-.359-1.782c0-1.668.967-2.914 2.171-2.914 1.023 0 1.518.769 1.518 1.69 0 1.029-.655 2.568-.994 3.993-.283 1.194.599 2.169 1.775 2.169 2.13 0 3.769-2.246 3.769-5.489 0-2.871-2.063-4.878-5.01-4.878-3.414 0-5.418 2.561-5.418 5.207 0 1.031.397 2.138.893 2.738a.3.3 0 0 1 .069.288c-.098.407-.315 1.286-.358 1.458-.057.233-.189.282-.435.168-1.625-.755-2.639-3.13-2.639-5.035 0-4.099 2.981-7.863 8.588-7.863 4.509 0 8.014 3.213 8.014 7.509 0 4.479-2.824 8.083-6.742 8.083-1.317 0-2.556-.684-2.98-1.492 0 0-.651 2.478-.81 3.085-.292 1.119-1.082 2.522-1.612 3.385C10.29 23.903 11.134 24 12 24c6.627 0 12-5.373 12-12S18.627 0 12 0z" />
-          </svg>
-        );
-      case 'linkedin':
-        return (
-          <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] text-white fill-current">
-            <path d="M22.23 0H1.77C.8 0 0 .77 0 1.72v20.56C0 23.23.8 24 1.77 24h20.46c.98 0 1.77-.77 1.77-1.72V1.72C24 .77 23.2 0 22.23 0zM7.12 20.45H3.56V9h3.56v11.45zM5.34 7.43c-1.14 0-2.06-.92-2.06-2.06 0-1.14.92-2.06 2.06-2.06 1.14 0 2.06.92 2.06 2.06 0 1.14-.92 2.06-2.06 2.06zm15.11 13.02h-3.56v-5.6c0-1.34-.03-3.05-1.86-3.05-1.86 0-2.14 1.45-2.14 2.95v5.7H9.33V9h3.42v1.56h.05c.48-.9 1.64-1.85 3.37-1.85 3.6 0 4.27 2.37 4.27 5.45v6.29z" />
           </svg>
         );
       case 'discord':

@@ -187,6 +187,7 @@ export const PG_CONTENT_TABLES: PgTableMeta[] = [
       paused_until TEXT,
       paused_at TEXT,
       pause_reason TEXT,
+      visibility TEXT DEFAULT 'team',
       updated_at TEXT
     );`,
     indexes: [`CREATE INDEX IF NOT EXISTS idx_sceneries_user_id ON sceneries(user_id);`]

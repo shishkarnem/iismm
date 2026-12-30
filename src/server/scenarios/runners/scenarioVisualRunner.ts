@@ -3,7 +3,7 @@ import { applyScenarioTemplateVariables, buildScenarioMacroContext } from '../sc
 import { ScenarioRichPart } from '../../../types';
 import { getPricingConfigFromDb } from '../../pricing/pricingService';
 import { getRequiredScenarioPrompt, renderPromptTemplate } from '../prompts/scenarioPromptsRepo';
-import { throwIfAborted } from '../../protalk/protalkBotTransport';
+import { sleepWithSignal, throwIfAborted } from '../../protalk/protalkBotTransport';
 import { normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from '../../../constants/proTalkStorage';
 import { getSyncPgDB } from '../../pg/cache/pgMemAdapter';
 import { isVideoMediaUrl } from '../../../utils/urlUtils';
@@ -12,6 +12,11 @@ import {
   clampBackground829,
   isCensorshipRejectionError
 } from '../../image-gen/banana829/callProTalkFunction829';
+import { getActiveInfopovodPromptSuffix } from '../../infopovods/infopovodService';
+import {
+  extractCurrentCardPromptSection,
+  getImageGenModelProfile
+} from '../../image-gen/shared/imageGenProfiles';
 
 const AUDIO_DOC_EXT_RE = /\.(mp3|ogg|wav|m4a|flac|aac|pdf|zip|rar|7z|doc|docx|xls|xlsx|txt|csv)(\?|$)/i;
 
@@ -94,14 +99,7 @@ export function resolveSourcePhotoReferencesForGeneration(params: {
     return { referenceList: [], joinedRefs: '', sourceAutoRefs: [], manualRefs: [] };
   }
 
-  const maxLimit =
-    genMode === 'func_791'
-      ? 16
-      : genMode === 'func_829'
-      ? 14
-      : genMode === 'func_818' || genMode === 'func_826'
-      ? 10
-      : 4;
+  const maxLimit = getImageGenModelProfile(genMode).maxRefs;
 
   const authorAvatarRef = config.useAuthorAvatarAsReference
     ? resolveAuthorAvatarReferenceUrl(userId, runningContext)
@@ -190,11 +188,7 @@ export function resolveSourcePhotoReferencesForGeneration(params: {
 }
 
 export function getImageModelMaxRefsLimit(genMode: ScenarioImageFnMode): number {
-  if (genMode === 'func_621') return 0;
-  if (genMode === 'func_791') return 16;
-  if (genMode === 'func_829') return 14;
-  if (genMode === 'func_818' || genMode === 'func_826') return 10;
-  return 4;
+  return getImageGenModelProfile(genMode).maxRefs;
 }
 
 export function buildCascadeFrameRefsAndPromptSuffix(params: {
@@ -215,12 +209,17 @@ export function buildCascadeFrameRefsAndPromptSuffix(params: {
     return { frameRefs: [], joinedRefs: undefined, promptWithRefs: basePrompt.slice(0, maxPromptLen) };
   }
 
-  const priorClean = (priorGeneratedUrls || []).map(toPublicReferenceUrl).filter(Boolean);
+  const priorClean = Array.from(new Set((priorGeneratedUrls || []).map(toPublicReferenceUrl).filter(Boolean)));
   const anchorFirst = priorClean[0] || '';
   const immediatePrev = priorClean.length > 0 ? priorClean[priorClean.length - 1] : '';
+  const middlePrior = priorClean.length > 2 ? priorClean.slice(1, -1) : [];
+
+  // Preserve ALL previously generated frames up to the generator's real maxRefs limit
+  // (e.g., 16 for 791, 14 for 829, 10 for 818/826, 4 for 787) so style and characters stay consistent.
+  // Priority when slots fill up: manual character/style refs -> anchor #1 + immediate prev -> all intermediate frames -> auto source photos.
   const ordered =
     priorClean.length > 0
-      ? [...manualRefs, anchorFirst, immediatePrev, ...sourceAutoRefs]
+      ? [...manualRefs, anchorFirst, immediatePrev, ...middlePrior, ...sourceAutoRefs]
       : [...manualRefs, ...sourceAutoRefs];
   const frameRefs = Array.from(new Set(ordered.filter(Boolean))).slice(0, maxLimit);
   const joinedRefs = frameRefs.join(',') || undefined;
@@ -229,23 +228,30 @@ export function buildCascadeFrameRefsAndPromptSuffix(params: {
     return { frameRefs, joinedRefs, promptWithRefs: basePrompt.slice(0, maxPromptLen) };
   }
 
+  const frameRefsSet = new Set(frameRefs);
+  const usedManualCount = manualRefs.filter((u) => frameRefsSet.has(u)).length;
+  const usedPriorCount = priorClean.filter((u) => frameRefsSet.has(u)).length;
+  const usedSourceCount = sourceAutoRefs.filter((u) => frameRefsSet.has(u)).length;
+
   const refRoles: string[] = [];
-  if (manualRefs.length > 0) {
-    refRoles.push(`выбранные референсы образов (${Math.min(manualRefs.length, frameRefs.length)} шт.)`);
+  if (usedManualCount > 0) {
+    refRoles.push(`выбранные референсы образов (${usedManualCount} шт.)`);
   }
-  if (priorClean.length > 0) {
+  if (usedPriorCount > 0) {
     refRoles.push(
-      priorClean.length > 1
-        ? `первый опорный кадр серии и предыдущий кадр №${priorClean.length}`
-        : 'первый опорный кадр серии'
+      usedPriorCount === 1
+        ? 'предыдущий опорный кадр серии'
+        : usedPriorCount === priorClean.length
+        ? `все предыдущие кадры серии (№1–${priorClean.length})`
+        : `ключевые предыдущие кадры серии (${usedPriorCount} из ${priorClean.length}, включая первый и последний)`
     );
   }
-  if (sourceAutoRefs.length > 0) {
-    refRoles.push(`исходные фото материала (${sourceAutoRefs.length} шт.)`);
+  if (usedSourceCount > 0) {
+    refRoles.push(`исходные фото материала (${usedSourceCount} шт.)`);
   }
 
   const refHint =
-    priorClean.length > 0
+    usedPriorCount > 0
       ? `Обязательно учти все приложенные изображения-референсы (${frameRefs.length} шт.: ${refRoles.join(', ')}). Строго сохраняй внешность одних и тех же персонажей (лица, возраст, причёску, одежду, аксессуары), объекты, цветовую палитру, освещение и окружение из предыдущих кадров, развивая только новое действие и следующий момент сцены.`
       : `Обязательно учти все приложенные изображения-референсы (${frameRefs.length} шт.: ${refRoles.join(', ')}). Точно перенеси внешность персонажей, одежду, предметы, цветовую гамму и стиль каждого приложенного референса в единую сцену.`;
 
@@ -357,7 +363,8 @@ export async function executeRichPartVisualNode(params: {
       ? '1024x1024'
       : '1792x1024');
 
-  const maxPromptChars = genMode === 'func_829' ? 20000 : isUnlimitedPrompt ? 5000 : 520;
+  const modelProfile = getImageGenModelProfile(genMode);
+  const maxPromptChars = modelProfile.maxPromptChars;
   const resolvedRefs = resolveSourcePhotoReferencesForGeneration({
     genMode,
     config,
@@ -397,6 +404,9 @@ export async function executeRichPartVisualNode(params: {
       ? nodeType
       : 'rich_part_image';
   const dbPartVisualPrompt = await getRequiredScenarioPrompt(visualDbNodeType, 'default');
+  const infopovodImgSuffix = (await getActiveInfopovodPromptSuffix(cleanUserId, 'image'))
+    .replace(/\s+/g, ' ')
+    .trim();
 
   onSubProgress?.(
     0.1,
@@ -434,12 +444,19 @@ export async function executeRichPartVisualNode(params: {
     const urlsForPart: string[] = [];
     for (let f = 0; f < perPartCount; f++) {
       throwIfAborted(signal);
+      if (allGeneratedUrls.length > 0 && modelProfile.cdnPauseMs > 0) {
+        await sleepWithSignal(modelProfile.cdnPauseMs, signal);
+      }
       onSubProgress?.(
         Math.min(0.92, 0.12 + (generatedImagesCount / totalExpectedImages) * 0.8),
         `Каскад: генерация кадра ${generatedImagesCount + 1} из ${totalExpectedImages} (часть ${part.index}, ${effectiveAspect})...`
       );
-      const renderedFramePrompt = explicitPrompt
-        ? `${explicitPrompt}${perPartCount > 1 ? ` (кадр ${f + 1} из ${perPartCount})` : ''}`
+      const focusedExplicitPrompt =
+        explicitPrompt && perPartCount > 1
+          ? extractCurrentCardPromptSection(explicitPrompt, f + 1, perPartCount)
+          : explicitPrompt;
+      const renderedFramePrompt = focusedExplicitPrompt
+        ? `${focusedExplicitPrompt}${perPartCount > 1 ? ` (кадр ${f + 1} из ${perPartCount})` : ''}`
         : renderPromptTemplate(dbPartVisualPrompt.user_prompt_template, {
             part_index: part.index,
             parts_total: partsList.length,
@@ -450,13 +467,19 @@ export async function executeRichPartVisualNode(params: {
             aspect_ratio: effectiveAspect,
             function_mode: genMode,
             frame_index: f + 1,
-            frames_total: perPartCount
+            frames_total: perPartCount,
+            infopovod_block: infopovodImgSuffix
           });
-      const rawFramePrompt = renderedFramePrompt
+      const cleanRendered = renderedFramePrompt
         .replace(/[\u2028\u2029]/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, maxPromptChars);
+        .trim();
+      const rawFramePrompt =
+        infopovodImgSuffix && !cleanRendered.includes('АКТУАЛЬНЫЙ ИНФОПОВОД')
+          ? `${cleanRendered.slice(0, Math.max(80, maxPromptChars - infopovodImgSuffix.length - 1)).trim()} ${infopovodImgSuffix}`
+              .trim()
+              .slice(0, maxPromptChars)
+          : cleanRendered.slice(0, maxPromptChars);
       const frameCascade = buildCascadeFrameRefsAndPromptSuffix({
         genMode,
         manualRefs: resolvedRefs.manualRefs,

@@ -4,7 +4,6 @@ import { getPgDB, getUserFromPg, normalizeUserId } from '../../db/postgres';
 import { DB } from '../../db';
 import { sendRichTelegramMessage } from '../../telegramRich';
 import {
-  createReusableSmtpTransporter,
   getColdSmtpConfigFromDb,
   getSmtpConfigFromDb,
   saveSmtpConfigToDb,
@@ -12,33 +11,37 @@ import {
   toSafeSmtpConfigView
 } from './smtpConfigService';
 import {
-  analyzeBatchTelemetryAndRecommend,
   estimateMessageLoadProfile,
   type MailingChannelType
 } from './mailingAdaptiveLoad';
 import {
   getExternalBotById,
-  listExternalTgUsers,
-  updateExternalTgUserCheckResult
+  listExternalTgUsers
 } from './cold/coldTgBotsRepo';
+import { listColdEmailContacts } from './cold/coldEmailRepo';
 import {
-  getColdEmailUnsubscribeToken,
-  listColdEmailContacts,
-  markColdEmailContactResult
-} from './cold/coldEmailRepo';
-import {
+  appendMissingRecipientsToCampaign,
   createMailingCampaign,
   fetchEligibleRecipients,
+  getCampaignExistingRecipientKeys,
   getMailingCampaignById,
   getMailingRecipients,
-  getOrCreateUserEmailUnsubscribeToken,
   listMailingCampaigns,
-  markUserTelegramBotStatus,
-  recalculateAndSaveCampaignProgress,
-  recordRecipientDeliveryResult,
-  resolveMailingPublicSiteUrl,
+  resetFailedRecipientsForRetry,
+  type MailingCampaignRecord,
   type MailingSourceType
 } from './mailingRepo';
+import {
+  MailingConflictError,
+  executeSingleMailingBatch,
+  getActiveRunningMailing,
+  getMailingWorkerLiveSnapshot,
+  isMailingWorkerRunningNow,
+  listActiveMailingSnapshots,
+  startMailingBackgroundWorker,
+  stopMailingWorker,
+  updateMailingWorkerSpeed
+} from './worker/mailingWorker';
 
 const PRIMARY_ADMIN_IDS = new Set(['16926299042', '169262990']);
 
@@ -68,32 +71,6 @@ async function requireAdminActor(req: Request, res: Response): Promise<{ userId:
 function personalizeContent(template: string, displayName: string): string {
   const safeName = (displayName || 'друг').trim();
   return String(template || '').replace(/\{\{\s*name\s*\}\}/gi, safeName);
-}
-
-function classifyTelegramDeliveryError(errMsg: string): {
-  status: 'blocked' | 'deleted' | 'failed';
-  retryAfterSec?: number;
-  isRateLimit: boolean;
-  isTransient: boolean;
-} {
-  const s = String(errMsg || '').toLowerCase();
-  const retryMatch = s.match(/retry[_\s-]*after[:\s]*(\d+)/i);
-  const retryAfterSec = retryMatch ? parseInt(retryMatch[1], 10) : undefined;
-  const isRateLimit = s.includes('429') || s.includes('too many requests') || Boolean(retryAfterSec);
-
-  if (
-    s.includes('bot was blocked') ||
-    s.includes('forbidden') ||
-    s.includes('user blocked')
-  ) {
-    return { status: 'blocked', isRateLimit: false, isTransient: false };
-  }
-  if (s.includes('user is deactivated') || s.includes('chat not found')) {
-    return { status: 'deleted', isRateLimit: false, isTransient: false };
-  }
-  const isTransient =
-    isRateLimit || /timeout|timed out|502|503|504|econnreset|etimedout|network|fetch failed/i.test(s);
-  return { status: 'failed', retryAfterSec, isRateLimit, isTransient };
 }
 
 export function registerAdminMailingRoutes(app: Express): void {
@@ -315,12 +292,68 @@ export function registerAdminMailingRoutes(app: Express): void {
     if (!actor) return;
     try {
       const body = req.body || {};
-      const channel: MailingChannelType =
-        body.channel === 'email_html' ? 'email_html' : 'telegram_rich';
+      const retrySourceId = body.retryFromCampaignId ? String(body.retryFromCampaignId).trim() : '';
+      const activeOther = await getActiveRunningMailing(retrySourceId || undefined);
+      if (activeOther) {
+        const label = activeOther.title || activeOther.subject || activeOther.id;
+        res.status(409).json({
+          success: false,
+          error: `Сейчас уже выполняется рассылка «${label}». Дождитесь завершения или остановите её перед запуском новой.`,
+          activeCampaign: activeOther
+        });
+        return;
+      }
+
+      const retrySourceCampaign = retrySourceId
+        ? await getMailingCampaignById(retrySourceId)
+        : null;
+      if (retrySourceId && !retrySourceCampaign) {
+        res.status(404).json({ success: false, error: 'Исходная рассылка для повтора не найдена' });
+        return;
+      }
+
+      // Prevent legacy/cached clients from cloning a duplicate campaign via retryFromCampaignId:
+      // reset ONLY failed recipients in-place and resume that single campaign.
+      if (retrySourceCampaign) {
+        if (isMailingWorkerRunningNow(retrySourceCampaign.id) || retrySourceCampaign.status === 'running') {
+          res.status(409).json({
+            success: false,
+            error: 'Эта рассылка уже выполняется. Дождитесь завершения или остановите её перед повтором ошибок.',
+            activeCampaign: retrySourceCampaign
+          });
+          return;
+        }
+        const batchSizeOverride = body.batchSize
+          ? Math.min(100, Math.max(1, Number(body.batchSize) || retrySourceCampaign.batchSize || 5))
+          : undefined;
+        const delayMsOverride = body.delayMs
+          ? Math.min(90000, Math.max(200, Number(body.delayMs) || retrySourceCampaign.delayMs || 1000))
+          : undefined;
+        const { resetCount, campaign } = await resetFailedRecipientsForRetry(retrySourceCampaign.id, {
+          batchSize: batchSizeOverride,
+          delayMs: delayMsOverride
+        });
+        if (resetCount === 0) {
+          res.status(400).json({
+            success: false,
+            error: 'Нет получателей со статусом «Ошибка» для повторной отправки'
+          });
+          return;
+        }
+        const started =
+          (await startMailingBackgroundWorker(retrySourceCampaign.id, {
+            batchSize: batchSizeOverride ?? campaign?.batchSize,
+            delayMs: delayMsOverride ?? campaign?.delayMs
+          })) || campaign;
+        res.json({ success: true, campaign: started, resetCount, reusedExistingCampaign: true });
+        return;
+      }
+
+      const channel: MailingChannelType = body.channel === 'email_html' ? 'email_html' : 'telegram_rich';
       const title = String(body.title || '').trim();
-      const subject = String(body.subject || '').trim();
-      const content = String(body.content || '').trim();
-      const attachments = body.attachments || {};
+      const subject = String(body.subject ?? '').trim();
+      const content = String(body.content ?? '').trim();
+      const attachments = body.attachments && typeof body.attachments === 'object' ? body.attachments : {};
       const inlineButtons = Array.isArray(body.inlineButtons) ? body.inlineButtons : [];
 
       if (!content && !attachments.attachmentUrl && (!Array.isArray(attachments.attachmentUrls) || attachments.attachmentUrls.length === 0)) {
@@ -332,10 +365,11 @@ export function registerAdminMailingRoutes(app: Express): void {
         return;
       }
 
+      const rawSourceType = body.sourceType || 'internal';
       const sourceType: MailingSourceType =
-        body.sourceType === 'cold_tg'
+        rawSourceType === 'cold_tg'
           ? 'cold_tg'
-          : body.sourceType === 'cold_email'
+          : rawSourceType === 'cold_email'
           ? 'cold_email'
           : 'internal';
       const externalBotId = String(body.externalBotId || '').trim();
@@ -374,27 +408,22 @@ export function registerAdminMailingRoutes(app: Express): void {
           ? smtpCfg.defaultTelegramDelayMs
           : smtpCfg.defaultEmailDelayMs;
 
-      const batchSize = Math.min(20, Math.max(1, Number(body.batchSize) || defaultBatch));
-      const delayMs = Math.min(30000, Math.max(200, Number(body.delayMs) || defaultDelay));
+      const batchSize = Math.min(100, Math.max(1, Number(body.batchSize) || defaultBatch));
+      const delayMs = Math.min(90000, Math.max(200, Number(body.delayMs) || defaultDelay));
 
       let targetRecipients: Array<{ userId: string; telegramId: number; email: string; displayName: string }> = [];
       const selectedIds = Array.isArray(body.recipientUserIds)
         ? new Set(body.recipientUserIds.map((x: any) => String(x)))
         : null;
 
-      if (body.retryFromCampaignId) {
-        const prevRecs = await getMailingRecipients(String(body.retryFromCampaignId), undefined, 5000);
-        targetRecipients = prevRecs
-          .filter((r) => r.status === 'failed' || r.status === 'pending')
-          .map((r) => ({ userId: r.userId, telegramId: r.telegramId, email: r.email, displayName: r.displayName }));
-      } else if (sourceType === 'cold_tg') {
+      if (sourceType === 'cold_tg') {
         const extBot = await getExternalBotById(externalBotId);
         if (!extBot) {
           res.status(404).json({ success: false, error: 'Внешний бот не найден в базе данных' });
           return;
         }
         // Strictly allow ONLY verified Active subscribers of that external bot
-        const activeExtUsers = await listExternalTgUsers(externalBotId, 'Активный', 5000);
+        const activeExtUsers = await listExternalTgUsers(externalBotId, 'Активный', 0);
         if (activeExtUsers.length === 0) {
           res.status(400).json({
             success: false,
@@ -457,12 +486,21 @@ export function registerAdminMailingRoutes(app: Express): void {
         recipients: targetRecipients
       });
 
+      // Immediately start background worker on the server so closing modal/browser never stops the mailing
+      const startedCampaign =
+        (await startMailingBackgroundWorker(created.campaign.id, { batchSize, delayMs })) ||
+        created.campaign;
+
       res.json({
         success: true,
-        campaign: created.campaign,
+        campaign: startedCampaign,
         loadEstimate
       });
     } catch (err: any) {
+      if (err instanceof MailingConflictError) {
+        res.status(409).json({ success: false, error: err.message, activeCampaign: err.activeCampaign });
+        return;
+      }
       res.status(500).json({ success: false, error: err?.message || 'Ошибка создания рассылки' });
     }
   });
@@ -495,342 +533,351 @@ export function registerAdminMailingRoutes(app: Express): void {
     }
   });
 
-  // 7. Execute one cascading batch with dynamic batchSize & delayMs + adaptive load telemetry
+  // 6b. List currently running background mailings (for minimized global widget across pages/reopens)
+  app.get('/api/admin/mailing/active', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const activeCampaigns = await listActiveMailingSnapshots();
+      res.json({ success: true, activeCampaigns });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка чтения активных рассылок' });
+    }
+  });
+
+  // 6c. Live campaign status snapshot (polled by open modal without driving batches from browser)
+  app.get('/api/admin/mailing/campaigns/:id/status', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const snapshot = await getMailingWorkerLiveSnapshot(String(req.params.id || '').trim());
+      if (!snapshot) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+      res.json({ success: true, ...snapshot });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка чтения статуса рассылки' });
+    }
+  });
+
+  // 6d. Resume / ensure background worker is running for a campaign with pending recipients
+  app.post('/api/admin/mailing/campaigns/:id/resume', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const campaignId = String(req.params.id || '').trim();
+      const existing = await getMailingCampaignById(campaignId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+      const otherActive = await getActiveRunningMailing(campaignId);
+      if (otherActive) {
+        const label = otherActive.title || otherActive.subject || otherActive.id;
+        res.status(409).json({
+          success: false,
+          error: `Сейчас уже выполняется рассылка «${label}». Дождитесь завершения или остановите её, прежде чем продолжать другую.`,
+          activeCampaign: otherActive
+        });
+        return;
+      }
+      if (isMailingWorkerRunningNow(campaignId)) {
+        const snapshot = await getMailingWorkerLiveSnapshot(campaignId);
+        res.json({ success: true, alreadyRunning: true, campaign: snapshot?.campaign || existing, snapshot });
+        return;
+      }
+      const batchSize = req.body?.batchSize ? Number(req.body.batchSize) : existing.batchSize;
+      const delayMs = req.body?.delayMs ? Number(req.body.delayMs) : existing.delayMs;
+      const campaign = await startMailingBackgroundWorker(campaignId, { batchSize, delayMs });
+      const snapshot = await getMailingWorkerLiveSnapshot(campaignId);
+      res.json({ success: true, campaign, snapshot });
+    } catch (err: any) {
+      if (err instanceof MailingConflictError) {
+        res.status(409).json({ success: false, error: err.message, activeCampaign: err.activeCampaign });
+        return;
+      }
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка возобновления рассылки' });
+    }
+  });
+
+  // 6e. Live speed adjustment applied immediately to the running server worker & saved to DB
+  app.post('/api/admin/mailing/campaigns/:id/speed', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const campaignId = String(req.params.id || '').trim();
+      const updated = await updateMailingWorkerSpeed(campaignId, {
+        batchSize: req.body?.batchSize ? Number(req.body.batchSize) : undefined,
+        delayMs: req.body?.delayMs ? Number(req.body.delayMs) : undefined,
+        concurrency: req.body?.concurrency ? Number(req.body.concurrency) : undefined
+      });
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+      res.json({ success: true, campaign: updated });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка обновления скорости рассылки' });
+    }
+  });
+
+  // 7. Execute one cascading batch (delegates to shared mutex-guarded worker)
   app.post('/api/admin/mailing/campaigns/:id/batch', async (req: Request, res: Response) => {
     const actor = await requireAdminActor(req, res);
     if (!actor) return;
     try {
-      const campaign = await getMailingCampaignById(req.params.id);
-      if (!campaign) {
-        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+      const result = await executeSingleMailingBatch(String(req.params.id || '').trim(), {
+        batchSize: req.body?.batchSize ? Number(req.body.batchSize) : undefined,
+        delayMs: req.body?.delayMs ? Number(req.body.delayMs) : undefined
+      });
+      if (!result.success && result.error?.includes('Одновременная отправка')) {
+        res.status(409).json(result);
         return;
       }
-      if (campaign.status === 'stopped') {
-        res.json({ success: true, hasMore: false, campaign, batchLogs: [] });
+      if (!result.success && !result.campaign) {
+        res.status(404).json(result);
         return;
       }
-
-      const batchSize = Math.min(20, Math.max(1, Number(req.body?.batchSize) || campaign.batchSize || 5));
-      const delayMs = Math.min(30000, Math.max(200, Number(req.body?.delayMs) || campaign.delayMs || 1000));
-
-      const pending = await getMailingRecipients(campaign.id, 'pending', batchSize);
-      if (pending.length === 0) {
-        const finalized = await recalculateAndSaveCampaignProgress(campaign.id, { batchSize, delayMs, forceStatus: 'completed' });
-        res.json({
-          success: true,
-          hasMore: false,
-          percent: 100,
-          campaign: finalized,
-          batchLogs: []
-        });
-        return;
-      }
-
-      let attachments: any = {};
-      let inlineButtons: any[] = [];
-      try { attachments = JSON.parse(campaign.attachmentsJson || '{}'); } catch {}
-      try { inlineButtons = JSON.parse(campaign.inlineButtonsJson || '[]'); } catch {}
-
-      const loadProfile = estimateMessageLoadProfile({
-        channel: campaign.channel,
-        content: campaign.content,
-        attachmentType: attachments.attachmentType,
-        attachmentUrl: attachments.attachmentUrl,
-        attachmentUrls: attachments.attachmentUrls,
-        inlineButtonsCount: Array.isArray(inlineButtons) ? inlineButtons.length : 0
-      });
-
-      const batchStartedAt = Date.now();
-      const batchLogs: Array<{
-        recipientId: string;
-        userId: string;
-        displayName: string;
-        target: string;
-        status: 'sent' | 'failed' | 'blocked' | 'deleted';
-        note: string;
-      }> = [];
-
-      let transientErrors = 0;
-      let rateLimitCount = 0;
-      let maxRetryAfterSec = 0;
-
-      const coldSmtpCfg =
-        campaign.sourceType === 'cold_email' ? await getColdSmtpConfigFromDb() : null;
-      const primarySmtpCfg =
-        campaign.channel === 'email_html' ? await getSmtpConfigFromDb() : null;
-      const effectiveSmtpCfg =
-        coldSmtpCfg && coldSmtpCfg.useSeparateColdSmtp && coldSmtpCfg.host && coldSmtpCfg.user && coldSmtpCfg.pass
-          ? coldSmtpCfg
-          : primarySmtpCfg;
-      const transporter =
-        effectiveSmtpCfg && effectiveSmtpCfg.host && effectiveSmtpCfg.user && effectiveSmtpCfg.pass
-          ? createReusableSmtpTransporter(effectiveSmtpCfg)
-          : null;
-
-      const externalBot =
-        campaign.sourceType === 'cold_tg' && campaign.externalBotId
-          ? await getExternalBotById(campaign.externalBotId)
-          : null;
-      if (campaign.sourceType === 'cold_tg' && !externalBot) {
-        res.status(404).json({ success: false, error: 'Внешний Telegram-бот кампании не найден' });
-        return;
-      }
-      const publicSiteUrl = resolveMailingPublicSiteUrl();
-
-      try {
-        for (let idx = 0; idx < pending.length; idx++) {
-          const rec = pending[idx];
-          if (campaign.channel === 'telegram_rich') {
-            const personalized = personalizeContent(campaign.content, rec.displayName);
-            const tgRes = await sendRichTelegramMessage(
-              campaign.title,
-              personalized,
-              {
-                id: `${campaign.id}_${rec.userId}`,
-                title: campaign.title,
-                channel: String(rec.telegramId),
-                channels: [String(rec.telegramId)],
-                messageFormat: 'rich',
-                linkPreviewEnabled: attachments.linkPreviewEnabled !== false,
-                includeTitleInPost: false,
-                attachmentType: attachments.attachmentType || 'none',
-                attachmentUrl: attachments.attachmentUrl || '',
-                attachmentUrls: Array.isArray(attachments.attachmentUrls) ? attachments.attachmentUrls : [],
-                inlineButtons
-              } as any,
-              {
-                channels: [String(rec.telegramId)],
-                telegramId: rec.telegramId,
-                messageFormat: 'rich',
-                linkPreviewEnabled: attachments.linkPreviewEnabled !== false,
-                includeTitleInPost: false,
-                attachmentType: attachments.attachmentType || 'none',
-                attachmentUrl: attachments.attachmentUrl || '',
-                attachmentUrls: Array.isArray(attachments.attachmentUrls) ? attachments.attachmentUrls : [],
-                inlineButtons,
-                isTest: true,
-                dedupKey: `${campaign.id}_${rec.userId}_${rec.id}`,
-                ...(externalBot
-                  ? {
-                      botTokenOverride: externalBot.botToken,
-                      botApiBaseOverride: externalBot.apiBaseUrl,
-                      botProxyTypeOverride: externalBot.proxyType
-                    }
-                  : {})
-              }
-            );
-
-            if (tgRes.ok) {
-              await recordRecipientDeliveryResult({
-                recipientId: rec.id,
-                status: 'sent',
-                messageId: tgRes.messageId || '1'
-              });
-              batchLogs.push({
-                recipientId: rec.id,
-                userId: rec.userId,
-                displayName: rec.displayName,
-                target: String(rec.telegramId),
-                status: 'sent',
-                note: 'Доставлено (Rich)'
-              });
-            } else {
-              const errText = tgRes.error || 'Ошибка доставки Telegram';
-              const classified = classifyTelegramDeliveryError(errText);
-              if (classified.isTransient) transientErrors++;
-              if (classified.isRateLimit) rateLimitCount++;
-              if (classified.retryAfterSec) maxRetryAfterSec = Math.max(maxRetryAfterSec, classified.retryAfterSec);
-
-              await recordRecipientDeliveryResult({
-                recipientId: rec.id,
-                status: classified.status,
-                errorText: errText
-              });
-
-              if (campaign.sourceType === 'cold_tg' && externalBot) {
-                if (classified.status === 'blocked' || classified.status === 'deleted') {
-                  await updateExternalTgUserCheckResult({
-                    botId: externalBot.id,
-                    telegramId: rec.telegramId,
-                    subscriptionStatus: classified.status === 'blocked' ? 'Блок' : 'Удален',
-                    lastError: errText
-                  });
-                }
-              } else {
-                if (classified.status === 'blocked') {
-                  await markUserTelegramBotStatus(rec.userId, rec.telegramId, 'Блок');
-                } else if (classified.status === 'deleted') {
-                  await markUserTelegramBotStatus(rec.userId, rec.telegramId, 'Удален');
-                }
-              }
-
-              batchLogs.push({
-                recipientId: rec.id,
-                userId: rec.userId,
-                displayName: rec.displayName,
-                target: String(rec.telegramId),
-                status: classified.status,
-                note:
-                  classified.status === 'blocked'
-                    ? 'Бот заблокирован → статус «Блок»'
-                    : classified.status === 'deleted'
-                    ? 'Аккаунт удалён → статус «Удален»'
-                    : errText
-              });
-            }
-          } else {
-            // Email HTML mode (internal or cold_email)
-            let personalizedHtml = personalizeContent(campaign.content, rec.displayName);
-            const personalizedSubject = personalizeContent(campaign.subject || campaign.title, rec.displayName);
-            let emailHeaders: Record<string, string> | undefined;
-
-            let unsubToken = '';
-            if (campaign.sourceType === 'cold_email' && campaign.coldListId) {
-              unsubToken = await getColdEmailUnsubscribeToken(campaign.coldListId, rec.email);
-            } else if (rec.userId) {
-              unsubToken = await getOrCreateUserEmailUnsubscribeToken(rec.userId);
-            }
-
-            if (unsubToken) {
-              const unsubUrl = `${publicSiteUrl}/unsubscribe?token=${encodeURIComponent(unsubToken)}`;
-              emailHeaders = {
-                'List-Unsubscribe': `<${unsubUrl}>`,
-                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
-              };
-              personalizedHtml = personalizedHtml.replace(/\{\{\s*unsubscribeUrl\s*\}\}/gi, unsubUrl);
-              if (!personalizedHtml.includes('/unsubscribe?token=')) {
-                const unsubBlock = `<div style="margin-top:18px;padding-top:12px;border-top:1px solid #f5d0fe;text-align:center;font-size:13px;color:#475569;font-family:Arial,sans-serif;">Вы получили это письмо на адрес ${rec.email}. <a href="${unsubUrl}" style="color:#db2777;text-decoration:underline;font-weight:600;">Отписаться от рассылки</a></div>`;
-                personalizedHtml = /<\/body>/i.test(personalizedHtml)
-                  ? personalizedHtml.replace(/<\/body>/i, `${unsubBlock}</body>`)
-                  : `${personalizedHtml}${unsubBlock}`;
-              }
-            }
-
-            const emailRes = await sendEmailWithDbSmtp({
-              to: rec.email,
-              subject: personalizedSubject,
-              html: personalizedHtml,
-              headers: emailHeaders,
-              transporter: transporter || undefined,
-              cfgOverride: effectiveSmtpCfg || undefined
-            });
-
-            if (emailRes.ok) {
-              await recordRecipientDeliveryResult({
-                recipientId: rec.id,
-                status: 'sent',
-                messageId: emailRes.messageId || ''
-              });
-              if (campaign.sourceType === 'cold_email' && campaign.coldListId) {
-                await markColdEmailContactResult({
-                  listId: campaign.coldListId,
-                  email: rec.email,
-                  status: 'sent'
-                });
-              }
-              batchLogs.push({
-                recipientId: rec.id,
-                userId: rec.userId,
-                displayName: rec.displayName,
-                target: rec.email,
-                status: 'sent',
-                note: 'Письмо отправлено'
-              });
-            } else {
-              const errText = emailRes.error || 'Ошибка отправки SMTP';
-              transientErrors++;
-              if (/421|429|too many|rate limit/i.test(errText)) {
-                rateLimitCount++;
-              }
-              const isHardBounce = /550|553|5\.1\.1|user unknown|no such user|mailbox unavailable|does not exist|invalid recipient/i.test(errText);
-              if (campaign.sourceType === 'cold_email' && campaign.coldListId && isHardBounce) {
-                await markColdEmailContactResult({
-                  listId: campaign.coldListId,
-                  email: rec.email,
-                  status: 'bounced',
-                  lastError: errText
-                });
-              }
-              await recordRecipientDeliveryResult({
-                recipientId: rec.id,
-                status: 'failed',
-                errorText: errText
-              });
-              batchLogs.push({
-                recipientId: rec.id,
-                userId: rec.userId,
-                displayName: rec.displayName,
-                target: rec.email,
-                status: 'failed',
-                note: isHardBounce ? `Bounce: ${errText}` : errText
-              });
-            }
-          }
-
-          if (idx < pending.length - 1 && delayMs > 0) {
-            const jitter =
-              campaign.sourceType === 'cold_email' && coldSmtpCfg?.jitterMaxMs
-                ? Math.floor(Math.random() * coldSmtpCfg.jitterMaxMs)
-                : 0;
-            await new Promise((r) => setTimeout(r, delayMs + jitter));
-          }
-        }
-      } finally {
-        try { transporter?.close(); } catch {}
-      }
-
-      const batchDurationMs = Date.now() - batchStartedAt;
-      const updatedCampaign = await recalculateAndSaveCampaignProgress(campaign.id, {
-        batchSize,
-        delayMs
-      });
-
-      const remainingPending = await getMailingRecipients(campaign.id, 'pending', 1);
-      const hasMore = remainingPending.length > 0 && updatedCampaign?.status !== 'stopped';
-      const total = Math.max(1, updatedCampaign?.totalRecipients || campaign.totalRecipients || 1);
-      const processedTotal =
-        (updatedCampaign?.sentCount || 0) +
-        (updatedCampaign?.failedCount || 0) +
-        (updatedCampaign?.blockedCount || 0) +
-        (updatedCampaign?.deletedCount || 0);
-      const percent = hasMore ? Math.min(99, Math.round((processedTotal / total) * 100)) : 100;
-
-      const adaptiveRecommendation = analyzeBatchTelemetryAndRecommend({
-        channel: campaign.channel,
-        currentBatchSize: batchSize,
-        currentDelayMs: delayMs,
-        processedInBatch: pending.length,
-        batchDurationMs,
-        transientErrors,
-        rateLimitCount,
-        retryAfterSec: maxRetryAfterSec || undefined,
-        weightScore: loadProfile.weightScore
-      });
-
-      res.json({
-        success: true,
-        hasMore,
-        percent,
-        batchDurationMs,
-        campaign: updatedCampaign,
-        batchLogs,
-        adaptiveRecommendation
-      });
+      res.json(result);
     } catch (err: any) {
       console.error('[admin/mailing/batch] Error:', err);
       res.status(500).json({ success: false, error: err?.message || 'Ошибка выполнения пакета рассылки' });
     }
   });
 
-  // 8. Stop / Pause campaign
+  // 8. Reset failed recipients in-place for retry & immediately start background worker
+  app.post('/api/admin/mailing/campaigns/:id/retry-failed', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const campaignId = String(req.params.id || '').trim();
+      const existing = await getMailingCampaignById(campaignId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+      const otherActive = await getActiveRunningMailing(campaignId);
+      if (otherActive) {
+        const label = otherActive.title || otherActive.subject || otherActive.id;
+        res.status(409).json({
+          success: false,
+          error: `Сейчас уже выполняется рассылка «${label}». Дождитесь завершения или остановите её перед повтором ошибок.`,
+          activeCampaign: otherActive
+        });
+        return;
+      }
+      if (isMailingWorkerRunningNow(campaignId) || existing.status === 'running') {
+        res.status(409).json({
+          success: false,
+          error: 'Эта рассылка ещё выполняется. Дождитесь завершения или остановите её, затем нажмите «Повторить по ошибкам».',
+          activeCampaign: existing
+        });
+        return;
+      }
+
+      const batchSize = req.body?.batchSize
+        ? Math.min(100, Math.max(1, Number(req.body.batchSize) || existing.batchSize || 5))
+        : undefined;
+      const delayMs = req.body?.delayMs
+        ? Math.min(90000, Math.max(200, Number(req.body.delayMs) || existing.delayMs || 1000))
+        : undefined;
+
+      const { resetCount, campaign } = await resetFailedRecipientsForRetry(campaignId, {
+        batchSize,
+        delayMs
+      });
+
+      if (resetCount === 0) {
+        res.status(400).json({ success: false, error: 'Нет получателей со статусом «Ошибка» для повторной отправки' });
+        return;
+      }
+
+      const started =
+        (await startMailingBackgroundWorker(campaignId, {
+          batchSize: batchSize ?? campaign?.batchSize,
+          delayMs: delayMs ?? campaign?.delayMs
+        })) || campaign;
+
+      res.json({ success: true, resetCount, campaign: started });
+    } catch (err: any) {
+      if (err instanceof MailingConflictError) {
+        res.status(409).json({ success: false, error: err.message, activeCampaign: err.activeCampaign });
+        return;
+      }
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка подготовки повторной отправки по ошибкам' });
+    }
+  });
+
+  // 9. Stop / Pause campaign
   app.post('/api/admin/mailing/campaigns/:id/stop', async (req: Request, res: Response) => {
     const actor = await requireAdminActor(req, res);
     if (!actor) return;
     try {
-      const updated = await recalculateAndSaveCampaignProgress(req.params.id, { forceStatus: 'stopped' });
-      res.json({ success: true, campaign: updated });
+      const campaignId = String(req.params.id || '').trim();
+      const updated = await stopMailingWorker(campaignId);
+      const snapshot = await getMailingWorkerLiveSnapshot(campaignId);
+      res.json({ success: true, campaign: updated, snapshot });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'Ошибка остановки рассылки' });
+    }
+  });
+
+  // 10. Inspect & safely append missing eligible recipients to an existing campaign (works both while running and after stop/completion)
+  async function resolveCampaignMissingRecipients(campaign: MailingCampaignRecord): Promise<{
+    totalEligible: number;
+    existingCount: number;
+    missing: Array<{ userId: string; telegramId: number; email: string; displayName: string }>;
+  }> {
+    const existing = await getCampaignExistingRecipientKeys(campaign.id);
+    let eligible: Array<{ userId: string; telegramId: number; email: string; displayName: string }> = [];
+
+    if (campaign.sourceType === 'cold_tg') {
+      if (!campaign.externalBotId) {
+        return { totalEligible: 0, existingCount: existing.existingCount, missing: [] };
+      }
+      const activeExtUsers = await listExternalTgUsers(campaign.externalBotId, 'Активный', 0);
+      eligible = activeExtUsers.map((u) => ({
+        userId: u.id,
+        telegramId: u.telegramId,
+        email: '',
+        displayName: u.displayName
+      }));
+    } else if (campaign.sourceType === 'cold_email') {
+      if (!campaign.coldListId) {
+        return { totalEligible: 0, existingCount: existing.existingCount, missing: [] };
+      }
+      const allContacts = await listColdEmailContacts(campaign.coldListId, 'all', 50000);
+      eligible = allContacts
+        .filter((c) => c.status === 'active' || c.status === 'sent')
+        .map((c) => ({
+          userId: c.id,
+          telegramId: 0,
+          email: c.email,
+          displayName: c.displayName || c.email.split('@')[0]
+        }));
+    } else {
+      const internalEligible = await fetchEligibleRecipients(campaign.channel);
+      eligible = internalEligible.map((u) => ({
+        userId: u.userId,
+        telegramId: u.telegramId,
+        email: u.email,
+        displayName: u.displayName
+      }));
+    }
+
+    const missing: Array<{ userId: string; telegramId: number; email: string; displayName: string }> = [];
+    const seenUid = new Set<string>();
+    const seenTg = new Set<number>();
+    const seenEmail = new Set<string>();
+
+    for (const item of eligible) {
+      const uid = String(item.userId || '').trim();
+      const tgId = Number(item.telegramId || 0);
+      const em = String(item.email || '').trim().toLowerCase();
+
+      const dupUid = Boolean(uid && (existing.userIds.has(uid) || seenUid.has(uid)));
+      const dupTg = Boolean(tgId > 0 && (existing.telegramIds.has(tgId) || seenTg.has(tgId)));
+      const dupEm = Boolean(em && (existing.emails.has(em) || seenEmail.has(em)));
+      if (dupUid || dupTg || dupEm) continue;
+
+      if (uid) seenUid.add(uid);
+      if (tgId > 0) seenTg.add(tgId);
+      if (em) seenEmail.add(em);
+      missing.push(item);
+    }
+
+    return {
+      totalEligible: eligible.length,
+      existingCount: existing.existingCount,
+      missing
+    };
+  }
+
+  app.get('/api/admin/mailing/campaigns/:id/missing-recipients', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const campaign = await getMailingCampaignById(String(req.params.id || '').trim());
+      if (!campaign) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+      const result = await resolveCampaignMissingRecipients(campaign);
+      res.json({
+        success: true,
+        totalEligible: result.totalEligible,
+        existingCount: result.existingCount,
+        missingCount: result.missing.length
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка проверки недостающих получателей' });
+    }
+  });
+
+  app.post('/api/admin/mailing/campaigns/:id/append-missing', async (req: Request, res: Response) => {
+    const actor = await requireAdminActor(req, res);
+    if (!actor) return;
+    try {
+      const campaignId = String(req.params.id || '').trim();
+      const campaign = await getMailingCampaignById(campaignId);
+      if (!campaign) {
+        res.status(404).json({ success: false, error: 'Рассылка не найдена' });
+        return;
+      }
+
+      const { missing } = await resolveCampaignMissingRecipients(campaign);
+      if (missing.length === 0) {
+        res.json({
+          success: true,
+          addedCount: 0,
+          skippedCount: 0,
+          startedWorker: false,
+          campaign,
+          message: 'Все активные получатели уже добавлены в эту рассылку'
+        });
+        return;
+      }
+
+      const isThisRunning = isMailingWorkerRunningNow(campaignId) || campaign.status === 'running';
+      const appended = await appendMissingRecipientsToCampaign({
+        mailingId: campaignId,
+        recipients: missing,
+        nextStatus: isThisRunning ? 'running' : 'stopped'
+      });
+
+      let finalCampaign = appended.campaign;
+      let startedWorker = false;
+      const shouldAutoStart = req.body?.autoStart !== false;
+
+      if (!isThisRunning && shouldAutoStart && appended.addedCount > 0) {
+        const otherActive = await getActiveRunningMailing(campaignId);
+        if (!otherActive) {
+          finalCampaign =
+            (await startMailingBackgroundWorker(campaignId, {
+              batchSize: campaign.batchSize,
+              delayMs: campaign.delayMs
+            })) || finalCampaign;
+          startedWorker = true;
+        }
+      }
+
+      const message = isThisRunning
+        ? `Добавлено ${appended.addedCount} оставшихся получателей в текущую очередь (без дублей). Отправка продолжится автоматически.`
+        : startedWorker
+        ? `Добавлено ${appended.addedCount} оставшихся получателей и запущена доотправка.`
+        : `Добавлено ${appended.addedCount} оставшихся получателей в очередь. Нажмите «Продолжить», когда текущая рассылка завершится.`;
+
+      res.json({
+        success: true,
+        addedCount: appended.addedCount,
+        skippedCount: appended.skippedCount,
+        startedWorker,
+        campaign: finalCampaign,
+        message
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Ошибка добавления оставшихся получателей' });
     }
   });
 }

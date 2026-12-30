@@ -5,6 +5,7 @@ import fs from "fs";
 import { fetchAllBlogPostsFromPg } from "../db/postgres";
 import { BRAND_ASSETS } from "../../constants/proTalkStorage";
 import { convertMarkdownToRssHtml } from "../crosspost/rss/rssContentHtml";
+import { buildCanonicalDzenMetaTag, getDzenVerificationConfig } from "../dzen/dzenDb";
 import {
   OG_BANNER_VERSION,
   buildCleanPostDescription,
@@ -429,6 +430,14 @@ export function registerSeoSsrHtmlRoutes(
           ? `<meta property="og:image:width" content="${ogMeta.width}" />\n    <meta property="og:image:height" content="${ogMeta.height}" />`
           : "";
 
+      let dzenVerificationMetaTag = "";
+      try {
+        const dzenCfg = await getDzenVerificationConfig();
+        if (dzenCfg.metaToken) {
+          dzenVerificationMetaTag = buildCanonicalDzenMetaTag(dzenCfg.metaTagName, dzenCfg.metaToken);
+        }
+      } catch {}
+
       const seoTags = `
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -436,6 +445,7 @@ export function registerSeoSsrHtmlRoutes(
     <meta name="description" content="${safeDesc}" />
     <meta name="keywords" content="${escapeHtmlAttr(post?.tag || "SMM, Telegram")}, автопостинг, нейросети 2026, ИИSMM, маркетинг, ИИ, контент" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    ${dzenVerificationMetaTag}
     <meta name="author" content="${safeAuthor}" />
     <link rel="canonical" href="${post ? escapeHtmlAttr(`${baseUrl}/posts/${encodeURIComponent(String(post.slug || post.id))}`) : safeCanonicalUrl}" />
     <link rel="image_src" href="${safeImage}" />

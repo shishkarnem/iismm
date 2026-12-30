@@ -686,17 +686,31 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
 
           <div className="space-y-2">
             <label className="block font-bold text-slate-800">
-              За сколько дней отбирать (макс. 7 дней): {norm.maxAgeDays} дн.
+              Период свежести записей:{' '}
+              {norm.maxAgeHours <= 0
+                ? 'Без ограничения'
+                : norm.maxAgeHours < 24
+                ? `за ${norm.maxAgeHours} ч.`
+                : `за ${norm.maxAgeDays} дн. (${norm.maxAgeHours} ч.)`}
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {[1, 2, 3, 5, 7].map((days) => {
-                const active = norm.maxAgeDays === days;
+              {[
+                { hours: 6, days: 0, label: '6 ч.' },
+                { hours: 12, days: 0, label: '12 ч.' },
+                { hours: 24, days: 1, label: '1 день' },
+                { hours: 48, days: 2, label: '2 дня' },
+                { hours: 72, days: 3, label: '3 дня' },
+                { hours: 120, days: 5, label: '5 дней' },
+                { hours: 168, days: 7, label: '7 дней' },
+                { hours: 0, days: 0, label: 'Любая дата' }
+              ].map((opt) => {
+                const active = norm.maxAgeHours === opt.hours;
                 return (
                   <button
-                    key={days}
+                    key={opt.hours}
                     type="button"
                     onClick={() =>
-                      onUpdateConfig({ rssMaxAgeDays: days, rssMaxAgeHours: days * 24 }, true)
+                      onUpdateConfig({ rssMaxAgeDays: opt.days, rssMaxAgeHours: opt.hours }, true)
                     }
                     className={`px-3 py-1.5 rounded-xl font-semibold text-[14px] border cursor-pointer transition-all ${
                       active
@@ -704,7 +718,7 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
                         : 'bg-white/85 text-slate-800 border-pink-300 hover:bg-white'
                     }`}
                   >
-                    {days} {days === 1 ? 'день' : days < 5 ? 'дня' : 'дней'}
+                    {opt.label}
                   </button>
                 );
               })}
@@ -800,8 +814,8 @@ export const TriggerRssFeedConfig: React.FC<TriggerRssFeedConfigProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-slate-800">
               <CheckCircle2 size={16} className="text-pink-600 shrink-0" />
               <span>
-                Загружено: <b>{previewData.totalFetched || 0}</b> · за последние{' '}
-                {norm.maxAgeDays} дн. ({norm.maxAgeHours} ч.):{' '}
+                Загружено: <b>{previewData.totalFetched || 0}</b> ·{' '}
+                {norm.maxAgeHours <= 0 ? 'за весь период' : norm.maxAgeHours < 24 ? `за последние ${norm.maxAgeHours} ч.` : `за последние ${norm.maxAgeDays} дн. (${norm.maxAgeHours} ч.)`}:{' '}
                 <b>{previewData.freshMatchedCount ?? previewData.afterFilterCount ?? 0}</b>
                 {scenarioId && (
                   <>

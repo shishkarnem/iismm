@@ -149,18 +149,40 @@ export default function ProfileHeader({
   // Real-time direct PostgreSQL profile & balance fetch
   const fetchLiveProfile = (requestedId = dbId) => {
     if (!requestedId) return;
-    fetch(`/api/user-profile?userId=${encodeURIComponent(requestedId)}`, { cache: 'no-store' })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!data?.success || !data?.user) return;
-        const u = data.user;
-        const matchesId =
-          String(u.id || '') === String(requestedId) ||
-          (u.telegramId && String(u.telegramId) === String(requestedId));
-        if (!matchesId) return;
-        setLiveUser(prev => ({ ...prev, ...u }));
-      })
-      .catch(() => null);
+    const delays = [600, 1500, 2800, 4500, 6000];
+    const run = async () => {
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        try {
+          const res = await fetch(`/api/user-profile?userId=${encodeURIComponent(requestedId)}`, {
+            cache: 'no-store',
+            headers: { 'x-user-id': requestedId }
+          });
+          if (!res.ok) {
+            if ((res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length) {
+              await new Promise((r) => setTimeout(r, delays[attempt]));
+              continue;
+            }
+            return;
+          }
+          const data = await res.json();
+          if (!data?.success || !data?.user) return;
+          const u = data.user;
+          const matchesId =
+            String(u.id || '') === String(requestedId) ||
+            (u.telegramId && String(u.telegramId) === String(requestedId));
+          if (!matchesId) return;
+          setLiveUser(prev => ({ ...prev, ...u }));
+          return;
+        } catch {
+          if (attempt < delays.length) {
+            await new Promise((r) => setTimeout(r, delays[attempt]));
+            continue;
+          }
+          return;
+        }
+      }
+    };
+    void run();
   };
 
   useEffect(() => {
@@ -495,26 +517,15 @@ export default function ProfileHeader({
             <PWAInstallButton className="w-full py-2 rounded-xl" />
 
             {!(effectiveTgIdNum > 0) && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setIsTgIdModalOpen(true)}
-                  className="w-full px-4 py-2 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-extrabold text-[14px] rounded-xl shadow-xs border border-white/20 transition-transform active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
-                >
-                  <Smartphone className="w-4 h-4 shrink-0" />
-                  <span>Привязать по номеру</span>
-                </button>
-                <a
-                  id="btn-trigger-onboarding-tg"
-                  href="https://t.me/IIrkiBot/app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full px-4 py-2 bg-white/90 hover:bg-white text-slate-800 font-bold text-[14px] rounded-xl shadow-xs border border-pink-300 transition-transform active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Smartphone className="w-4 h-4 text-pink-600 shrink-0" />
-                  <span>Через мини-апп</span>
-                </a>
-              </>
+              <button
+                id="btn-trigger-onboarding-tg"
+                type="button"
+                onClick={() => setIsTgIdModalOpen(true)}
+                className="w-full px-4 py-2.5 bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white font-extrabold text-[14px] rounded-xl shadow-sm border border-pink-300/60 transition-transform active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>+Телеграм +300 ИИрок</span>
+              </button>
             )}
 
             {(!user.email || user.email.trim() === '') && onBindEmail && (

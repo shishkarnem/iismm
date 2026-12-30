@@ -63,10 +63,10 @@ export const VkProfileButton: React.FC<VkProfileButtonProps> = ({ userId }) => {
           onClick={() => setAuthOpen(true)}
           title={
             connected && account
-              ? `ВКонтакте (в разработке) — привязан: ${account.fullName}. Возможна временно нестабильная работа.`
-              : 'Привязать аккаунт ВКонтакте (в разработке). Возможна временно нестабильная работа.'
+              ? `ВКонтакте — привязан: ${account.fullName}`
+              : 'Привязать аккаунт ВКонтакте'
           }
-          aria-label="Привязка ВКонтакте (в разработке)"
+          aria-label="Привязка ВКонтакте"
           className="h-11 px-3 sm:px-4 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 hover:opacity-95 text-white text-[14px] font-extrabold flex items-center gap-2 cursor-pointer shadow-sm"
         >
           {loading ? (
@@ -76,11 +76,11 @@ export const VkProfileButton: React.FC<VkProfileButtonProps> = ({ userId }) => {
           ) : (
             <Link2 className="w-4 h-4 shrink-0" />
           )}
-          <span className="sm:hidden">ВК (в разработке)</span>
+          <span className="sm:hidden">ВК</span>
           <span className="hidden sm:inline">
             {connected && account
-              ? `ВКонтакте (в разработке): ${account.fullName}`
-              : 'Привязать ВКонтакте (в разработке)'}
+              ? `ВКонтакте: ${account.fullName}`
+              : 'Привязать ВКонтакте'}
           </span>
         </button>
 

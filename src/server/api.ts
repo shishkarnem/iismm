@@ -71,7 +71,7 @@ import {
   incrementBlogPostViewsInPg, incrementBlogPostLikesInPg, incrementBlogPostSharesInPg,
   getBotTokenFromPg, getBotDetailsFromPg,
   DEFAULT_TOKEN, getGalleryUploadTokenFromPg,
-  getPgDB, pgQuery, fetchAllUsersFromPg, savePgDB, flushPendingPgWrites, refreshTableCacheFromCloud, normalizeUserId,
+  getPgDB, getPgCoreDB, isPgDbHydrated, pgQuery, fetchAllUsersFromPg, savePgDB, flushPendingPgWrites, refreshTableCacheFromCloud, normalizeUserId,
   fetchCommentsForPostFromPg, addCommentToPostInPg,
   fetchReactionsForPostFromPg, toggleReactionForPostInPg,
   getSubscriptionsFromPg, addSubscriptionInPg, removeSubscriptionInPg, isSubscribedInPg, getSubscribersCountFromPg,
@@ -133,6 +133,10 @@ import {
   parseTriggerScheduleSafe
 } from './domains/posts/postStatusHelpers';
 import * as crypto from 'crypto';
+import {
+  canUserCopyScenario,
+  cloneAndSanitizeScenarioGraph
+} from './scenarios/publish/scenarioCopyHelper';
 import { promoRouter } from './promoApi';
 import { promoArchiveRouter } from './promoArchiveApi';
 import {
@@ -203,6 +207,8 @@ import { BRAND_ASSETS, normalizeProTalkMediaUrl, isDefaultBrandAvatarUrl } from 
 import { pushRouter } from './push/pushRoutes';
 import { vkRouter } from './vk/vkRouter';
 import { videoCompressRouter } from './media/videoCompressRouter';
+import { registerDbCleanupRoutes } from './maintenance/dbCleanupRoutes';
+import { registerInfopovodRoutes } from './infopovods/infopovodRoutes';
 
 export const apiRouter = Router();
 apiRouter.use(promoRouter);
@@ -214,6 +220,8 @@ registerAcademyRoutes(apiRouter);
 registerConsultantRoutes(apiRouter);
 registerPostgresBackupRoutes(apiRouter);
 registerPostgresMirrorRoutes(apiRouter);
+registerDbCleanupRoutes(apiRouter);
+registerInfopovodRoutes(apiRouter);
 
 /**
  * Automatically syncs published posts to user's Social Network profile/wall & Public Blog
@@ -382,7 +390,8 @@ apiRouter.post('/blog/comments/backfill-random-likes', (req: Request, res: Respo
 apiRouter.post('/blog/comments/:commentId/like', (req: Request, res: Response) => {
   try {
     const delta = Number(req.body?.delta ?? 1);
-    const updated = likeCommentInPg(req.params.commentId, Number.isFinite(delta) ? delta : 1);
+    const actorUserId = String(req.body?.userId || req.headers['x-user-id'] || '').trim() || undefined;
+    const updated = likeCommentInPg(req.params.commentId, Number.isFinite(delta) ? delta : 1, actorUserId);
     if (!updated) {
       res.status(404).json({ success: false, error: 'Комментарий не найден' });
       return;
@@ -1068,13 +1077,208 @@ function hashPassword(password: string): string {
   return crypto.createHash('sha256').update(password).digest('hex');
 }
 
+function verifyPasswordHashSafe(candidatePassword: string, storedHash?: string): boolean {
+  if (!candidatePassword || !storedHash) return false;
+  const computed = Buffer.from(hashPassword(candidatePassword), 'utf8');
+  const stored = Buffer.from(String(storedHash), 'utf8');
+  if (computed.length !== stored.length) return false;
+  return crypto.timingSafeEqual(computed, stored);
+}
+
+const ADMIN_SESSION_COOKIE = 'iismm_admin_session';
+const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_SECRET =
+  String(process.env.ADMIN_SESSION_SECRET || '').trim() ||
+  crypto.randomBytes(32).toString('hex');
+
+function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function signAdminSessionToken(userId: string): string {
+  const now = Date.now();
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, iat: now, exp: now + ADMIN_SESSION_TTL_MS }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminSessionToken(token?: string): { uid: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!payload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data?.uid || typeof data.exp !== 'number' || Date.now() > data.exp) {
+      return null;
+    }
+    return { uid: String(data.uid) };
+  } catch {
+    return null;
+  }
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.secure || xfProto === 'https');
+}
+
+function isSameOriginMutation(req: Request): boolean {
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return true;
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!reqHost) return true;
+  try {
+    return new URL(origin).host.toLowerCase() === reqHost;
+  } catch {
+    return false;
+  }
+}
+
+function setAdminSessionCookie(req: Request, res: Response, userId: string): void {
+  const token = signAdminSessionToken(userId);
+  const maxAge = Math.floor(ADMIN_SESSION_TTL_MS / 1000);
+  const secure = isHttpsRequest(req);
+  const attrs = secure
+    ? `Path=/; HttpOnly; Max-Age=${maxAge}; SameSite=None; Secure; Partitioned`
+    : `Path=/; HttpOnly; Max-Age=${maxAge}; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(token)}; ${attrs}`);
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const attrs = secure
+    ? 'Path=/; HttpOnly; Max-Age=0; SameSite=None; Secure; Partitioned'
+    : 'Path=/; HttpOnly; Max-Age=0; SameSite=Lax';
+  res.setHeader('Set-Cookie', `${ADMIN_SESSION_COOKIE}=; ${attrs}`);
+}
+
+apiRouter.post('/admin/verify-password', async (req: Request, res: Response) => {
+  if (!isSameOriginMutation(req)) {
+    res.status(403).json({ ok: false, error: 'Недопустимый источник запроса' });
+    return;
+  }
+  const rawUserId = String(req.body?.userId || req.headers['x-user-id'] || '').trim();
+  const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+
+  if (!password) {
+    res.status(400).json({ ok: false, error: 'Введите пароль администратора' });
+    return;
+  }
+
+  await getPgCoreDB().catch(() => null);
+
+  let user = rawUserId ? DB.getUserById(normalizeUserId(rawUserId)) : undefined;
+  if (!user && rawEmail) {
+    user = DB.getUserByEmail(rawEmail);
+  }
+  if (!user) {
+    res.status(401).json({ ok: false, error: 'Администратор не найден' });
+    return;
+  }
+
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  if (roleLower !== 'admin' && roleLower !== 'superadmin') {
+    res.status(403).json({ ok: false, error: 'Доступ разрешён только администраторам' });
+    return;
+  }
+
+  const isMatch =
+    verifyPasswordHashSafe(password, user.passwordHash) ||
+    verifyPasswordHashSafe(password.trim(), user.passwordHash);
+  if (!isMatch) {
+    res.status(401).json({ ok: false, error: 'Неверный пароль администратора' });
+    return;
+  }
+
+  setAdminSessionCookie(req, res, String(user.id));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, userId: String(user.id) });
+});
+
+apiRouter.get('/admin/session', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const verified = verifyAdminSessionToken(cookies[ADMIN_SESSION_COOKIE]);
+  if (!verified) {
+    res.json({ ok: false });
+    return;
+  }
+
+  const requestedUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim();
+  const normalizedCookieUid = normalizeUserId(verified.uid);
+  if (requestedUserId && normalizeUserId(requestedUserId) !== normalizedCookieUid) {
+    res.json({ ok: false });
+    return;
+  }
+
+  await getPgCoreDB().catch(() => null);
+  const user = DB.getUserById(normalizedCookieUid);
+  const roleLower = String(user?.role || '').trim().toLowerCase();
+  if (!user || (roleLower !== 'admin' && roleLower !== 'superadmin')) {
+    clearAdminSessionCookie(req, res);
+    res.json({ ok: false });
+    return;
+  }
+
+  res.json({ ok: true, userId: String(user.id) });
+});
+
+apiRouter.post('/admin/logout', (req: Request, res: Response) => {
+  if (!isSameOriginMutation(req)) {
+    res.status(403).json({ ok: false });
+    return;
+  }
+  clearAdminSessionCookie(req, res);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+
 // Authentication
-apiRouter.post('/auth/login', (req: Request, res: Response) => {
+apiRouter.post('/auth/login', async (req: Request, res: Response) => {
   const { email, password } = req.body;
   if (!email || !password) {
     res.status(400).json({ error: 'Пожалуйста, введите E-mail и пароль' });
     return;
   }
+
+  // Wait for fast Phase 1 core hydration only when not yet hydrated (instant no-op once warm)
+  await getPgCoreDB().catch(() => null);
 
   const cleanEmail = String(email).trim().toLowerCase();
   const user = DB.getUserByEmail(cleanEmail);
@@ -1086,12 +1290,17 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
     return;
   }
 
-  if (!user.passwordHash || user.passwordHash !== hashPassword(password)) {
+  const pwdStr = String(password);
+  const isPasswordValid =
+    Boolean(user.passwordHash) &&
+    (verifyPasswordHashSafe(pwdStr, user.passwordHash) ||
+      verifyPasswordHashSafe(pwdStr.trim(), user.passwordHash));
+  if (!isPasswordValid) {
     res.status(401).json({ error: 'Неверный пароль' });
     return;
   }
 
-  // Trigger check and start bonus for Email registration
+  // Trigger check and start bonus for Email registration (non-blocking)
   getPgDB().then(db => {
     const resCheck = checkAndApplyStartRegistrationBonus(db, user.id, 'email');
     if (resCheck.applied) {
@@ -1109,8 +1318,9 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
       firstName: user.firstName || '',
       lastName: user.lastName || '',
       username: user.username || '',
-      photoUrl: !isDefaultBrandAvatarUrl(user.photoUrl) ? (user.photoUrl || '') : '',
+      photoUrl: !isDefaultBrandAvatarUrl(user.photoUrl) ? (user.photoUrl || '') : BRAND_ASSETS.defaultMascotAvatar,
       userAvatar: !isDefaultBrandAvatarUrl(user.userAvatar) ? (user.userAvatar || '') : '',
+      avatarUrl: !isDefaultBrandAvatarUrl(user.userAvatar) ? user.userAvatar : (!isDefaultBrandAvatarUrl(user.photoUrl) ? user.photoUrl : BRAND_ASSETS.defaultMascotAvatar),
       isPremium: Boolean(user.isPremium || Number((user as any).is_premium || 0) === 1),
       is_premium: user.isPremium || Number((user as any).is_premium || 0) === 1 ? 1 : 0,
       balance: user.balance || 0,
@@ -1322,7 +1532,7 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
   }
 
   let user = DB.getUserByTelegramId(parsedTelegramId);
-  const userRole = user ? user.role : (parsedTelegramId === 169262990 ? 'admin' : 'editor');
+  const userRole = user ? user.role : (parsedTelegramId === 169262990 ? 'admin' : 'user');
 
   const tgCandidatePhoto = verifiedTgUser?.photo_url || (photoUrl !== undefined ? photoUrl : '');
   const updateFields: any = {
@@ -1377,7 +1587,7 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
       role: updated.role
     }).catch(() => null);
 
-    const displayAvatar = cleanCustomAvatar || resolvedTgPhoto || '';
+    const displayAvatar = cleanCustomAvatar || resolvedTgPhoto || BRAND_ASSETS.defaultMascotAvatar;
 
     // Trigger registration bonus check, @iismm_chat membership, and non-blocking profile/avatar background sync
     getPgDB().then(pgDb => {
@@ -1402,7 +1612,7 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
         username: updated.username,
         isPremium: isPremiumInt === 1,
         is_premium: isPremiumInt,
-        photoUrl: resolvedTgPhoto,
+        photoUrl: resolvedTgPhoto || BRAND_ASSETS.defaultMascotAvatar,
         userAvatar: cleanCustomAvatar,
         avatarUrl: displayAvatar,
         email: updated.email,
@@ -1425,7 +1635,7 @@ apiRouter.post('/auth/telegram', async (req: Request, res: Response) => {
       username: updateFields.username || '',
       isPremium: isPremiumInt === 1,
       is_premium: isPremiumInt,
-      photoUrl: cleanInitPhoto,
+      photoUrl: cleanInitPhoto || BRAND_ASSETS.defaultMascotAvatar,
       userAvatar: '',
       email: updateFields.email || '',
       passwordHash: password && password.trim() !== '' ? hashPassword(password.trim()) : '',
@@ -1606,7 +1816,7 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
 
   const existingUser = DB.getUserByTelegramId(telegramId) || DB.getUserById(String(telegramId));
   const nowStr = new Date().toISOString();
-  const role = telegramId === 169262990 ? 'admin' : (existingUser?.role || 'editor');
+  const role = telegramId === 169262990 ? 'admin' : (existingUser?.role || 'user');
   const db = await getPgDB().catch(() => null);
 
   if (existingUser) {
@@ -1698,9 +1908,9 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
         ...updatedUser,
         isPremium: !!isPremium,
         is_premium: isPremium,
-        photoUrl: resolvedTgPhoto,
+        photoUrl: resolvedTgPhoto || BRAND_ASSETS.defaultMascotAvatar,
         userAvatar: cleanCustomAvatar,
-        avatarUrl: cleanCustomAvatar || resolvedTgPhoto || ''
+        avatarUrl: cleanCustomAvatar || resolvedTgPhoto || BRAND_ASSETS.defaultMascotAvatar
       }
     });
   } else {
@@ -1715,7 +1925,7 @@ apiRouter.post('/auth/telegram-twa', async (req: Request, res: Response) => {
       lastName,
       username: formattedHandle,
       telegramUsername: formattedHandle,
-      photoUrl: cleanTwaPhoto,
+      photoUrl: cleanTwaPhoto || BRAND_ASSETS.defaultMascotAvatar,
       userAvatar: '',
       profileLink,
       bio: bio || '',
@@ -2283,7 +2493,7 @@ apiRouter.get('/referrals/stats', async (req: Request, res: Response) => {
       telegramId: effectiveTgId > 0 ? effectiveTgId : tgIdNum,
       firstName,
       username: rawHandle || undefined,
-      photoUrl: resolvedPhotoUrl || undefined
+      photoUrl: resolvedPhotoUrl || BRAND_ASSETS.defaultMascotAvatar
     };
   };
 
@@ -2375,9 +2585,17 @@ apiRouter.get('/referrals/stats', async (req: Request, res: Response) => {
 // Teams API Endpoints
 apiRouter.get('/teams', async (req: Request, res: Response) => {
   try {
-    const rawUserId = req.query.userId ? String(req.query.userId) : (req.query.telegramId ? String(req.query.telegramId) : '16926299042');
+    const rawUserId = req.query.userId
+      ? String(req.query.userId).trim()
+      : req.query.telegramId
+      ? String(req.query.telegramId).trim()
+      : '';
+    if (!rawUserId) {
+      res.json({ success: true, team: null, allTeamChannels: [] });
+      return;
+    }
     const userId = normalizeUserId(rawUserId);
-    const db = await getPgDB();
+    const db = await getPgCoreDB();
 
     const teams = getTeamsByOwnerOrMember(db, userId);
     let team = teams[0] || null;
@@ -3010,7 +3228,10 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     firstName: firstName ? String(firstName).trim() : cleanEmail.split('@')[0],
     lastName: '',
     username: cleanUsername,
-    role: 'editor',
+    photoUrl: BRAND_ASSETS.defaultMascotAvatar,
+    avatarUrl: BRAND_ASSETS.defaultMascotAvatar,
+    userAvatar: '',
+    role: 'user',
     tariff: 'Старт',
     createdAt: new Date().toISOString(),
     balance: 300,
@@ -3028,6 +3249,8 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
     first_name: newUser.firstName,
     last_name: newUser.lastName,
     username: newUser.username,
+    photo_url: BRAND_ASSETS.defaultMascotAvatar,
+    user_avatar: '',
     email: newUser.email,
     password_hash: newUser.passwordHash,
     role: newUser.role,
@@ -3097,6 +3320,9 @@ apiRouter.post('/auth/register', async (req: Request, res: Response) => {
       email: newUser.email,
       firstName: newUser.firstName,
       username: newUser.username,
+      photoUrl: BRAND_ASSETS.defaultMascotAvatar,
+      avatarUrl: BRAND_ASSETS.defaultMascotAvatar,
+      userAvatar: '',
       role: newUser.role,
       tariff: newUser.tariff,
       referredBy: newUser.referredBy,
@@ -3443,11 +3669,12 @@ apiRouter.get('/users/:id', async (req: Request, res: Response, next) => {
       String(foundUser.id).startsWith('169262990') || String(foundUser.telegramId || '') === '169262990'
         ? BRAND_ASSETS.ownerAvatar
         : '';
-    const effectiveAvatar = cleanUA || cleanPhoto || ownerFallback;
+    const effectiveAvatar = cleanUA || cleanPhoto || ownerFallback || BRAND_ASSETS.defaultMascotAvatar;
+    const hasRealAvatar = Boolean(cleanUA || cleanPhoto || ownerFallback);
     const isPremiumVal = Boolean(Number(pgUserRow?.is_premium ?? (foundUser as any).is_premium ?? (foundUser.isPremium ? 1 : 0)));
 
     // If Telegram user has no gallery photo yet, schedule silent background fetch (never blocks profile response)
-    if (!effectiveAvatar && Number(foundUser.telegramId) > 0) {
+    if (!hasRealAvatar && Number(foundUser.telegramId) > 0) {
       void syncTelegramUserProfileInBackground(Number(foundUser.telegramId), String(foundUser.id)).catch(() => null);
     }
 
@@ -3515,13 +3742,13 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     id: telegramId ? String(telegramId) : ('user_' + Math.random().toString(36).substr(2, 9)),
     email: email || undefined,
     passwordHash: password ? hashPassword(password) : undefined,
-    role: role || 'editor',
+    role: role || 'user',
     telegramId: telegramId ? parseInt(telegramId, 10) : undefined,
     firstName: firstName || '',
     lastName: lastName || '',
     username: username || '',
     photoUrl: photoUrl || '',
-    balance: balance !== undefined ? parseInt(balance, 10) : ((role || 'editor') === 'admin' ? 1000 : 500),
+    balance: balance !== undefined ? parseInt(balance, 10) : ((role || 'user') === 'admin' ? 1000 : 500),
     createdAt: new Date().toISOString()
   };
 
@@ -3576,7 +3803,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
     if (username !== undefined) updateData.username = username;
     if (photoUrl !== undefined) {
       const normalizedPhoto = normalizeProTalkMediaUrl(photoUrl);
-      updateData.photoUrl = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
+      updateData.photoUrl = isDefaultBrandAvatarUrl(normalizedPhoto) ? BRAND_ASSETS.defaultMascotAvatar : normalizedPhoto;
     }
     if (req.body.userAvatar !== undefined) {
       const normalizedUA = normalizeProTalkMediaUrl(req.body.userAvatar);
@@ -3621,7 +3848,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           ? expandShortGalleryUrlToFull(db, updateData.photoUrl) || updateData.photoUrl
           : undefined;
         const resolvedPhoto = rawResolvedPhoto !== undefined
-          ? (isDefaultBrandAvatarUrl(rawResolvedPhoto) ? '' : rawResolvedPhoto)
+          ? (isDefaultBrandAvatarUrl(rawResolvedPhoto) ? BRAND_ASSETS.defaultMascotAvatar : rawResolvedPhoto)
           : undefined;
         const rawResolvedAvatar = updateData.userAvatar !== undefined
           ? expandShortGalleryUrlToFull(db, updateData.userAvatar) || updateData.userAvatar
@@ -3631,8 +3858,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           : undefined;
 
         if (resolvedPhoto !== undefined) {
-          db.run('UPDATE users SET photo_url = ? WHERE id = ?', [resolvedPhoto || '', id]);
-          updatedUser = DB.updateUser(id, { photoUrl: resolvedPhoto });
+          db.run('UPDATE users SET photo_url = ? WHERE id = ?', [resolvedPhoto || BRAND_ASSETS.defaultMascotAvatar, id]);
+          updatedUser = DB.updateUser(id, { photoUrl: resolvedPhoto || BRAND_ASSETS.defaultMascotAvatar });
         }
         if (resolvedAvatar !== undefined) {
           // Safeguard: never allow one user's custom uploaded file_storage avatar to be saved onto a different user
@@ -3788,7 +4015,12 @@ apiRouter.delete('/prompts/:id', (req: Request, res: Response) => {
 
 // Publications (History & Trigger publishing)
 apiRouter.get('/publications', (req: Request, res: Response) => {
-  const userId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || '';
+  const rawUserId = String((req.query.userId as string) || (req.headers['x-user-id'] as string) || '').trim();
+  if (!rawUserId) {
+    res.json([]);
+    return;
+  }
+  const userId = normalizeUserId(rawUserId);
   res.json(DB.getPublications(userId));
 });
 
@@ -4316,7 +4548,12 @@ apiRouter.post('/publications/publish', async (req: Request, res: Response) => {
 // DayRequests (Templates database)
 apiRouter.get('/day-requests', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  const userId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || '';
+  const rawUserId = String((req.query.userId as string) || (req.headers['x-user-id'] as string) || '').trim();
+  if (!rawUserId) {
+    res.json([]);
+    return;
+  }
+  const userId = normalizeUserId(rawUserId);
   res.json(DB.getDayRequests(userId));
 });
 
@@ -4580,7 +4817,11 @@ apiRouter.delete('/day-requests/:id', (req: Request, res: Response) => {
 
 // Channels CRUD
 apiRouter.get('/channels', (req: Request, res: Response) => {
-  const rawUserId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || '';
+  const rawUserId = String((req.query.userId as string) || (req.headers['x-user-id'] as string) || '').trim();
+  if (!rawUserId) {
+    res.json([]);
+    return;
+  }
   const userId = normalizeUserId(rawUserId);
   res.json(DB.getChannels(userId));
 });
@@ -4591,7 +4832,12 @@ apiRouter.post('/channels', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Пожалуйста, укажите название и юзернейм канала' });
     return;
   }
-  const effectiveUserId = normalizeUserId(userId || (req.headers['x-user-id'] as string) || '');
+  const rawUserId = String(userId || (req.headers['x-user-id'] as string) || '').trim();
+  if (!rawUserId) {
+    res.status(401).json({ error: 'Требуется авторизация пользователя для добавления канала' });
+    return;
+  }
+  const effectiveUserId = normalizeUserId(rawUserId);
   const newCh = DB.addChannel({ name, username, isActive: isActive !== false, userId: effectiveUserId });
   res.status(201).json(newCh);
 });
@@ -6182,9 +6428,10 @@ apiRouter.get('/admin/logs-stats', async (req: Request, res: Response) => {
 
 // Stats for Dashboard
 apiRouter.get('/stats', (req: Request, res: Response) => {
-  const userId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || '';
+  const rawUserId = String((req.query.userId as string) || (req.headers['x-user-id'] as string) || '').trim();
+  const userId = rawUserId ? normalizeUserId(rawUserId) : '';
   const prompts = DB.getPrompts();
-  const publications = DB.getPublications(userId);
+  const publications = userId ? DB.getPublications(userId) : [];
 
   const totalPrompts = prompts.length + publications.length; // all prompts ever created or published
   const publishedThisMonth = publications.filter(p => {
@@ -7184,6 +7431,108 @@ apiRouter.post('/scenarios/:id/duplicate', async (req: Request, res: Response) =
   } catch (err: any) {
     console.error('[scenarios/duplicate] Error:', err);
     res.status(500).json({ error: err?.message || 'Ошибка при создании копии сценария' });
+  }
+});
+
+// Safe copy of a scenario referenced by a public feed post (or team/owned scenario) to the current user
+apiRouter.post('/scenarios/:id/copy-to-me', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const requestUserId = String(
+      req.headers['x-user-id'] || req.body?.userId || ''
+    ).trim();
+
+    if (!requestUserId || requestUserId === 'guest' || requestUserId === 'anonymous') {
+      res.status(401).json({ ok: false, error: 'Войдите в кабинет, чтобы скопировать сценарий.' });
+      return;
+    }
+
+    const sqlDb = await getPgDB();
+    const source =
+      getScenarioByIdFromDb(sqlDb, id) ||
+      DB.getScenarios().find((s) => String(s.id) === id);
+
+    if (!source) {
+      res.status(404).json({ ok: false, error: 'Исходный сценарий не найден или был удалён.' });
+      return;
+    }
+
+    if (
+      !canUserCopyScenario({
+        source: {
+          id: String(source.id),
+          userId: String(source.userId || ''),
+          visibility: String((source as any).visibility || '')
+        },
+        requesterUserId: requestUserId,
+        sqlDb
+      })
+    ) {
+      res.status(403).json({ ok: false, error: 'Этот сценарий недоступен для копирования.' });
+      return;
+    }
+
+    const baseName = String(source.name || 'Сценарий').trim();
+    let candidateName = `${baseName} (копия)`;
+    let copyCounter = 2;
+    while (DB.isScenarioNameTaken(candidateName)) {
+      candidateName = `${baseName} (копия ${copyCounter})`;
+      copyCounter++;
+    }
+
+    const { nodes: clonedNodes, edges: clonedEdges, clearedDestinationsCount } =
+      cloneAndSanitizeScenarioGraph(
+        Array.isArray(source.nodes) ? source.nodes : [],
+        Array.isArray(source.edges) ? source.edges : []
+      );
+
+    const created = DB.addScenario({
+      userId: requestUserId,
+      visibility: 'personal' as any,
+      name: candidateName,
+      description: source.description || '',
+      category: source.topicCategory || source.category || 'Технологии и нейросети',
+      topicCategory: source.topicCategory || source.category || 'Технологии и нейросети',
+      targetChannels: [],
+      messageFormat: source.messageFormat || 'v2',
+      enabled: false,
+      schedule:
+        source.schedule && typeof source.schedule === 'object'
+          ? JSON.parse(JSON.stringify(source.schedule))
+          : source.schedule || { frequency: 'daily', time: '10:00' },
+      steps: Array.isArray(source.steps) ? JSON.parse(JSON.stringify(source.steps)) : [],
+      nodes: clonedNodes,
+      edges: clonedEdges,
+      workflowLayout: source.workflowLayout || 'canvas',
+      testResults: {},
+      lastRunAt: undefined,
+      nextRunAt: undefined,
+      lastSentAt: undefined,
+      lastRunSlot: undefined,
+      isSent: false,
+      runsCount: 0,
+      lastStatus: undefined,
+      lastError: undefined
+    });
+
+    savePgDB();
+    await flushPendingPgWrites();
+
+    const fresh =
+      getScenarioByIdFromDb(sqlDb, created.id) ||
+      DB.getScenarios().find((s) => s.id === created.id) ||
+      created;
+
+    res.status(201).json({
+      ok: true,
+      scenarioId: fresh.id,
+      name: fresh.name,
+      clearedDestinationsCount,
+      scenario: fresh
+    });
+  } catch (err: any) {
+    console.error('[scenarios/copy-to-me] Error:', err);
+    res.status(500).json({ ok: false, error: err?.message || 'Ошибка при копировании сценария' });
   }
 });
 
@@ -10313,7 +10662,7 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
     );
     const rawUserId = explicitUserParam.trim() || '16926299042';
     const cleanUserId = normalizeUserId(rawUserId);
-    const db = await getPgDB();
+    const db = await getPgCoreDB();
 
     let userRecord = getUserByIdFromDb(db, cleanUserId);
     if (!userRecord && req.query.telegramId && !isNaN(Number(req.query.telegramId))) {
@@ -10334,6 +10683,18 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
         emailStmt.free();
       } catch {}
     }
+    if (!userRecord && hasExplicitTarget) {
+      try {
+        const directRes = await pgQuery<any>(
+          `SELECT * FROM users WHERE id = $1 OR telegram_id::text = $1 LIMIT 1`,
+          [cleanUserId || rawUserId],
+          { safeMode: true, retries: 1 }
+        );
+        if (directRes.rows?.[0]) {
+          userRecord = directRes.rows[0];
+        }
+      } catch {}
+    }
     if (!userRecord && !hasExplicitTarget) {
       userRecord = getUserByIdFromDb(db, '16926299042');
     }
@@ -10343,11 +10704,13 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
       return;
     }
 
-    // Trigger start bonus check & migration (start -> start_tma / start_email)
-    const bonusCheck = checkAndApplyStartRegistrationBonus(db, userRecord.id);
-    if (bonusCheck.applied) {
-      userRecord = getUserByIdFromDb(db, userRecord.id) || userRecord;
-      savePgDB();
+    // Trigger start bonus check & migration only once transactions table is fully hydrated
+    if (isPgDbHydrated()) {
+      const bonusCheck = checkAndApplyStartRegistrationBonus(db, userRecord.id);
+      if (bonusCheck.applied) {
+        userRecord = getUserByIdFromDb(db, userRecord.id) || userRecord;
+        savePgDB();
+      }
     }
 
     // Resolve live tariff status (immediately downgrade expired paid subscriptions to Старт)
@@ -10388,7 +10751,7 @@ apiRouter.get(['/user-profile', '/user/profile', '/users/me'], async (req: Reque
       void syncTelegramUserProfileInBackground(Number(userRecord.telegram_id), String(userRecord.id)).catch(() => null);
     }
 
-    const resolvedPhotoUrl = resolvedCustomAvatar || resolvedTgPhotoUrl || '';
+    const resolvedPhotoUrl = resolvedCustomAvatar || resolvedTgPhotoUrl || BRAND_ASSETS.defaultMascotAvatar;
 
     const allTariffs = getAllTariffsFromDb(db);
     const activeTariffName = resolvedTariff.tariffName || 'Старт';

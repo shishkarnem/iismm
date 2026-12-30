@@ -2,7 +2,14 @@ import { DataType, newDb, type IMemoryDb } from 'pg-mem';
 import { ensurePostgresSchemaInCloud, setupProTalkTriggersCronAndEdge } from '../schema/schemaInitializer';
 import { translateSqlToPostgres } from '../schema/sqlDialectTranslator';
 import { IDENTITY_TABLES, PG_TABLES } from '../schema/tableDefinitions';
-import { hydrateAllTablesFromCloud, hydrateSingleTableFromCloud, interpolatePgParams } from './pgHydrator';
+import {
+  CORE_HYDRATION_TABLES,
+  hydrateAllTablesFromCloud,
+  hydrateCoreTablesFromCloud,
+  hydrateRemainingTablesFromCloud,
+  hydrateSingleTableFromCloud,
+  interpolatePgParams
+} from './pgHydrator';
 import { enqueuePgWrite, flushPendingPgWrites } from './pgWriteQueue';
 import { ensureRestreamsavMuseCarouselSeeded } from '../../scenarios/runners/seedRestreamsavCarousel';
 
@@ -72,6 +79,18 @@ export class PgCloudDatabase {
   }
 
   public run(rawSql: string, rawParams?: any[]): this {
+    return this.executeRun(rawSql, rawParams, false);
+  }
+
+  /**
+   * Updates only the in-memory pg-mem projection without enqueuing a cloud write.
+   * Use when the caller has already executed the remote mutation via pgQuery().
+   */
+  public runLocal(rawSql: string, rawParams?: any[]): this {
+    return this.executeRun(rawSql, rawParams, true);
+  }
+
+  private executeRun(rawSql: string, rawParams?: any[], skipCloudWrite = false): this {
     const translated = translateSqlToPostgres(rawSql, rawParams || []);
     if (translated.isIgnoredDDL || !translated.sql) {
       return this;
@@ -121,7 +140,7 @@ export class PgCloudDatabase {
       console.warn(`[PgCloudDatabase.run] Local projection warning: ${err?.message || err}\nSQL: ${formattedSql.slice(0, 220)}`);
     }
 
-    if (translated.isMutation) {
+    if (translated.isMutation && !skipCloudWrite) {
       this.dispatchCloudWrite(translated.sql, translated.params, translated.targetTable, localAssignedId);
     }
 
@@ -410,7 +429,14 @@ function buildLocalPgMemSchema(): IMemoryDb {
   return mem;
 }
 
+let isCoreHydrated = false;
 let isHydrated = false;
+let coreInitPromise: Promise<PgCloudDatabase> | null = null;
+let coreLoadedNames = new Set<string>();
+
+export function isPgCoreReady(): boolean {
+  return isCoreHydrated;
+}
 
 export function isPgDbHydrated(): boolean {
   return isHydrated;
@@ -420,17 +446,62 @@ export function getSyncPgDB(): PgCloudDatabase | null {
   if (pgCloudInstance) return pgCloudInstance;
   const mem = buildLocalPgMemSchema();
   pgCloudInstance = new PgCloudDatabase(mem);
-  if (!initPromise) {
+  if (!initPromise && !coreInitPromise) {
     void getPgDB();
   }
   return pgCloudInstance;
+}
+
+/**
+ * Phase 1 fast hydration: loads only core tables (users, app_settings, tarifs, system_configs,
+ * channels, branding, subscriptions, onboarding, teams, crosspost_channels) so login & profile
+ * respond in ~2-3s after restart without waiting on large archive tables.
+ */
+export async function getPgCoreDB(): Promise<PgCloudDatabase> {
+  if (pgCloudInstance && isCoreHydrated) return pgCloudInstance;
+  if (coreInitPromise) return coreInitPromise;
+
+  const startedAt = Date.now();
+  coreInitPromise = (async () => {
+    const mem = pgCloudInstance ? (pgCloudInstance as any).mem : buildLocalPgMemSchema();
+    if (!pgCloudInstance) {
+      pgCloudInstance = new PgCloudDatabase(mem);
+    }
+
+    const { tablesLoaded, totalRows, loadedNames } = await hydrateCoreTablesFromCloud(
+      mem,
+      CORE_HYDRATION_TABLES
+    );
+    coreLoadedNames = loadedNames;
+    isCoreHydrated = true;
+    console.log(
+      `[PostgreSQL ProTalk iismm2] Core ready in ${Date.now() - startedAt}ms (${tablesLoaded} tables, ${totalRows} rows).`
+    );
+
+    // Immediately kick off Phase 2 full hydration in background if not already started
+    if (!initPromise && !isHydrated) {
+      void getPgDB().catch(() => null);
+    }
+
+    return pgCloudInstance;
+  })().catch((err) => {
+    coreInitPromise = null;
+    throw err;
+  });
+
+  return coreInitPromise;
 }
 
 export async function getPgDB(): Promise<PgCloudDatabase> {
   if (pgCloudInstance && isHydrated) return pgCloudInstance;
   if (initPromise) return initPromise;
 
+  const fullStartedAt = Date.now();
   initPromise = (async () => {
+    // Phase 1 always finishes first so auth & profile unblock immediately
+    const coreDb = await getPgCoreDB();
+    const mem = (coreDb as any).mem;
+
     try {
       await ensurePostgresSchemaInCloud();
     } catch (schemaErr: any) {
@@ -439,19 +510,14 @@ export async function getPgDB(): Promise<PgCloudDatabase> {
       );
     }
 
-    const mem = pgCloudInstance ? (pgCloudInstance as any).mem : buildLocalPgMemSchema();
-    if (!pgCloudInstance) {
-      pgCloudInstance = new PgCloudDatabase(mem);
-    }
-
-    const { tablesLoaded, totalRows } = await hydrateAllTablesFromCloud(mem);
+    const { tablesLoaded, totalRows } = await hydrateRemainingTablesFromCloud(mem, coreLoadedNames);
     isHydrated = true;
     console.log(
-      `[PostgreSQL ProTalk iismm2] Hydrated ${tablesLoaded} tables (${totalRows} rows) from cloud PostgreSQL.`
+      `[PostgreSQL ProTalk iismm2] Full hydration complete in ${Date.now() - fullStartedAt}ms (phase 2: ${tablesLoaded} tables, ${totalRows} rows; skipped ${coreLoadedNames.size} core tables).`
     );
 
     // Seed @restreamsav Muse 818 3-card webtoon carousel scenario once channel owner is present
-    await ensureRestreamsavMuseCarouselSeeded(pgCloudInstance).catch(() => null);
+    await ensureRestreamsavMuseCarouselSeeded(coreDb).catch(() => null);
 
     // Ensure every scenario template has a @restreamsav scenario definition in DB without auto-running or live publishing at boot
     import('../../scenarios/runners/seedAllTemplateScenarios')
@@ -469,7 +535,7 @@ export async function getPgDB(): Promise<PgCloudDatabase> {
       .then((m) => m.runMirrorSyncCycle({ refreshLocalCache: true }))
       .catch(() => null);
 
-    return pgCloudInstance;
+    return coreDb;
   })().catch((err) => {
     initPromise = null;
     throw err;

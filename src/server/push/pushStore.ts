@@ -170,6 +170,19 @@ export function inferPushCategory(params: {
     return 'folders';
   }
   if (
+    type === 'social' ||
+    combined.includes('комментар') ||
+    combined.includes('ответил') ||
+    combined.includes('лайк') ||
+    combined.includes('реакци') ||
+    combined.includes('чат') ||
+    combined.includes('сообщен') ||
+    combined.includes('подпис') ||
+    combined.includes('приглаш')
+  ) {
+    return 'social';
+  }
+  if (
     type === 'publish' ||
     combined.includes('пост') ||
     combined.includes('публикац') ||
@@ -191,16 +204,6 @@ export function inferPushCategory(params: {
     combined.includes('автопродл')
   ) {
     return 'balance';
-  }
-  if (
-    type === 'social' ||
-    combined.includes('комментар') ||
-    combined.includes('чат') ||
-    combined.includes('сообщен') ||
-    combined.includes('подпис') ||
-    combined.includes('приглаш')
-  ) {
-    return 'social';
   }
   if (
     combined.includes('нейро') ||

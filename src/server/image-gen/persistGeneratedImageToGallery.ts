@@ -56,7 +56,7 @@ async function uploadBufferToPermanentTgf(
   mimeType: string
 ): Promise<string> {
   const token = getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN);
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const uploaded = await uploadBufferToTgfClient({
         buffer,
@@ -71,11 +71,11 @@ async function uploadBufferToPermanentTgf(
       }
     } catch (err: any) {
       console.warn(
-        `[persistGeneratedImageToGallery] TGF upload attempt ${attempt}/2 failed:`,
+        `[persistGeneratedImageToGallery] TGF upload attempt ${attempt}/3 failed:`,
         err?.message || err
       );
-      if (attempt === 1) {
-        await new Promise((r) => setTimeout(r, 900));
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, attempt * 900));
       }
     }
   }
@@ -83,43 +83,57 @@ async function uploadBufferToPermanentTgf(
 }
 
 async function mirrorRemoteUrlViaTgfIngest(sourceUrl: string): Promise<string> {
-  try {
-    const parsed = assertSafeExternalUrl(sourceUrl);
-    const token = getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN);
-    const response = await fetch('https://file.pro-talk.ru/tgf', {
-      method: 'POST',
-      headers: {
-        'X-Upload-Token': token,
-        'X-Preserve-Alpha': 'true',
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: new URLSearchParams({ url: parsed.toString() }).toString(),
-      signal: AbortSignal.timeout(30_000)
-    });
-    if (!response.ok) return '';
-    const resText = await response.text();
-    let candidate = '';
+  const token = getGalleryUploadTokenFromPg(DEFAULT_TGF_UPLOAD_TOKEN);
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const parsedJson = JSON.parse(resText);
-      candidate = String(
-        parsedJson?.url || parsedJson?.file_url || parsedJson?.link || parsedJson?.data?.url || ''
-      ).trim();
-    } catch {
-      candidate = resText.trim().replace(/^["']|["']$/g, '');
+      const parsed = assertSafeExternalUrl(sourceUrl);
+      const response = await fetch('https://file.pro-talk.ru/tgf', {
+        method: 'POST',
+        headers: {
+          'X-Upload-Token': token,
+          'X-Preserve-Alpha': 'true',
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: new URLSearchParams({ url: parsed.toString() }).toString(),
+        signal: AbortSignal.timeout(35_000)
+      });
+      if (!response.ok) {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        return '';
+      }
+      const resText = await response.text();
+      let candidate = '';
+      try {
+        const parsedJson = JSON.parse(resText);
+        candidate = String(
+          parsedJson?.url || parsedJson?.file_url || parsedJson?.link || parsedJson?.data?.url || ''
+        ).trim();
+      } catch {
+        candidate = resText.trim().replace(/^["']|["']$/g, '');
+      }
+      const canonical = normalizeProTalkMediaUrl(candidate);
+      if (isPermanentProTalkTgfUrl(canonical)) return canonical;
+    } catch (err: any) {
+      console.warn(
+        `[persistGeneratedImageToGallery] TGF URL-ingest attempt ${attempt}/2 failed:`,
+        err?.message || err
+      );
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
-    const canonical = normalizeProTalkMediaUrl(candidate);
-    return isPermanentProTalkTgfUrl(canonical) ? canonical : '';
-  } catch (err: any) {
-    console.warn('[persistGeneratedImageToGallery] TGF URL-ingest fallback failed:', err?.message || err);
-    return '';
   }
+  return '';
 }
 
 async function downloadRemoteImageSafely(remoteUrl: string): Promise<{
   buffer: Buffer;
   contentType: string;
 } | null> {
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const parsed = assertSafeExternalUrl(remoteUrl);
       const dlRes = await fetch(parsed.toString(), {
@@ -128,11 +142,11 @@ async function downloadRemoteImageSafely(remoteUrl: string): Promise<{
         headers: {
           Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
         },
-        signal: AbortSignal.timeout(30_000)
+        signal: AbortSignal.timeout(35_000)
       });
       if (!dlRes.ok) {
-        if (attempt === 1 && (dlRes.status >= 500 || dlRes.status === 429)) {
-          await new Promise((r) => setTimeout(r, 800));
+        if (attempt < 3 && (dlRes.status >= 500 || dlRes.status === 429 || dlRes.status === 404)) {
+          await new Promise((r) => setTimeout(r, attempt * 900));
           continue;
         }
         return null;
@@ -158,11 +172,11 @@ async function downloadRemoteImageSafely(remoteUrl: string): Promise<{
       return { buffer, contentType };
     } catch (err: any) {
       console.warn(
-        `[persistGeneratedImageToGallery] Download attempt ${attempt}/2 failed:`,
+        `[persistGeneratedImageToGallery] Download attempt ${attempt}/3 failed:`,
         err?.message || err
       );
-      if (attempt === 1) {
-        await new Promise((r) => setTimeout(r, 800));
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, attempt * 900));
       }
     }
   }

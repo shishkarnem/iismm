@@ -69,25 +69,19 @@ export const CabinetLoginPreloader: React.FC<CabinetLoginPreloaderProps> = ({
     };
 
     const loadCabinetDataAndAssets = async () => {
-      // Step 1: Authorization verification
-      setProgress(15);
+      setProgress(25);
       setStatusText('проверка учётных данных и авторизация...');
       setCurrentStep(1);
-
-      await new Promise(r => setTimeout(r, 260));
-      if (isCancelled) return;
-
-      // Step 2: Database sync
-      setProgress(42);
-      setStatusText('загрузка ваших данных и каналов из базы...');
-      setCurrentStep(2);
 
       const activeUser = currentUserRef.current;
       const activeUserId = activeUser?.id ? String(activeUser.id).trim() : '';
       const activeTelegramId = activeUser?.telegramId ? String(activeUser.telegramId).trim() : '';
 
+      setProgress(55);
+      setStatusText('загрузка ваших данных и каналов из базы...');
+      setCurrentStep(2);
+
       try {
-        const requests: Array<Promise<Response>> = [];
         const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
         if (activeUserId) {
           headers['x-user-id'] = activeUserId;
@@ -99,17 +93,15 @@ export const CabinetLoginPreloader: React.FC<CabinetLoginPreloaderProps> = ({
 
         const userPromise =
           activeUserId || activeTelegramId
-            ? fetch(`/api/users/me?${userQuery.toString()}`, { headers })
+            ? fetch(`/api/users/me?${userQuery.toString()}`, { headers, cache: 'no-store' })
             : Promise.resolve(null);
 
         const scopedQs = activeUserId ? `?userId=${encodeURIComponent(activeUserId)}` : '';
-        requests.push(
-          fetch(`/api/channels${scopedQs}`, { headers }),
-          fetch(`/api/day-requests${scopedQs}`, { headers }),
-          fetch('/api/system/stats', { headers })
-        );
+        // Warm channels & posts in parallel without blocking on global stats
+        const warmChannels = fetch(`/api/channels${scopedQs}`, { headers, cache: 'no-store' });
+        const warmPosts = fetch(`/api/day-requests${scopedQs}`, { headers, cache: 'no-store' });
 
-        const [userResult] = await Promise.allSettled([userPromise, ...requests]);
+        const [userResult] = await Promise.allSettled([userPromise, warmChannels, warmPosts]);
 
         if (
           !isCancelled &&
@@ -135,28 +127,25 @@ export const CabinetLoginPreloader: React.FC<CabinetLoginPreloaderProps> = ({
         // Continue gracefully
       }
 
-      // Preload critical assets in parallel
-      if (activeUser?.avatarUrl) {
-        preloadImg(activeUser.avatarUrl).catch(() => null);
+      if (isCancelled) return;
+
+      // Fire-and-forget avatar warm-up directly (no proxy burst)
+      if (activeUser?.avatarUrl && /^https?:\/\//i.test(activeUser.avatarUrl)) {
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.src = activeUser.avatarUrl;
       }
 
-      await new Promise(r => setTimeout(r, 320));
-      if (isCancelled) return;
-
-      // Step 3: Workspace preparation
-      setProgress(78);
+      setProgress(88);
       setStatusText('настройка рабочего пространства и профиля...');
       setCurrentStep(3);
-
-      await new Promise(r => setTimeout(r, 340));
+      await new Promise((r) => setTimeout(r, 80));
       if (isCancelled) return;
 
-      // Step 4: Finalization
       setProgress(100);
       setStatusText('добро пожаловать! переход в кабинет...');
       setCurrentStep(4);
-
-      await new Promise(r => setTimeout(r, 380));
+      await new Promise((r) => setTimeout(r, 100));
       if (!isCancelled) {
         setIsFinished(true);
         onCompleteRef.current();

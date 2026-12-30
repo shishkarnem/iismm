@@ -12,12 +12,15 @@ import {
 import {
   isProTalkBotError,
   isScenarioAbortedError,
+  sleepWithSignal,
   throwIfAborted
 } from '../protalk/protalkBotTransport';
 
 import { clampAspectRatio818 } from './callProTalkFunction818';
 import { clampAspectRatio826 } from './callProTalkFunction826';
 import { clampAspectRatio829 } from './banana829/callProTalkFunction829';
+import { getPromptInfopovodVars } from '../infopovods/infopovodService';
+import { getImageGenModelProfile } from './shared/imageGenProfiles';
 
 export type CascadingCarouselMode = 'func_829' | 'func_791' | 'func_818' | 'func_826';
 export type CascadingReferenceMode = 'first_slide_anchor' | 'custom_ref';
@@ -145,10 +148,14 @@ export async function planCascadingCarouselPrompts(params: {
     return { prompts: buildDeterministicScenePrompts('', slideCount), source: 'template' };
   }
 
-  const dbPrompt = await getRequiredScenarioPrompt('ai_carousel', 'plan_slides');
+  const [dbPrompt, infoVars] = await Promise.all([
+    getRequiredScenarioPrompt('ai_carousel', 'plan_slides'),
+    getPromptInfopovodVars(params.userId, 'image')
+  ]);
   const renderedUser = renderPromptTemplate(dbPrompt.user_prompt_template, {
     slide_count: slideCount,
-    story_prompt: storyPrompt
+    story_prompt: storyPrompt,
+    infopovod_block: infoVars.infopovod_block
   });
   const plannerPrompt = combineSystemAndUserPrompt(dbPrompt.system_prompt, renderedUser);
 
@@ -363,43 +370,50 @@ export async function executeCascadingCarouselGeneration(params: {
     prompts: plannedPrompts
   });
 
-  const maxRefsForModel =
-    normalizedFunctionMode === 'func_791'
-      ? 16
-      : normalizedFunctionMode === 'func_829'
-      ? 14
-      : 10;
-  let anchorSlide1Url = '';
-  let prevSlideUrl = '';
+  const modelProfile = getImageGenModelProfile(normalizedFunctionMode);
+  const maxRefsForModel = modelProfile.maxRefs;
+  const completedSlideUrls: string[] = [];
   const completedSlides: CascadingSlideResult[] = [];
   let totalCost = 0;
 
   for (let i = 0; i < plannedPrompts.length; i++) {
     throwIfAborted(signal);
+    if (i > 0 && completedSlideUrls.length > 0 && modelProfile.cdnPauseMs > 0) {
+      await sleepWithSignal(modelProfile.cdnPauseMs, signal);
+    }
     const rawSlidePrompt = plannedPrompts[i];
     const slideNumber = i + 1;
 
-    // Reference anchor chain: custom user refs + Slide 1 style anchor + immediately previous frame
+    // Reference anchor chain: custom user refs + anchor Slide 1 + immediately previous frame + ALL intermediate slides
+    const anchorFirst = completedSlideUrls[0] || '';
+    const immediatePrev = completedSlideUrls.length > 0 ? completedSlideUrls[completedSlideUrls.length - 1] : '';
+    const middleSlides = completedSlideUrls.length > 2 ? completedSlideUrls.slice(1, -1) : [];
     const activeRefs = uniqueHttpsUrls(
-      [...resolvedCustomRefs, anchorSlide1Url, prevSlideUrl],
+      [...resolvedCustomRefs, anchorFirst, immediatePrev, ...middleSlides],
       maxRefsForModel
     );
 
+    const activeRefsSet = new Set(activeRefs);
+    const usedCustomCount = resolvedCustomRefs.filter((u) => activeRefsSet.has(u)).length;
+    const usedPriorCount = completedSlideUrls.filter((u) => activeRefsSet.has(u)).length;
+
     const refRoles: string[] = [];
-    if (resolvedCustomRefs.length > 0) {
-      refRoles.push(`выбранные референсы (${resolvedCustomRefs.length} шт.)`);
+    if (usedCustomCount > 0) {
+      refRoles.push(`выбранные референсы (${usedCustomCount} шт.)`);
     }
-    if (i > 0 && anchorSlide1Url) {
+    if (usedPriorCount > 0) {
       refRoles.push(
-        prevSlideUrl && prevSlideUrl !== anchorSlide1Url
-          ? `первый опорный кадр №1 и предыдущий кадр №${slideNumber - 1}`
-          : 'первый опорный кадр №1'
+        usedPriorCount === 1
+          ? 'первый опорный кадр №1'
+          : usedPriorCount === completedSlideUrls.length
+          ? `все предыдущие кадры серии (№1–${completedSlideUrls.length})`
+          : `ключевые предыдущие кадры (${usedPriorCount} из ${completedSlideUrls.length}, включая №1 и №${completedSlideUrls.length})`
       );
     }
 
     const styleDirective =
       i === 0
-        ? resolvedCustomRefs.length > 0
+        ? usedCustomCount > 0
           ? `Обязательно учти все приложенные изображения-референсы (${activeRefs.length} шт.: ${refRoles.join(', ')}). Строго перенеси персонажей, внешность, одежду, объекты, цветовую палитру и художественный стиль со всех приложенных образцов.`
           : 'Задай выразительный, цельный и узнаваемый художественный стиль, единую цветовую палитру, внешность персонажей и освещение для всей серии.'
         : `Обязательно учитывай все приложенные изображения-референсы (${activeRefs.length} шт.: ${refRoles.join(', ')}). Строго сохраняй тех же персонажей (лица, причёски, одежду, детали), объекты, освещение, окружение и цветовую палитру, развивая только следующий кадр сюжета.`;
@@ -456,10 +470,10 @@ export async function executeCascadingCarouselGeneration(params: {
       };
     }
 
-    if (i === 0) {
-      anchorSlide1Url = genRes.originalUrl || genRes.imageUrl;
+    const generatedRefUrl = genRes.originalUrl || genRes.imageUrl;
+    if (generatedRefUrl) {
+      completedSlideUrls.push(generatedRefUrl);
     }
-    prevSlideUrl = genRes.originalUrl || genRes.imageUrl;
 
     const slideCost = Number(genRes.cost ?? costPerSlide);
     totalCost += slideCost;

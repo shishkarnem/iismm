@@ -517,8 +517,8 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     type: 'publish_crosspost',
     category: 'delivery',
     categoryTitle: 'Публикация и доставка',
-    title: 'Кросспостинг (ВКонтакте, Сетка, Одноклассники)',
-    description: 'Синхронная публикация поста в социальные сети ВКонтакте, Сетка и Одноклассники',
+    title: 'Кросспостинг (Сетка и др.)',
+    description: 'Синхронная публикация поста в дополнительные соцсети (для ВК и Одноклассников используйте отдельные блоки)',
     cost: 0,
     supportedFormats: ['v2', 'rich'],
     isUnderDevelopment: true,
@@ -529,12 +529,11 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     type: 'trigger_vk_community',
     category: 'trigger',
     categoryTitle: 'Триггеры запуска',
-    title: 'Парсер сообщества ВК (в разработке)',
+    title: 'Парсер сообщества ВК',
     description:
       'Чистый кросспостинг из ВКонтакте без рерайта (0 ИИрок) или рерайт в Telegram V2 / Rich (2 ИИрки) с переделкой картинок по референсу',
     cost: 0,
     supportedFormats: ['v2', 'rich'],
-    isUnderDevelopment: true,
     icon: RefreshCw,
     defaultConfig: {
       vkSourceCommunity: '',
@@ -549,12 +548,11 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
     type: 'action_publish_vk',
     category: 'delivery',
     categoryTitle: 'Публикация и доставка',
-    title: 'Публикация во ВКонтакте (в разработке)',
+    title: 'Публикация во ВКонтакте',
     description:
       'Отправка в личную страницу и сообщества (карусель/сетка, первые 10 вложений, видео до 1 ГБ, авто VK Видео / Клипы с конвертацией 1:1 в 9:16)',
     cost: 0,
     supportedFormats: ['v2', 'rich'],
-    isUnderDevelopment: true,
     icon: Send,
     defaultConfig: {
       vkPrimaryAttachmentsMode: 'carousel',
@@ -562,6 +560,138 @@ export const NODE_DEFINITIONS: NodeTypeDefinition[] = [
       vkAutoConvertSquare: true,
       vkSharedVideoTitle: '',
       vkSharedVideoDescription: ''
+    }
+  },
+  {
+    type: 'trigger_ok_group',
+    category: 'trigger',
+    categoryTitle: 'Триггеры запуска',
+    title: 'Парсер группы Одноклассников',
+    description:
+      'Обратный триггер: отслеживает новые публикации в выбранной группе OK.ru и передаёт их дальше в Telegram или ВКонтакте',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: RefreshCw,
+    defaultConfig: {
+      okSourceGroupId: '',
+      okSourceTargetId: '',
+      okPollIntervalMinutes: 10
+    }
+  },
+  {
+    type: 'action_publish_ok',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в Одноклассники',
+    description:
+      'Публикация в личный профиль и несколько групп OK.ru (альбомы до 10 фото, видео, ссылки и авто-очередь по лимитам)',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      okTargetIds: [],
+      okTitle: '',
+      okLinkUrl: ''
+    }
+  },
+  {
+    type: 'action_publish_dzen',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в Дзен',
+    description:
+      'Добавляет готовый материал с обложкой и чистым HTML в личную RSS 2.0-ленту выбранных каналов Дзена (с защитой от дублей)',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      dzenChannelIds: [],
+      dzenTitle: '',
+      dzenCategory: '',
+      dzenCoverUrl: '',
+      dzenAdult: false
+    }
+  },
+  {
+    type: 'action_publish_telegraph',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в Telegraph',
+    description:
+      'Создаёт статью на telegra.ph с автоконвертацией Markdown/HTML, фото, видео и защитой от дублей (лимит 64 КБ)',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      telegraphAccountIds: [],
+      telegraphTitle: '',
+      telegraphAuthorName: '',
+      telegraphCoverUrl: '',
+      telegraphIncludeSource: false
+    }
+  },
+  {
+    type: 'action_publish_livejournal',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в LiveJournal (ЖЖ)',
+    description:
+      'Публикует запись в личный журнал или сообщество ЖЖ с поддержкой <lj-cut>, тегов, приватности, таблиц и защиты от дублей',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      ljAccountIds: [],
+      ljJournal: '',
+      ljSubject: '',
+      ljTags: '',
+      ljSecurity: '',
+      ljCutText: '',
+      ljCoverUrl: '',
+      ljNoComments: false,
+      ljIncludeSource: false
+    }
+  },
+  {
+    type: 'action_publish_bastyon',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в Bastyon (Pocketnet)',
+    description:
+      'Конвертирует пост под правила Bastyon (Markdown, заголовок ≤ 140, до 5 тегов, до 10 фото). Работает без ключей или публикует через Webhook-мост',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      bastyonAccountIds: [],
+      bastyonCaption: '',
+      bastyonTags: '',
+      bastyonLang: '',
+      bastyonCoverUrl: '',
+      bastyonVideoUrl: '',
+      bastyonIncludeSource: false
+    }
+  },
+  {
+    type: 'action_publish_boosty',
+    category: 'delivery',
+    categoryTitle: 'Публикация и доставка',
+    title: 'Публикация в Boosty',
+    description:
+      'Конвертирует посты из Telegram, ВК, ОК, Дзена и RSS под правила Boosty (заголовок ≤180, тизер, уровни доступа, до 10 тегов, до 20 фото). Работает без паролей или через Webhook-мост',
+    cost: 0,
+    supportedFormats: ['v2', 'rich'],
+    icon: Send,
+    defaultConfig: {
+      boostyAccountIds: [],
+      boostyTitle: '',
+      boostyTags: '',
+      boostyAccessLevel: 'public',
+      boostyPriceRub: 0,
+      boostyCoverUrl: '',
+      boostyVideoUrl: '',
+      boostyIncludeSource: false,
+      boostyDisableComments: false
     }
   },
   /* Legacy hidden definitions for backward compatibility */

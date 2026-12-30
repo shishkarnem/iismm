@@ -454,6 +454,8 @@ export async function finalizeHourlyActionSlot(params: {
  */
 export function buildTelegramCabinetButtons(options: {
   postId?: string | null;
+  externalPostUrl?: string | null;
+  externalPostLabel?: string | null;
   includeScenarios?: boolean;
   includeHistoryFallback?: boolean;
   includeTarifs?: boolean;
@@ -461,7 +463,17 @@ export function buildTelegramCabinetButtons(options: {
 }): { inline_keyboard: Array<Array<{ text: string; url: string }>> } | undefined {
   const baseUrl = String(options.baseUrl || resolveCabinetBaseUrl()).replace(/\/+$/, '');
   const cleanPostId = String(options.postId || '').trim();
+  const cleanExternalUrl = String(options.externalPostUrl || '').trim();
   const rows: Array<Array<{ text: string; url: string }>> = [];
+
+  if (cleanExternalUrl && /^https?:\/\//i.test(cleanExternalUrl)) {
+    rows.push([
+      {
+        text: String(options.externalPostLabel || '').trim() || '🔗 Открыть пост',
+        url: cleanExternalUrl
+      }
+    ]);
+  }
 
   if (cleanPostId && /^req_[a-zA-Z0-9_-]+$/.test(cleanPostId)) {
     rows.push([{ text: '📝 Открыть пост в кабинете', url: `${baseUrl}/posts/${cleanPostId}` }]);

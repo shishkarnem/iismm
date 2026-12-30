@@ -440,7 +440,7 @@ export async function executeScenarioTestAndPersist(params: {
           ? existingStepRec.output.generatedImageUrls
           : undefined;
 
-      const handleCardGenerated = (generatedUrls: string[], cardIndex: number, totalCards: number) => {
+      const handleCardGenerated = async (generatedUrls: string[], cardIndex: number, totalCards: number) => {
         if (!scenarioId) return;
         const partialRec: ScenarioNodeTestRecord = {
           nodeId: stepNode.id,
@@ -467,6 +467,7 @@ export async function executeScenarioTestAndPersist(params: {
             activeScenario
           );
           savePgDB();
+          await flushPendingPgWrites();
           DB.updateScenario(scenarioId, { testResults: partialSaved });
         } catch {}
       };

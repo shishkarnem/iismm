@@ -57,7 +57,12 @@ function getOrderPriority(node: WorkflowNode): number {
   if (t === 'format_beauty_post') return 70;
   if (t === 'format_signature') return 75;
   if (t === 'format_inline_buttons') return 78;
-  if (t === 'publish_post' || t === 'publish_telegram' || t === 'save_draft') return 90;
+  if (
+    t === 'publish_post' ||
+    t === 'publish_telegram' ||
+    t === 'save_draft' ||
+    t === 'action_publish_vk'
+  ) return 90;
   if (t === 'notify_author') return 100;
   return 55;
 }
@@ -387,7 +392,11 @@ export function applyScenarioAutoFix(scen: Scenario): WorkflowAutoFixResult {
   // Ensure publish_post exists
   if (
     !nodes.some(
-      (n) => n.type === 'publish_post' || n.type === 'publish_telegram' || n.type === 'save_draft'
+      (n) =>
+        n.type === 'publish_post' ||
+        n.type === 'publish_telegram' ||
+        n.type === 'save_draft' ||
+        n.type === 'action_publish_vk'
     )
   ) {
     const chs = Array.isArray(scen.targetChannels) ? scen.targetChannels : [];

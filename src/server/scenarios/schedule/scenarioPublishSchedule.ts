@@ -213,7 +213,18 @@ export function computeDynamicPublishSchedule(
   humanSummary: string;
 } {
   const tz = String(timeZone || config?.timezone || 'Europe/Moscow').trim() || 'Europe/Moscow';
-  const mode: ScenarioPublishTimingMode = config?.publishTimingMode || 'immediate';
+  const rawMode = String(config?.publishTimingMode || '').trim();
+  const inferredMode: ScenarioPublishTimingMode = rawMode
+    ? (rawMode as ScenarioPublishTimingMode)
+    : Number(config?.offsetDays ?? config?.publishOffsetDays ?? 0) > 0
+    ? 'offset_days_time'
+    : Number(config?.delayHours ?? config?.publishDelayHours ?? 0) > 0 ||
+      Number(config?.delayMinutesAfterStart ?? config?.publishDelayMinutes ?? 0) > 0
+    ? 'delay_after_start'
+    : String(config?.publishTimeOfDay || config?.publishExactTime || '').trim()
+    ? 'same_day_time'
+    : 'immediate';
+  const mode: ScenarioPublishTimingMode = inferredMode;
   const parsedStart =
     runStartedAt instanceof Date
       ? runStartedAt

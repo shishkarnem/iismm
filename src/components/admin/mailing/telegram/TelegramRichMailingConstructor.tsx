@@ -206,16 +206,29 @@ export const TelegramRichMailingConstructor: React.FC<TelegramRichMailingConstru
   // Load preview heuristic
   const loadPreviewHint = useMemo(() => {
     const mediaTagCount = (postText.match(/!\[[^\]]*\]\([^)]+\)|<tg-(collage|slideshow|video|audio|file)/gi) || []).length;
-    const isHeavy = postText.length > 3500 || mediaTagCount > 0 || attachmentType !== 'none';
+    const isHeavy = mediaTagCount >= 3 || /<(?:tg-slideshow|tg-collage)>/i.test(postText) || postText.length > 6000 || attachmentType === 'album';
+    const isMedium = !isHeavy && (mediaTagCount >= 1 || attachmentType !== 'none' || postText.length > 1800);
     if (isHeavy) {
       return {
-        label: 'Повышенная нагрузка (текст/медиа)',
-        advice: 'Рекомендуем пакет 3–5 и паузу от 1200 мс, система также подстроится автоматически в процессе отправки.'
+        label: 'Тяжёлое сообщение (кеш медиа + 2 потока)',
+        recommendedBatchSize: 6,
+        recommendedDelayMs: 900,
+        advice: 'Медиа и HEAD-проверки кешируются на 15 мин. Рекомендуем старт: 6 получ. / 900 мс (2 потока).'
+      };
+    }
+    if (isMedium) {
+      return {
+        label: 'Средняя нагрузка (3 потока)',
+        recommendedBatchSize: 8,
+        recommendedDelayMs: 700,
+        advice: 'Оптимальный старт: 8 получателей в пакете, пауза 700 мс (3 потока).'
       };
     }
     return {
-      label: 'Оптимальная нагрузка',
-      advice: 'Рекомендуемый старт: 5 получателей в пакете с паузой 1000 мс.'
+      label: 'Лёгкое сообщение (4 потока)',
+      recommendedBatchSize: 12,
+      recommendedDelayMs: 500,
+      advice: 'Рекомендуемый старт: 12 получателей в пакете с паузой 500 мс (4 потока).'
     };
   }, [postText, attachmentType]);
 
@@ -362,8 +375,8 @@ export const TelegramRichMailingConstructor: React.FC<TelegramRichMailingConstru
         attachments: { attachmentType, attachmentUrl, attachmentUrls },
         linkPreviewEnabled,
         recipientUserIds: selectedRecipientIds,
-        batchSize: Math.max(1, Math.min(20, Number(batchSize) || 5)),
-        delayMs: Math.max(300, Math.min(15000, Number(delayMs) || 1000))
+        batchSize: Math.max(1, Math.min(100, Number(batchSize) || 5)),
+        delayMs: Math.max(200, Math.min(90000, Number(delayMs) || 1000))
       });
     } finally {
       setIsLaunching(false);
@@ -647,20 +660,32 @@ export const TelegramRichMailingConstructor: React.FC<TelegramRichMailingConstru
                 </h3>
               </div>
 
-              <div className="p-3 rounded-2xl bg-white/80 border border-pink-200 space-y-1">
-                <div className="text-[14px] font-bold text-pink-700">{loadPreviewHint.label}</div>
-                <div className="text-[14px] text-slate-700 leading-snug">{loadPreviewHint.advice}</div>
+              <div className="p-3 rounded-2xl bg-white/80 border border-pink-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-[14px] font-bold text-pink-700">{loadPreviewHint.label}</div>
+                  <div className="text-[14px] text-slate-700 leading-snug break-words">{loadPreviewHint.advice}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchSize(String(loadPreviewHint.recommendedBatchSize));
+                    setDelayMs(String(loadPreviewHint.recommendedDelayMs));
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 to-sky-500 text-white text-[14px] font-bold cursor-pointer shrink-0 shadow-2xs"
+                >
+                  Применить ({loadPreviewHint.recommendedBatchSize} / {loadPreviewHint.recommendedDelayMs} мс)
+                </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[14px] font-bold text-slate-800 mb-1">
-                    Получателей в пакете (1–20)
+                    Получателей в пакете (1–100)
                   </label>
                   <input
                     type="number"
                     min={1}
-                    max={20}
+                    max={100}
                     value={batchSize}
                     onChange={(e) => setBatchSize(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-white/90 border border-pink-300 text-[14px] font-bold text-slate-900 focus:outline-none"
@@ -668,12 +693,12 @@ export const TelegramRichMailingConstructor: React.FC<TelegramRichMailingConstru
                 </div>
                 <div>
                   <label className="block text-[14px] font-bold text-slate-800 mb-1">
-                    Пауза между пакетами (мс)
+                    Пауза между пакетами (мс, до 90 000)
                   </label>
                   <input
                     type="number"
-                    min={300}
-                    max={15000}
+                    min={200}
+                    max={90000}
                     step={100}
                     value={delayMs}
                     onChange={(e) => setDelayMs(e.target.value)}

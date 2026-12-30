@@ -1,5 +1,6 @@
 import { Scenario, ScenarioLog } from './scenarioTypes';
-import { getSyncPgDB, savePgDB } from '../../db/postgres';
+import { getSyncPgDB, normalizeUserId, savePgDB } from '../../db/postgres';
+import { getTeamsByOwnerOrMember } from '../../db/teamsTable';
 import {
   upsertScenarioInDb,
   deleteScenarioInDb,
@@ -7,6 +8,42 @@ import {
   getScenarioByIdFromDb,
   isScenarioNameTakenInDb
 } from '../../db/sceneriesTable';
+
+function resolveTeamMemberIdsSync(sqlDb: any, rawUserId: string): Set<string> {
+  const norm = normalizeUserId(rawUserId);
+  const ids = new Set<string>([String(rawUserId).trim(), norm]);
+  if (norm === '16926299042') ids.add('169262990');
+  try {
+    const teams = getTeamsByOwnerOrMember(sqlDb, norm);
+    for (const t of teams) {
+      if (t.ownerId) {
+        const o = normalizeUserId(t.ownerId);
+        ids.add(o);
+        ids.add(String(t.ownerId).trim());
+        if (o === '16926299042') ids.add('169262990');
+      }
+      if (Array.isArray(t.members)) {
+        for (const m of t.members as Array<any>) {
+          const mid = String(typeof m === 'string' ? m : m?.userId || m?.telegramId || '').trim();
+          if (!mid) continue;
+          const nm = normalizeUserId(mid);
+          ids.add(mid);
+          ids.add(nm);
+          if (nm === '16926299042') ids.add('169262990');
+        }
+      }
+    }
+  } catch {
+    // fallback to own ID only
+  }
+  return ids;
+}
+
+function isSameCanonicalScenarioUser(a: string, b: string): boolean {
+  const na = normalizeUserId(a);
+  const nb = normalizeUserId(b);
+  return Boolean(na && nb && na === nb);
+}
 
 let scenariosCache: Scenario[] = [];
 let scenarioLogsCache: ScenarioLog[] = [];
@@ -38,9 +75,25 @@ export class ScenarioDomain {
           pgScenarios = getAllSceneriesFromDb(sqlDb);
         }
         if (userId) {
-          return pgScenarios.filter(
-            (s: any) => !s.userId || String(s.userId) === String(userId)
-          );
+          const teamMemberIds = resolveTeamMemberIdsSync(sqlDb, userId);
+          return pgScenarios
+            .filter((s: any) => {
+              const owner = s.userId ? String(s.userId).trim() : '';
+              const isOwn = !owner || isSameCanonicalScenarioUser(owner, userId);
+              if (isOwn) return true;
+              const ownerNorm = normalizeUserId(owner);
+              const isTeammate = teamMemberIds.has(owner) || teamMemberIds.has(ownerNorm);
+              return isTeammate && s.visibility !== 'personal';
+            })
+            .map((s: any) => {
+              const owner = s.userId ? String(s.userId).trim() : '';
+              const isOwn = !owner || isSameCanonicalScenarioUser(owner, userId);
+              return {
+                ...s,
+                visibility: s.visibility === 'personal' ? 'personal' : 'team',
+                isOwn
+              };
+            });
         }
         return pgScenarios;
       }
@@ -48,7 +101,9 @@ export class ScenarioDomain {
       console.error('[ScenarioDomain] Error reading scenarios from PostgreSQL:', e);
     }
     if (userId) {
-      return scenariosCache.filter((s) => !s.userId || String(s.userId) === String(userId));
+      return scenariosCache.filter(
+        (s) => !s.userId || isSameCanonicalScenarioUser(String(s.userId), userId)
+      );
     }
     return scenariosCache;
   }

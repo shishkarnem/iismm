@@ -2,6 +2,113 @@ import { BRAND_ASSETS } from '../../constants/proTalkStorage';
 
 export const IISMM_TEST_LOGO_URL = BRAND_ASSETS.logo;
 
+export type OnboardingNetworkTrack = 'telegram' | 'vk' | 'ok' | 'dzen' | 'telegraph' | 'livejournal' | 'bastyon' | 'boosty' | 'multi';
+
+export interface OnboardingTrackOption {
+  id: OnboardingNetworkTrack;
+  shortLabel: string;
+  title: string;
+  description: string;
+  badge: string;
+}
+
+export const ONBOARDING_TRACK_OPTIONS: OnboardingTrackOption[] = [
+  {
+    id: 'telegram',
+    shortLabel: 'Telegram',
+    title: 'Только Telegram',
+    description: 'Бот, канал v2/Rich, проверка в личку и автосценарии.',
+    badge: 'TG'
+  },
+  {
+    id: 'vk',
+    shortLabel: 'ВКонтакте',
+    title: 'Только ВКонтакте',
+    description: 'Личная стена и сообщества, фото/карусели, видео и Истории по выбору.',
+    badge: 'ВК'
+  },
+  {
+    id: 'ok',
+    shortLabel: 'Одноклассники',
+    title: 'Только Одноклассники',
+    description: 'Личная стена и группы OK.ru, альбомы до 10 фото, видео и Моменты по выбору.',
+    badge: 'OK.ru'
+  },
+  {
+    id: 'dzen',
+    shortLabel: 'Дзен',
+    title: 'Только Дзен',
+    description: 'Личные RSS 2.0-ленты с обложками или связка с @zen_sync_bot.',
+    badge: 'ДЗЕН'
+  },
+  {
+    id: 'telegraph',
+    shortLabel: 'Telegraph',
+    title: 'Только Telegraph',
+    description: 'Создание аккаунта telegra.ph в 1 клик и публикация лонгридов с фото.',
+    badge: 'TPH'
+  },
+  {
+    id: 'livejournal',
+    shortLabel: 'LiveJournal',
+    title: 'Только LiveJournal (ЖЖ)',
+    description: 'Личный блог и сообщества ЖЖ, <lj-cut>, теги и настройки приватности.',
+    badge: 'ЖЖ'
+  },
+  {
+    id: 'bastyon',
+    shortLabel: 'Bastyon',
+    title: 'Только Bastyon',
+    description: 'Pocketnet/Bastyon без приватных ключей: конвертер правил, теги ≤5, фото ≤10 и Webhook-мост.',
+    badge: 'BST'
+  },
+  {
+    id: 'boosty',
+    shortLabel: 'Boosty',
+    title: 'Только Boosty',
+    description: 'Кросспостинг из Telegram и других соцсетей: тизер, уровни доступа, теги ≤10 и Webhook-мост.',
+    badge: 'BSTY'
+  },
+  {
+    id: 'multi',
+    shortLabel: 'Все сразу',
+    title: 'Несколько соцсетей сразу',
+    description: 'Единый поток: TG → ВК + OK.ru + Дзен + Telegraph + ЖЖ + Bastyon + Boosty и обратный мониторинг.',
+    badge: 'ВСЕ'
+  }
+];
+
+export const ONBOARDING_VK_OK_POST_TEMPLATES: OnboardingPostStarterTemplate[] = [
+  {
+    id: 'vk_ok_welcome_plain',
+    format: 'v2',
+    label: 'Живое знакомство (без Telegram-тегов, для ВК и OK.ru)',
+    badge: 'Чистый текст · ВК / OK',
+    title: 'Привет! Рассказываю, о чём эта страница',
+    attachmentType: 'photo',
+    attachmentUrl: IISMM_TEST_LOGO_URL,
+    content: [
+      'Всем привет! Проверяю публикацию через новый удобный кабинет — теперь всё выходит аккуратно и с живой картинкой.',
+      'Здесь я буду делиться короткими историями из практики, полезными находками и реальными советами без воды.',
+      'Напишите в комментариях, какая тема для вас сейчас самая важная — разберу её в следующем посте!'
+    ].join('\n\n')
+  },
+  {
+    id: 'vk_ok_checklist_plain',
+    format: 'v2',
+    label: 'Личный чек-лист из 3 шагов (для ВК и OK.ru)',
+    badge: 'Полезный пост · ВК / OK',
+    title: '3 привычки, которые помогают вести блог спокойно',
+    attachmentType: 'photo',
+    attachmentUrl: IISMM_TEST_LOGO_URL,
+    content: [
+      'Раньше каждый пост отнимал целый вечер. Вот три простые вещи, которые всё изменили:',
+      '1. Записываю короткие мысли сразу в заметки.\n2. Пишу простым языком — как рассказываю друзьям.\n3. Настраиваю выход по расписанию заранее.',
+      'Сохраняйте себе, если тоже хотите публиковать регулярно и без спешки!'
+    ].join('\n\n')
+  }
+];
+
 export interface OnboardingInlineButtonItem {
   id: string;
   text: string;

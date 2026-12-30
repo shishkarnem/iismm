@@ -89,11 +89,24 @@ export function readPersistentSessionUser(): Record<string, any> | null {
   try {
     if (localStorage.getItem(AUTH_SESSION_KEY) !== 'true') return null;
     const raw = localStorage.getItem(AUTH_USER_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && (parsed.id || parsed.telegramId)) {
+        return parsed;
+      }
+    }
+    const savedId = String(localStorage.getItem(AUTH_USER_ID_KEY) || '').trim();
+    if (savedId) {
+      return { id: savedId };
+    }
     return null;
+  } catch {
+    try {
+      const savedId = String(localStorage.getItem(AUTH_USER_ID_KEY) || '').trim();
+      return savedId ? { id: savedId } : null;
+    } catch {
+      return null;
+    }
   }
 }
 

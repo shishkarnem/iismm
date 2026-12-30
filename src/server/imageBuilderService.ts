@@ -28,6 +28,13 @@ import {
 } from './protalk/protalkBotTransport';
 import { buildAiDedupSignature, runWithAiHourlyDedup } from './notifications/aiCallDedupGuard';
 import { moderateImagePromptWith763 } from './protalk/protalkModeration';
+import { getActiveInfopovodPromptSuffix } from './infopovods/infopovodService';
+import {
+  buildResilientNoRetryMessage,
+  getImageGenModelProfile,
+  isFastImageFetchError,
+  shouldNoRetrySlowError
+} from './image-gen/shared/imageGenProfiles';
 
 export interface UnifiedImageGenerationParams {
   mode: 'func_829' | 'func_621' | 'func_826' | 'func_784' | 'func_787' | 'func_791' | 'func_818' | 'banana' | 'no_text' | 'with_text' | 'free' | 'muse' | 'flux' | string;
@@ -52,6 +59,7 @@ export interface UnifiedImageGenerationParams {
   debug?: boolean;
   skipBilling?: boolean;
   skipHiddenRule?: boolean;
+  skipInfopovod?: boolean;
   hostProtocol?: { host: string; protocol: string };
   signal?: AbortSignal;
 }
@@ -60,6 +68,7 @@ export interface UnifiedImageGenerationResult {
   ok: boolean;
   imageUrl?: string;
   originalUrl?: string;
+  isPermanent?: boolean;
   cost?: number;
   mode?: string;
   aspectRatio?: string;
@@ -335,8 +344,9 @@ export async function callProTalkFunction787(options: {
       let resData: any = null;
       let lastErrorMsg = '';
 
-      // Up to 3 attempts with progressive parameter normalization to prevent transient worker or 422 errors
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      const profile787 = getImageGenModelProfile('func_787');
+      // Up to profile787.maxAttempts with progressive parameter normalization for fast/422 errors
+      for (let attempt = 1; attempt <= profile787.maxAttempts; attempt++) {
         throwIfAborted(options.signal);
         const attemptPrompt =
           attempt === 1
@@ -365,7 +375,8 @@ export async function callProTalkFunction787(options: {
           arguments: attemptArgs
         };
 
-        const { signal: reqSignal, cleanup } = composeAbortSignal(90000, options.signal);
+        const attemptStartedAt = Date.now();
+        const { signal: reqSignal, cleanup } = composeAbortSignal(profile787.timeoutMs, options.signal);
         try {
           const res = await fetch('https://api.pro-talk.ru/api/v1.0/run_function', {
             method: 'POST',
@@ -373,24 +384,32 @@ export async function callProTalkFunction787(options: {
             body: JSON.stringify(payload),
             signal: reqSignal
           });
+          const elapsedMs = Date.now() - attemptStartedAt;
 
           if (!res.ok) {
             const errText = await res.text().catch(() => '');
             const aiErr = isAiErrorResponse(errText);
-            const isTransient =
-              res.status === 429 ||
-              res.status >= 500 ||
-              /502|503|504|gateway|time-out|timeout/i.test(errText);
             lastErrorMsg = sanitizeProTalkError(errText, res.status, 'Функция 787');
-            console.warn(`[ImageBuilder 787] Attempt ${attempt}/3 returned HTTP ${res.status}: ${lastErrorMsg}`);
-            if (isTransient && attempt < 3) {
-              await sleepWithSignal(1200 * attempt, options.signal);
+            console.warn(`[ImageBuilder 787] Attempt ${attempt}/${profile787.maxAttempts} (${elapsedMs}ms) HTTP ${res.status}: ${lastErrorMsg}`);
+            if (shouldNoRetrySlowError(res.status, errText, elapsedMs, profile787)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile787, `HTTP ${res.status}`, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
+              );
+            }
+            const isFastTransient =
+              res.status === 429 ||
+              res.status === 500 ||
+              res.status === 502 ||
+              res.status === 503;
+            if (isFastTransient && attempt < profile787.maxAttempts) {
+              await sleepWithSignal(profile787.fastTransientRetryDelayMs, options.signal);
               continue;
             }
             if (aiErr) {
               throw new ProTalkBotError(`Функция 787 вернула ошибку: HTTP ${res.status} (${aiErr})`, aiErr);
             }
-            if (attempt < 3) {
+            if (attempt < profile787.maxAttempts) {
               await sleepWithSignal(900 * attempt, options.signal);
               continue;
             }
@@ -400,9 +419,18 @@ export async function callProTalkFunction787(options: {
           const parsed = (await res.json()) as any;
           const fnErr = extractProTalkFunctionError(parsed);
           if (fnErr && isAiErrorResponse(fnErr)) {
-            if (/502|503|504|gateway|time-out|timeout|rate limit/i.test(fnErr) && attempt < 3) {
+            if (shouldNoRetrySlowError(0, fnErr, elapsedMs, profile787)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile787, fnErr, elapsedMs),
+                'GATEWAY_504_NO_RETRY'
+              );
+            }
+            if ((isFastImageFetchError(fnErr) || /502|503|rate limit/i.test(fnErr)) && attempt < profile787.maxAttempts) {
               lastErrorMsg = fnErr;
-              await sleepWithSignal(1200 * attempt, options.signal);
+              await sleepWithSignal(
+                isFastImageFetchError(fnErr) ? profile787.fastImageFetchRetryDelayMs : profile787.fastTransientRetryDelayMs,
+                options.signal
+              );
               continue;
             }
             throw new ProTalkBotError(`Функция 787 вернула ошибку: ${fnErr}`, fnErr);
@@ -426,11 +454,20 @@ export async function callProTalkFunction787(options: {
             if (upstreamErr) {
               lastErrorMsg = upstreamErr;
             }
-            if (attempt < 3) {
-              console.warn(
-                `[ImageBuilder 787] Attempt ${attempt}/3 returned no image (${upstreamErr || 'empty payload'}), retrying with normalized parameters...`
+            if (shouldNoRetrySlowError(0, upstreamErr, elapsedMs, profile787)) {
+              throw new ProTalkBotError(
+                buildResilientNoRetryMessage(profile787, upstreamErr || 'timeout', elapsedMs),
+                'GATEWAY_504_NO_RETRY'
               );
-              await sleepWithSignal(900 * attempt, options.signal);
+            }
+            if (attempt < profile787.maxAttempts) {
+              console.warn(
+                `[ImageBuilder 787] Attempt ${attempt}/${profile787.maxAttempts} returned no image (${upstreamErr || 'empty payload'}), retrying with normalized parameters...`
+              );
+              await sleepWithSignal(
+                isFastImageFetchError(upstreamErr) ? profile787.fastImageFetchRetryDelayMs : 900 * attempt,
+                options.signal
+              );
               continue;
             }
           }
@@ -438,17 +475,29 @@ export async function callProTalkFunction787(options: {
           resData = parsed;
           break;
         } catch (err: any) {
+          const elapsedMs = Date.now() - attemptStartedAt;
           if (isScenarioAbortedError(err) || options.signal?.aborted) {
             throwIfAborted(options.signal);
             throw err;
           }
+          if (err?.rawError === 'GATEWAY_504_NO_RETRY') {
+            throw err;
+          }
           lastErrorMsg = err?.message || 'Ошибка соединения при вызове функции 787';
+          if (
+            err?.name === 'TimeoutError' ||
+            err?.name === 'AbortError' ||
+            shouldNoRetrySlowError(0, lastErrorMsg, elapsedMs, profile787)
+          ) {
+            throw new ProTalkBotError(
+              buildResilientNoRetryMessage(profile787, lastErrorMsg, elapsedMs),
+              'GATEWAY_504_NO_RETRY'
+            );
+          }
           const isFatalModelError = /временно не работает|модель недоступна/i.test(lastErrorMsg);
-          const isTransientErr =
-            !isProTalkBotError(err) ||
-            /429|500|502|503|504|gateway|time-out|timeout|socket|econnreset/i.test(lastErrorMsg);
-          if (attempt < 3 && !isFatalModelError && isTransientErr) {
-            await sleepWithSignal(1200 * attempt, options.signal);
+          const isFastNetErr = !isProTalkBotError(err) && /econnreset|fetch failed|network|socket/i.test(lastErrorMsg);
+          if (attempt < profile787.maxAttempts && !isFatalModelError && isFastNetErr) {
+            await sleepWithSignal(profile787.fastTransientRetryDelayMs, options.signal);
             continue;
           }
           throw err;
@@ -586,8 +635,20 @@ export async function handleUnifiedImageGeneration(
     normalizedMode = 'func_787';
   }
 
+  let effectivePrompt = prompt.trim();
+  if (!params.skipInfopovod && !effectivePrompt.includes('АКТУАЛЬНЫЙ ИНФОПОВОД')) {
+    const infoSuffix = (await getActiveInfopovodPromptSuffix(userId, 'image').catch(() => ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (infoSuffix) {
+      const limit = normalizedMode === 'func_829' ? 20000 : normalizedMode === 'func_787' ? 540 : normalizedMode === 'func_621' ? 1050 : 5000;
+      const room = Math.max(80, limit - infoSuffix.length - 1);
+      effectivePrompt = `${effectivePrompt.slice(0, room).trim()} ${infoSuffix}`.trim().slice(0, limit);
+    }
+  }
+
   const promptModCheck = await moderateImagePromptWith763({
-    prompt: prompt.trim(),
+    prompt: effectivePrompt,
     userId,
     context: normalizedMode
   });
@@ -681,22 +742,25 @@ export async function handleUnifiedImageGeneration(
 
   try {
     const { imageGenSemaphore } = await import('./scheduler/concurrencyPools');
+    const modeProfile = getImageGenModelProfile(normalizedMode);
+    const mergedRefsForMode = (maxCount: number) =>
+      Array.from(
+        new Set(
+          [filesUrl, images_urls, images, images_url, referenceUrl]
+            .flatMap((v) => String(v || '').split(/[\s,]+/))
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      )
+        .slice(0, maxCount)
+        .join(',');
+
     genResult = await imageGenSemaphore.run(async () => {
       if (normalizedMode === 'func_829') {
-        const merged829Refs = Array.from(
-          new Set(
-            [filesUrl, images_urls, images, images_url, referenceUrl]
-              .flatMap((v) => String(v || '').split(/[\s,]+/))
-              .map((s) => s.trim())
-              .filter(Boolean)
-          )
-        )
-          .slice(0, 14)
-          .join(',');
         return await callProTalkFunction829({
-          prompt: prompt.trim().slice(0, 20000),
+          prompt: effectivePrompt.slice(0, modeProfile.maxPromptChars),
           aspect_ratio: clampAspectRatio829(aspectRatio || 'auto'),
-          images_urls: merged829Refs,
+          images_urls: mergedRefsForMode(modeProfile.maxRefs),
           background: clampBackground829(background || 'opaque'),
           debug: Boolean(debug),
           userId,
@@ -705,20 +769,10 @@ export async function handleUnifiedImageGeneration(
         });
       }
       if (normalizedMode === 'func_818') {
-        const merged818Refs = Array.from(
-          new Set(
-            [filesUrl, images_urls, images, images_url, referenceUrl]
-              .flatMap((v) => String(v || '').split(/[\s,]+/))
-              .map((s) => s.trim())
-              .filter(Boolean)
-          )
-        )
-          .slice(0, 10)
-          .join(',');
         return await callProTalkFunction818({
-          prompt: prompt.trim().slice(0, 5000),
+          prompt: effectivePrompt.slice(0, modeProfile.maxPromptChars),
           aspect_ratio: clampAspectRatio818(aspectRatio || 'auto'),
-          images_urls: merged818Refs,
+          images_urls: mergedRefsForMode(modeProfile.maxRefs),
           debug: Boolean(debug),
           userId,
           logChatId: formatMuseLogChatId(userId),
@@ -726,20 +780,10 @@ export async function handleUnifiedImageGeneration(
         });
       }
       if (normalizedMode === 'func_791') {
-        const merged791Refs = Array.from(
-          new Set(
-            [filesUrl, images_urls, images, images_url, referenceUrl]
-              .flatMap((v) => String(v || '').split(/[\s,]+/))
-              .map((s) => s.trim())
-              .filter(Boolean)
-          )
-        )
-          .slice(0, 16)
-          .join(',');
         return await callProTalkFunction791({
-          prompt: prompt.trim().slice(0, 5000),
+          prompt: effectivePrompt.slice(0, modeProfile.maxPromptChars),
           aspect_ratio: aspectRatio || 'auto',
-          images_urls: merged791Refs,
+          images_urls: mergedRefsForMode(modeProfile.maxRefs),
           debug: Boolean(debug),
           userId,
           logChatId: formatImageLogChatId(791, userId),
@@ -747,20 +791,10 @@ export async function handleUnifiedImageGeneration(
         });
       }
       if (normalizedMode === 'func_826') {
-        const merged826Refs = Array.from(
-          new Set(
-            [filesUrl, images_urls, images, images_url, referenceUrl]
-              .flatMap((v) => String(v || '').split(/[\s,]+/))
-              .map((s) => s.trim())
-              .filter(Boolean)
-          )
-        )
-          .slice(0, 10)
-          .join(',');
         return await callProTalkFunction826({
-          prompt: prompt.trim().slice(0, 5000),
+          prompt: effectivePrompt.slice(0, modeProfile.maxPromptChars),
           aspect_ratio: clampAspectRatio826(aspectRatio || 'auto'),
-          filesUrl: merged826Refs || undefined,
+          filesUrl: mergedRefsForMode(modeProfile.maxRefs) || undefined,
           debug: Boolean(debug),
           userId,
           logChatId: formatFluxLogChatId(userId),
@@ -769,7 +803,7 @@ export async function handleUnifiedImageGeneration(
       }
       if (normalizedMode === 'func_621') {
         return await callProTalkFunction621({
-          prompt: prompt.trim(),
+          prompt: effectivePrompt,
           aspectRatio,
           userId,
           logChatId: formatImageLogChatId(621, userId),
@@ -787,7 +821,7 @@ export async function handleUnifiedImageGeneration(
       }
 
       return await callProTalkFunction787({
-        prompt: prompt.trim(),
+        prompt: effectivePrompt,
         ai_model: 'am/flux.2-klein-4b',
         size: effectiveSize,
         quality,
@@ -876,6 +910,12 @@ export async function handleUnifiedImageGeneration(
     hostProtocol
   });
 
+  if (!persisted.isPermanent) {
+    console.warn(
+      `[imageBuilderService] Image for fn=${fnNumber} was NOT persisted to permanent TGF storage:`,
+      String(persisted.publicUrl || genResult.imageUrl || '').slice(0, 140)
+    );
+  }
   const finalImageUrl = persisted.publicUrl || genResult.imageUrl;
 
   savePgDB();
@@ -884,6 +924,7 @@ export async function handleUnifiedImageGeneration(
     ok: true,
     imageUrl: finalImageUrl,
     originalUrl: finalImageUrl,
+    isPermanent: Boolean(persisted.isPermanent),
     cost: effectiveChargedCost,
     mode: normalizedMode,
     aspectRatio:

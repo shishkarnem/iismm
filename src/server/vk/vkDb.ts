@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import { pgQuery } from '../pg/client/pgHttpClient';
+import { pgQuery, pgQueryOnHost } from '../pg/client/pgHttpClient';
+import {
+  MIRROR_PROTALK_DB_URL,
+  PRIMARY_PROTALK_DB_URL,
+  PROTALK_DB_CONFIG
+} from '../pg/client/protalkConfig';
 
 export interface VkAccountRow {
   user_id: string;
@@ -51,9 +56,28 @@ export interface VkPublicAccount {
     photos: boolean;
     video: boolean;
     docs: boolean;
+    stories: boolean;
+    stats: boolean;
+    market: boolean;
+    friends: boolean;
+    status: boolean;
+    pages: boolean;
+    notifications: boolean;
+    notes: boolean;
+    phone: boolean;
   };
   expiresAt: number;
   updatedAt: string;
+}
+
+export interface VkTeamAccountPublic {
+  ownerUserId: string;
+  ownerName: string;
+  vkUserId: string;
+  fullName: string;
+  avatarUrl: string;
+  isOwn: boolean;
+  teamName: string;
 }
 
 export interface VkPublicTarget {
@@ -71,6 +95,54 @@ export interface VkPublicTarget {
   tgChannelId: string;
   callbackSecret?: string;
   confirmationCode?: string;
+  ownerUserId?: string;
+  ownerName?: string;
+  isOwn?: boolean;
+  teamName?: string;
+}
+
+export interface VkTeamScope {
+  userId: string;
+  teamId: string | null;
+  teamName: string;
+  ownerId: string | null;
+  isTeamOwner: boolean;
+  memberIds: string[];
+  memberNameById: Map<string, string>;
+}
+
+function getActiveAndPeerHosts(): { active: string; peer: string } {
+  const active = PROTALK_DB_CONFIG.baseUrl || PRIMARY_PROTALK_DB_URL;
+  const peer =
+    active.replace(/\/+$/, '') === PRIMARY_PROTALK_DB_URL.replace(/\/+$/, '')
+      ? MIRROR_PROTALK_DB_URL
+      : PRIMARY_PROTALK_DB_URL;
+  return { active, peer };
+}
+
+/**
+ * Executes a write on the active DB and immediately mirrors it to the peer DB
+ * in real time so VK profile/groups never disappear across db / db2 nodes.
+ */
+async function dualWriteVk(sql: string, params: unknown[] = []): Promise<void> {
+  const { active, peer } = getActiveAndPeerHosts();
+  await pgQueryOnHost(active, sql, params, { timeoutMs: 12000, retries: 1 });
+  if (peer && peer !== active) {
+    await pgQueryOnHost(peer, sql, params, { timeoutMs: 10000, retries: 1 }).catch((err) => {
+      console.warn('[VK DualWrite] Peer sync warning:', err instanceof Error ? err.message : String(err));
+    });
+  }
+}
+
+function expandCanonicalUserId(raw: string): string[] {
+  const clean = String(raw || '').trim();
+  if (!clean) return [];
+  const out = new Set<string>([clean]);
+  if (clean === '169262990' || clean === '16926299042') {
+    out.add('169262990');
+    out.add('16926299042');
+  }
+  return Array.from(out);
 }
 
 let ensurePromise: Promise<void> | null = null;
@@ -78,8 +150,8 @@ let ensurePromise: Promise<void> | null = null;
 export async function ensureVkTables(): Promise<void> {
   if (ensurePromise) return ensurePromise;
   ensurePromise = (async () => {
-    await pgQuery(`
-      CREATE TABLE IF NOT EXISTS vk_accounts (
+    const ddlList = [
+      `CREATE TABLE IF NOT EXISTS vk_accounts (
         user_id TEXT PRIMARY KEY,
         vk_user_id TEXT NOT NULL,
         full_name TEXT DEFAULT '',
@@ -94,10 +166,8 @@ export async function ensureVkTables(): Promise<void> {
         scopes TEXT DEFAULT '',
         updated_at TEXT NOT NULL,
         created_at TEXT NOT NULL
-      )
-    `);
-    await pgQuery(`
-      CREATE TABLE IF NOT EXISTS vk_targets (
+      )`,
+      `CREATE TABLE IF NOT EXISTS vk_targets (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         vk_user_id TEXT NOT NULL,
@@ -114,12 +184,10 @@ export async function ensureVkTables(): Promise<void> {
         tg_channel_id TEXT DEFAULT '',
         callback_secret TEXT DEFAULT '',
         updated_at TEXT NOT NULL
-      )
-    `);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS idx_vk_targets_user ON vk_targets (user_id)`);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS idx_vk_targets_group ON vk_targets (group_id)`);
-    await pgQuery(`
-      CREATE TABLE IF NOT EXISTS vk_crosspost_links (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_targets_user ON vk_targets (user_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_targets_group ON vk_targets (group_id)`,
+      `CREATE TABLE IF NOT EXISTS vk_crosspost_links (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         target_owner_id TEXT NOT NULL,
@@ -129,11 +197,9 @@ export async function ensureVkTables(): Promise<void> {
         direction TEXT NOT NULL,
         content_hash TEXT DEFAULT '',
         created_at TEXT NOT NULL
-      )
-    `);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS idx_vk_crosspost_lookup ON vk_crosspost_links (target_owner_id, vk_post_id)`);
-    await pgQuery(`
-      CREATE TABLE IF NOT EXISTS vk_oauth_states (
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_crosspost_lookup ON vk_crosspost_links (target_owner_id, vk_post_id)`,
+      `CREATE TABLE IF NOT EXISTS vk_oauth_states (
         state TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
         code_verifier TEXT NOT NULL,
@@ -144,9 +210,12 @@ export async function ensureVkTables(): Promise<void> {
         result_json TEXT DEFAULT '',
         expires_at BIGINT NOT NULL,
         created_at TEXT NOT NULL
-      )
-    `);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS idx_vk_oauth_states_exp ON vk_oauth_states (expires_at)`);
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_oauth_states_exp ON vk_oauth_states (expires_at)`
+    ];
+    for (const ddl of ddlList) {
+      await pgQuery(ddl);
+    }
   })().catch((err) => {
     ensurePromise = null;
     throw err;
@@ -181,14 +250,33 @@ export function toPublicVkAccount(row: VkAccountRow): VkPublicAccount {
       wall: scopeSet.has('wall'),
       photos: scopeSet.has('photos'),
       video: scopeSet.has('video'),
-      docs: scopeSet.has('docs')
+      docs: scopeSet.has('docs'),
+      stories: scopeSet.has('stories'),
+      stats: scopeSet.has('stats'),
+      market: scopeSet.has('market'),
+      friends: scopeSet.has('friends'),
+      status: scopeSet.has('status'),
+      pages: scopeSet.has('pages'),
+      notifications: scopeSet.has('notifications'),
+      notes: scopeSet.has('notes'),
+      phone: scopeSet.has('phone')
     },
     expiresAt: Number(row.expires_at || 0),
     updatedAt: row.updated_at || ''
   };
 }
 
-export function toPublicVkTarget(row: VkTargetRow): VkPublicTarget {
+export function toPublicVkTarget(
+  row: VkTargetRow,
+  meta?: {
+    ownerUserId?: string;
+    ownerName?: string;
+    isOwn?: boolean;
+    teamName?: string;
+    includeSecrets?: boolean;
+  }
+): VkPublicTarget {
+  const includeSecrets = meta?.includeSecrets ?? true;
   return {
     id: row.id,
     targetType: row.target_type === 'user' ? 'user' : 'group',
@@ -202,7 +290,118 @@ export function toPublicVkTarget(row: VkTargetRow): VkPublicTarget {
     crosspostTgToVk: Number(row.crosspost_tg_to_vk || 0) === 1,
     crosspostVkToTg: Number(row.crosspost_vk_to_tg || 0) === 1,
     tgChannelId: row.tg_channel_id || '',
-    ...(row.target_type === 'group' && row.callback_secret ? { callbackSecret: row.callback_secret } : {})
+    ...(includeSecrets && row.target_type === 'group' && row.callback_secret
+      ? { callbackSecret: row.callback_secret }
+      : {}),
+    ownerUserId: meta?.ownerUserId ?? String(row.user_id),
+    ownerName: meta?.ownerName || '',
+    isOwn: meta?.isOwn ?? true,
+    teamName: meta?.teamName || ''
+  };
+}
+
+export async function resolveUserTeamScope(rawUserId: string): Promise<VkTeamScope> {
+  const userId = String(rawUserId || '').trim();
+  const variants = expandCanonicalUserId(userId);
+  const memberIdsSet = new Set<string>(variants);
+  const memberNameById = new Map<string, string>();
+
+  let teamId: string | null = null;
+  let teamName = '';
+  let ownerId: string | null = null;
+  let isTeamOwner = false;
+
+  if (!userId) {
+    return { userId, teamId, teamName, ownerId, isTeamOwner, memberIds: [], memberNameById };
+  }
+
+  try {
+    const res = await pgQuery<{
+      id: string;
+      name: string;
+      owner_id: string;
+      members: string;
+    }>(`SELECT id, name, owner_id, members FROM teams`);
+
+    for (const row of res.rows || []) {
+      const rowOwner = String(row.owner_id || '').trim();
+      const rowOwnerVariants = expandCanonicalUserId(rowOwner);
+      let parsedMembers: Array<any> = [];
+      try {
+        const p = typeof row.members === 'string' ? JSON.parse(row.members) : row.members;
+        if (Array.isArray(p)) parsedMembers = p;
+      } catch {
+        parsedMembers = [];
+      }
+
+      const ownerMatches = rowOwnerVariants.some((v) => variants.includes(v));
+      const memberMatches = parsedMembers.some((m) => {
+        const mid = String(typeof m === 'string' ? m : m?.userId || m?.telegramId || '').trim();
+        return mid && expandCanonicalUserId(mid).some((v) => variants.includes(v));
+      });
+
+      if (!ownerMatches && !memberMatches) continue;
+
+      if (!teamId) {
+        teamId = String(row.id);
+        teamName = String(row.name || 'Команда');
+        ownerId = rowOwner || null;
+      }
+      if (ownerMatches) isTeamOwner = true;
+
+      for (const ov of rowOwnerVariants) memberIdsSet.add(ov);
+      for (const m of parsedMembers) {
+        if (typeof m === 'string') {
+          for (const mv of expandCanonicalUserId(m)) memberIdsSet.add(mv);
+          continue;
+        }
+        const status = String(m?.status || 'active').toLowerCase();
+        if (status === 'removed' || status === 'blocked') continue;
+        const mUid = String(m?.userId || '').trim();
+        const mTg = m?.telegramId ? String(m.telegramId).trim() : '';
+        const mName = String(m?.name || m?.handle || '').trim();
+        if (mUid) {
+          for (const mv of expandCanonicalUserId(mUid)) {
+            memberIdsSet.add(mv);
+            if (mName && !memberNameById.has(mv)) memberNameById.set(mv, mName);
+          }
+        }
+        if (mTg) {
+          memberIdsSet.add(mTg);
+          if (mName && !memberNameById.has(mTg)) memberNameById.set(mTg, mName);
+        }
+      }
+    }
+
+    // Best-effort fill names for owner/users without display name in team JSON
+    const missingNames = Array.from(memberIdsSet).filter((id) => !memberNameById.has(id));
+    if (missingNames.length > 0 && missingNames.length <= 20) {
+      const placeholders = missingNames.map((_, idx) => `$${idx + 1}`).join(',');
+      const uRes = await pgQuery<{ id: string; name: string; email: string }>(
+        `SELECT id, name, email FROM users WHERE id IN (${placeholders})`,
+        missingNames
+      ).catch(() => ({ rows: [] as Array<{ id: string; name: string; email: string }> }));
+      for (const u of uRes.rows || []) {
+        const display = String(u.name || u.email || '').trim();
+        if (display) {
+          for (const uv of expandCanonicalUserId(String(u.id))) {
+            memberNameById.set(uv, display);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[VK TeamScope] lookup warning:', err instanceof Error ? err.message : String(err));
+  }
+
+  return {
+    userId,
+    teamId,
+    teamName,
+    ownerId,
+    isTeamOwner,
+    memberIds: Array.from(memberIdsSet),
+    memberNameById
   };
 }
 
@@ -210,13 +409,16 @@ export async function getVkCallbackConfirmMap(groupIds: string[]): Promise<Map<s
   const map = new Map<string, string>();
   const cleanIds = Array.from(new Set(groupIds.map((id) => String(id).replace(/\D/g, '')).filter(Boolean)));
   if (cleanIds.length === 0) return map;
-  for (const gid of cleanIds) {
-    const res = await pgQuery<{ value: string }>(
-      `SELECT value FROM app_settings WHERE key = $1 LIMIT 1`,
-      [`vk_callback_confirm_${gid}`]
-    ).catch(() => ({ rows: [] as Array<{ value: string }> }));
-    const val = String(res.rows?.[0]?.value || '').trim();
-    if (val) map.set(gid, val);
+  const keys = cleanIds.map((gid) => `vk_callback_confirm_${gid}`);
+  const placeholders = keys.map((_, i) => `$${i + 1}`).join(',');
+  const res = await pgQuery<{ setting_key: string; setting_value: string }>(
+    `SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN (${placeholders})`,
+    keys
+  ).catch(() => ({ rows: [] as Array<{ setting_key: string; setting_value: string }> }));
+  for (const row of res.rows || []) {
+    const gid = String(row.setting_key || '').replace('vk_callback_confirm_', '');
+    const val = String(row.setting_value || '').trim();
+    if (gid && val) map.set(gid, val);
   }
   return map;
 }
@@ -226,27 +428,90 @@ export async function saveVkCallbackConfirmCode(groupId: string, code: string): 
   if (!gid) return;
   const key = `vk_callback_confirm_${gid}`;
   const cleanVal = String(code || '').trim().slice(0, 128);
-  await pgQuery(
-    `INSERT INTO app_settings (key, value, updated_at)
+  await dualWriteVk(
+    `INSERT INTO app_settings (setting_key, setting_value, updated_at)
      VALUES ($1, $2, $3)
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at`,
     [key, cleanVal, new Date().toISOString()]
   );
 }
 
 export async function deleteVkTargetById(userId: string, targetId: string): Promise<boolean> {
   await ensureVkTables();
-  await pgQuery(`DELETE FROM vk_targets WHERE id = $1 AND user_id = $2`, [String(targetId), String(userId)]);
+  await dualWriteVk(`DELETE FROM vk_targets WHERE id = $1 AND user_id = $2`, [
+    String(targetId),
+    String(userId)
+  ]);
   return true;
 }
 
 export async function getVkAccount(userId: string): Promise<VkAccountRow | null> {
   await ensureVkTables();
+  const variants = expandCanonicalUserId(userId);
+  if (variants.length === 0) return null;
+  const placeholders = variants.map((_, i) => `$${i + 1}`).join(',');
   const res = await pgQuery<VkAccountRow>(
-    `SELECT * FROM vk_accounts WHERE user_id = $1 LIMIT 1`,
-    [String(userId)]
+    `SELECT * FROM vk_accounts WHERE user_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT 1`,
+    variants
   );
-  return res.rows?.[0] || null;
+  if (res.rows?.[0]) return res.rows[0];
+
+  // Live fallback check on peer DB in case OAuth completed on the other cluster node
+  const { active, peer } = getActiveAndPeerHosts();
+  if (peer && peer !== active) {
+    try {
+      const peerRes = await pgQueryOnHost<VkAccountRow>(
+        peer,
+        `SELECT * FROM vk_accounts WHERE user_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT 1`,
+        variants,
+        { timeoutMs: 8000, retries: 0 }
+      );
+      const found = peerRes.rows?.[0];
+      if (found) {
+        await pgQueryOnHost(
+          active,
+          `INSERT INTO vk_accounts (
+             user_id, vk_user_id, full_name, first_name, last_name, avatar_url, email,
+             access_token, refresh_token, device_id, expires_at, scopes, updated_at, created_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           ON CONFLICT (user_id) DO UPDATE SET
+             vk_user_id = EXCLUDED.vk_user_id,
+             full_name = EXCLUDED.full_name,
+             first_name = EXCLUDED.first_name,
+             last_name = EXCLUDED.last_name,
+             avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE vk_accounts.avatar_url END,
+             email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE vk_accounts.email END,
+             access_token = EXCLUDED.access_token,
+             refresh_token = CASE WHEN EXCLUDED.refresh_token <> '' THEN EXCLUDED.refresh_token ELSE vk_accounts.refresh_token END,
+             device_id = CASE WHEN EXCLUDED.device_id <> '' THEN EXCLUDED.device_id ELSE vk_accounts.device_id END,
+             expires_at = EXCLUDED.expires_at,
+             scopes = EXCLUDED.scopes,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            found.user_id,
+            found.vk_user_id,
+            found.full_name || '',
+            found.first_name || '',
+            found.last_name || '',
+            found.avatar_url || '',
+            found.email || '',
+            found.access_token || '',
+            found.refresh_token || '',
+            found.device_id || '',
+            Math.max(0, Math.floor(Number(found.expires_at || 0))),
+            found.scopes || '',
+            found.updated_at || new Date().toISOString(),
+            found.created_at || new Date().toISOString()
+          ],
+          { timeoutMs: 8000, retries: 0 }
+        ).catch(() => null);
+        return found;
+      }
+    } catch {
+      // peer unreachable
+    }
+  }
+  return null;
 }
 
 export async function upsertVkAccount(input: {
@@ -265,7 +530,7 @@ export async function upsertVkAccount(input: {
 }): Promise<void> {
   await ensureVkTables();
   const now = new Date().toISOString();
-  await pgQuery(
+  await dualWriteVk(
     `INSERT INTO vk_accounts (
        user_id, vk_user_id, full_name, first_name, last_name, avatar_url, email,
        access_token, refresh_token, device_id, expires_at, scopes, updated_at, created_at
@@ -312,7 +577,7 @@ export async function updateVkTokens(
 ): Promise<void> {
   await ensureVkTables();
   const now = new Date().toISOString();
-  await pgQuery(
+  await dualWriteVk(
     `UPDATE vk_accounts
      SET access_token = $2,
          refresh_token = CASE WHEN $3 <> '' THEN $3 ELSE refresh_token END,
@@ -335,17 +600,117 @@ export async function updateVkTokens(
 
 export async function deleteVkAccount(userId: string): Promise<void> {
   await ensureVkTables();
-  await pgQuery(`DELETE FROM vk_targets WHERE user_id = $1`, [String(userId)]);
-  await pgQuery(`DELETE FROM vk_accounts WHERE user_id = $1`, [String(userId)]);
+  const variants = expandCanonicalUserId(userId);
+  if (variants.length === 0) return;
+  const placeholders = variants.map((_, i) => `$${i + 1}`).join(',');
+  await dualWriteVk(`DELETE FROM vk_targets WHERE user_id IN (${placeholders})`, variants);
+  await dualWriteVk(`DELETE FROM vk_accounts WHERE user_id IN (${placeholders})`, variants);
 }
 
 export async function listVkTargets(userId: string): Promise<VkTargetRow[]> {
   await ensureVkTables();
+  const variants = expandCanonicalUserId(userId);
+  if (variants.length === 0) return [];
+  const placeholders = variants.map((_, i) => `$${i + 1}`).join(',');
   const res = await pgQuery<VkTargetRow>(
-    `SELECT * FROM vk_targets WHERE user_id = $1 ORDER BY CASE WHEN target_type = 'user' THEN 0 ELSE 1 END, name ASC`,
-    [String(userId)]
+    `SELECT * FROM vk_targets
+     WHERE user_id IN (${placeholders})
+     ORDER BY CASE WHEN target_type = 'user' THEN 0 ELSE 1 END, name ASC`,
+    variants
   );
-  return res.rows || [];
+  if ((res.rows || []).length > 0) return res.rows;
+
+  // Peer hydration fallback if targets were synced on the other cluster node
+  const { active, peer } = getActiveAndPeerHosts();
+  if (peer && peer !== active) {
+    try {
+      const peerRes = await pgQueryOnHost<VkTargetRow>(
+        peer,
+        `SELECT * FROM vk_targets
+         WHERE user_id IN (${placeholders})
+         ORDER BY CASE WHEN target_type = 'user' THEN 0 ELSE 1 END, name ASC`,
+        variants,
+        { timeoutMs: 8000, retries: 0 }
+      );
+      const found = peerRes.rows || [];
+      if (found.length > 0) {
+        for (const item of found) {
+          await pgQueryOnHost(
+            active,
+            `INSERT INTO vk_targets (
+               id, user_id, vk_user_id, target_type, owner_id, group_id, name, screen_name, avatar_url,
+               role, is_selected, crosspost_tg_to_vk, crosspost_vk_to_tg, tg_channel_id, callback_secret, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              item.id,
+              item.user_id,
+              item.vk_user_id,
+              item.target_type,
+              String(item.owner_id),
+              item.group_id ? String(item.group_id) : null,
+              item.name || '',
+              item.screen_name || '',
+              item.avatar_url || '',
+              item.role || '',
+              Number(item.is_selected || 0),
+              Number(item.crosspost_tg_to_vk || 0),
+              Number(item.crosspost_vk_to_tg || 0),
+              item.tg_channel_id || '',
+              item.callback_secret || '',
+              item.updated_at || new Date().toISOString()
+            ],
+            { timeoutMs: 6000, retries: 0 }
+          ).catch(() => null);
+        }
+        return found;
+      }
+    } catch {
+      // peer unreachable
+    }
+  }
+  return [];
+}
+
+/**
+ * Returns ALL VK targets (personal VK pages & communities) belonging to the user
+ * AND every active member of the user's current team.
+ */
+export async function listTeamVkTargetRows(userId: string): Promise<{
+  scope: VkTeamScope;
+  rows: VkTargetRow[];
+  accounts: VkAccountRow[];
+}> {
+  await ensureVkTables();
+  const scope = await resolveUserTeamScope(userId);
+  if (scope.memberIds.length === 0) {
+    return { scope, rows: [], accounts: [] };
+  }
+  const placeholders = scope.memberIds.map((_, i) => `$${i + 1}`).join(',');
+  const [targetsRes, accountsRes] = await Promise.all([
+    pgQuery<VkTargetRow>(
+      `SELECT * FROM vk_targets
+       WHERE user_id IN (${placeholders})
+       ORDER BY
+         CASE WHEN user_id = $1 THEN 0 ELSE 1 END,
+         CASE WHEN target_type = 'user' THEN 0 ELSE 1 END,
+         name ASC`,
+      scope.memberIds
+    ),
+    pgQuery<VkAccountRow>(
+      `SELECT user_id, vk_user_id, full_name, first_name, last_name, avatar_url, email,
+              '' AS access_token, '' AS refresh_token, '' AS device_id, expires_at, scopes, updated_at, created_at
+       FROM vk_accounts
+       WHERE user_id IN (${placeholders})`,
+      scope.memberIds
+    )
+  ]);
+
+  return {
+    scope,
+    rows: targetsRes.rows || [],
+    accounts: accountsRes.rows || []
+  };
 }
 
 export async function upsertVkTargetsFromSync(
@@ -367,7 +732,7 @@ export async function upsertVkTargetsFromSync(
     const id = `vk_${userId}_${item.targetType}_${item.ownerId}`;
     const defaultSelected = item.targetType === 'user' ? 1 : 0;
     const secret = crypto.randomBytes(16).toString('hex');
-    await pgQuery(
+    await dualWriteVk(
       `INSERT INTO vk_targets (
          id, user_id, vk_user_id, target_type, owner_id, group_id, name, screen_name, avatar_url,
          role, is_selected, crosspost_tg_to_vk, crosspost_vk_to_tg, tg_channel_id, callback_secret, updated_at
@@ -410,25 +775,32 @@ export async function saveVkTargetsSelection(
   }>
 ): Promise<VkTargetRow[]> {
   await ensureVkTables();
+  const scope = await resolveUserTeamScope(userId);
+  const allowedOwnerIds = new Set<string>(
+    scope.isTeamOwner ? scope.memberIds : expandCanonicalUserId(userId)
+  );
   const now = new Date().toISOString();
+  const ownerList = Array.from(allowedOwnerIds);
+  const placeholders = ownerList.map((_, i) => `$${i + 7}`).join(',');
+
   for (const u of updates) {
     if (!u?.id) continue;
-    await pgQuery(
+    await dualWriteVk(
       `UPDATE vk_targets
-       SET is_selected = COALESCE($3, is_selected),
-           crosspost_tg_to_vk = COALESCE($4, crosspost_tg_to_vk),
-           crosspost_vk_to_tg = COALESCE($5, crosspost_vk_to_tg),
-           tg_channel_id = COALESCE($6, tg_channel_id),
-           updated_at = $7
-       WHERE id = $1 AND user_id = $2`,
+       SET is_selected = COALESCE($2, is_selected),
+           crosspost_tg_to_vk = COALESCE($3, crosspost_tg_to_vk),
+           crosspost_vk_to_tg = COALESCE($4, crosspost_vk_to_tg),
+           tg_channel_id = COALESCE($5, tg_channel_id),
+           updated_at = $6
+       WHERE id = $1 AND user_id IN (${placeholders})`,
       [
         String(u.id),
-        String(userId),
         u.isSelected !== undefined ? (u.isSelected ? 1 : 0) : null,
         u.crosspostTgToVk !== undefined ? (u.crosspostTgToVk ? 1 : 0) : null,
         u.crosspostVkToTg !== undefined ? (u.crosspostVkToTg ? 1 : 0) : null,
         u.tgChannelId !== undefined ? String(u.tgChannelId).trim() : null,
-        now
+        now,
+        ...ownerList
       ]
     );
   }
@@ -449,7 +821,7 @@ export async function findVkTargetsByGroupId(groupId: string): Promise<VkTargetR
 export async function hasCrosspostLink(
   targetOwnerId: string,
   vkPostId: string,
-  contentHash?: string
+  contentHash?: string | string[]
 ): Promise<boolean> {
   await ensureVkTables();
   if (vkPostId) {
@@ -459,10 +831,14 @@ export async function hasCrosspostLink(
     );
     if ((r.rows || []).length > 0) return true;
   }
-  if (contentHash) {
+  const hashes = (Array.isArray(contentHash) ? contentHash : [contentHash])
+    .map((h) => String(h || '').trim())
+    .filter(Boolean);
+  if (hashes.length > 0) {
+    const ph = hashes.map((_, i) => `$${i + 3}`).join(',');
     const r2 = await pgQuery<{ id: string }>(
-      `SELECT id FROM vk_crosspost_links WHERE target_owner_id = $1 AND content_hash = $2 AND created_at > $3 LIMIT 1`,
-      [String(targetOwnerId), contentHash, new Date(Date.now() - 24 * 3600_000).toISOString()]
+      `SELECT id FROM vk_crosspost_links WHERE target_owner_id = $1 AND created_at > $2 AND content_hash IN (${ph}) LIMIT 1`,
+      [String(targetOwnerId), new Date(Date.now() - 72 * 3600_000).toISOString(), ...hashes]
     );
     if ((r2.rows || []).length > 0) return true;
   }
@@ -480,7 +856,7 @@ export async function recordCrosspostLink(params: {
 }): Promise<void> {
   await ensureVkTables();
   const id = `vkxl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  await pgQuery(
+  await dualWriteVk(
     `INSERT INTO vk_crosspost_links (id, user_id, target_owner_id, vk_post_id, tg_chat_id, tg_message_id, direction, content_hash, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [
@@ -521,9 +897,8 @@ export async function saveVkOAuthStateRow(row: {
 }): Promise<void> {
   await ensureVkTables();
   const now = new Date().toISOString();
-  // Best-effort cleanup of expired rows
   await pgQuery(`DELETE FROM vk_oauth_states WHERE expires_at < $1`, [Date.now() - 60_000]).catch(() => null);
-  await pgQuery(
+  await dualWriteVk(
     `INSERT INTO vk_oauth_states (
        state, user_id, code_verifier, nonce_hash, redirect_uri, origin, status, result_json, expires_at, created_at
      ) VALUES ($1,$2,$3,$4,$5,$6,'pending','',$7,$8)
@@ -556,7 +931,22 @@ export async function getVkOAuthStateRow(state: string): Promise<VkOAuthStateRow
     `SELECT * FROM vk_oauth_states WHERE state = $1 LIMIT 1`,
     [state]
   );
-  return res.rows?.[0] || null;
+  if (res.rows?.[0]) return res.rows[0];
+  const { active, peer } = getActiveAndPeerHosts();
+  if (peer && peer !== active) {
+    try {
+      const peerRes = await pgQueryOnHost<VkOAuthStateRow>(
+        peer,
+        `SELECT * FROM vk_oauth_states WHERE state = $1 LIMIT 1`,
+        [state],
+        { timeoutMs: 8000, retries: 0 }
+      );
+      if (peerRes.rows?.[0]) return peerRes.rows[0];
+    } catch {
+      // ignore
+    }
+  }
+  return null;
 }
 
 export async function updateVkOAuthStateStatus(
@@ -566,7 +956,7 @@ export async function updateVkOAuthStateStatus(
   keepUntilMs: number
 ): Promise<void> {
   await ensureVkTables();
-  await pgQuery(
+  await dualWriteVk(
     `UPDATE vk_oauth_states SET status = $2, result_json = $3, expires_at = $4 WHERE state = $1`,
     [state, status, resultJson, Math.floor(keepUntilMs)]
   );
@@ -574,6 +964,5 @@ export async function updateVkOAuthStateStatus(
 
 export async function deleteVkOAuthStateRow(state: string): Promise<void> {
   await ensureVkTables();
-  await pgQuery(`DELETE FROM vk_oauth_states WHERE state = $1`, [state]);
+  await dualWriteVk(`DELETE FROM vk_oauth_states WHERE state = $1`, [state]);
 }
-

@@ -3,6 +3,7 @@ import { Check, Coins, Edit2, RefreshCw, Search, Trash2, UserPlus, Users, X } fr
 import { User } from '../../types';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { GradientModalShell, ResponsiveActionBtn } from '../ui-kit/ResponsiveActionBtn';
+import { PasswordInput } from '../ui-kit/inputs/PasswordInput';
 import { BRAND_ASSETS, normalizeProTalkMediaUrl, toBrowserMediaProxyUrl } from '../../constants/proTalkStorage';
 
 interface AdminUsersTabProps {
@@ -25,7 +26,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
 
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState('editor');
+  const [newRole, setNewRole] = useState('user');
   const [newTelegramId, setNewTelegramId] = useState('');
   const [newFirstName, setNewFirstName] = useState('');
   const [newLastName, setNewLastName] = useState('');
@@ -37,7 +38,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [editEmail, setEditEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
-  const [editRole, setEditRole] = useState('editor');
+  const [editRole, setEditRole] = useState('user');
   const [editTelegramId, setEditTelegramId] = useState('');
   const [editFirstName, setEditFirstName] = useState('');
   const [editLastName, setEditLastName] = useState('');
@@ -49,8 +50,9 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
   const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const roleOptions = [
-    { value: 'editor', label: 'Редактор (editor)' },
-    { value: 'admin', label: 'Администратор (admin)' }
+    { value: 'user', label: 'Пользователь (user)' },
+    { value: 'admin', label: 'Администратор (admin)' },
+    { value: 'superadmin', label: 'Супер-администратор (superadmin)' }
   ];
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -82,7 +84,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
         setShowAddForm(false);
         setNewEmail('');
         setNewPassword('');
-        setNewRole('editor');
+        setNewRole('user');
         setNewTelegramId('');
         setNewFirstName('');
         setNewLastName('');
@@ -211,8 +213,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
 
                   <div>
                     <label className="block text-[14px] font-semibold text-slate-800 mb-1.5">Пароль</label>
-                    <input
-                      type="password"
+                    <PasswordInput
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       placeholder="••••••••"
@@ -358,7 +359,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                           <td className="p-3.5">
                             <div className="flex items-center gap-3">
                               <img
-                                src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.heartAvatar) || (normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.heartAvatar)}
+                                src={toBrowserMediaProxyUrl(normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.defaultMascotAvatar) || (normalizeProTalkMediaUrl(user.photoUrl) || BRAND_ASSETS.defaultMascotAvatar)}
                                 alt="Аватар"
                                 className="w-9 h-9 rounded-full border border-pink-300 object-cover bg-white/80 shrink-0"
                                 referrerPolicy="no-referrer"
@@ -447,7 +448,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                               />
                             ) : (
                               <span className="text-[14px] font-semibold text-pink-700">
-                                {user.role === 'admin' ? 'Администратор' : 'Редактор'}
+                                {user.role === 'superadmin' ? 'Супер-администратор' : user.role === 'admin' ? 'Администратор' : 'Пользователь'}
                               </span>
                             )}
                           </td>
@@ -462,8 +463,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                                   placeholder="Почта"
                                   className="bg-white/90 border border-pink-300 rounded-lg px-2 py-1 text-[14px] text-slate-900 block w-full"
                                 />
-                                <input
-                                  type="password"
+                                <PasswordInput
                                   value={editPassword}
                                   onChange={(e) => setEditPassword(e.target.value)}
                                   placeholder="Новый пароль"

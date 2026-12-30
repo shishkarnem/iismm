@@ -33,6 +33,7 @@ import {
   STARTER_TRIGGER_OPTIONS,
   StarterTriggerType
 } from '../../../../shared/scenarios/starterTriggerBuilder';
+import { OkPresetTemplatesBar } from '../../ok/OkPresetTemplatesBar';
 
 interface ScenarioCreateModalProps {
   isOpen: boolean;
@@ -381,26 +382,48 @@ export const ScenarioCreateModal: React.FC<ScenarioCreateModalProps> = ({
               </div>
 
               {starterMode === 'template' ? (
-                <TemplateTilePicker
-                  category={format === 'rich' ? 'scenario_rich' : 'scenario_v2'}
-                  userId={userId}
-                  userEmail={userEmail}
-                  isAdmin={isAdmin}
-                  enableRestreamsavRun={true}
-                  selectedId={templateId}
-                  columns={2}
-                  title={`Готовые шаблоны сценариев (${format === 'rich' ? 'Rich' : 'v2'})`}
-                  subtitle="Выберите готовый шаблон цепочки сценария из базы данных (если ни один не выбран, создастся базовая цепочка по умолчанию) или посмотрите пример последнего поста."
-                  onSelect={(tpl) => {
-                    if (!tpl) {
-                      setTemplateId('none');
-                      setSelectedTemplate(null);
-                      return;
-                    }
-                    setTemplateId(tpl.id);
-                    setSelectedTemplate(tpl);
-                  }}
-                />
+                <div className="space-y-4">
+                  <OkPresetTemplatesBar
+                    onSelectPreset={(preset) => {
+                      const suggested = generateUniqueScenarioName(existingScenarios, preset.title);
+                      setName(suggested);
+                      setNameError(null);
+                      setFormat(preset.defaultTargetFormat);
+                      setCategory(preset.badge);
+                      if (preset.id === 'preset_ok_to_tg_vk') {
+                        setStarterTriggerType('trigger_ok_group' as StarterTriggerType);
+                      }
+                      setSelectedTemplate({
+                        id: preset.id,
+                        title: preset.title,
+                        prompt: preset.promptHint,
+                        category: format === 'rich' ? 'scenario_rich' : 'scenario_v2',
+                        isSystem: false
+                      } as unknown as GenerationTemplateItem);
+                      setTemplateId(preset.id);
+                    }}
+                  />
+                  <TemplateTilePicker
+                    category={format === 'rich' ? 'scenario_rich' : 'scenario_v2'}
+                    userId={userId}
+                    userEmail={userEmail}
+                    isAdmin={isAdmin}
+                    enableRestreamsavRun={true}
+                    selectedId={templateId}
+                    columns={2}
+                    title={`Готовые шаблоны сценариев (${format === 'rich' ? 'Rich' : 'v2'})`}
+                    subtitle="Выберите готовый шаблон цепочки сценария из базы данных (если ни один не выбран, создастся базовая цепочка по умолчанию) или посмотрите пример последнего поста."
+                    onSelect={(tpl) => {
+                      if (!tpl) {
+                        setTemplateId('none');
+                        setSelectedTemplate(null);
+                        return;
+                      }
+                      setTemplateId(tpl.id);
+                      setSelectedTemplate(tpl);
+                    }}
+                  />
+                </div>
               ) : (
                 <div className="rounded-2xl bg-gradient-to-r from-sky-100/75 via-pink-100/75 via-orange-100/75 via-pink-100/75 to-sky-100/75 border border-pink-300/90 p-3.5 sm:p-4 space-y-3">
                   <div>

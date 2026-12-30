@@ -202,7 +202,11 @@ export function analyzeScenarioWorkflow(scen?: Scenario | null): WorkflowAuditRe
   }
 
   const pubNodes = nodes.filter(
-    (n) => n.type === 'publish_post' || n.type === 'publish_telegram' || n.type === 'save_draft'
+    (n) =>
+      n.type === 'publish_post' ||
+      n.type === 'publish_telegram' ||
+      n.type === 'save_draft' ||
+      n.type === 'action_publish_vk'
   );
   if (pubNodes.length === 0) {
     pushIssue({
@@ -269,6 +273,7 @@ export function analyzeScenarioWorkflow(scen?: Scenario | null): WorkflowAuditRe
         n.type !== 'publish_post' &&
         n.type !== 'publish_telegram' &&
         n.type !== 'save_draft' &&
+        n.type !== 'action_publish_vk' &&
         n.type !== 'notify_author' &&
         pubNodes.length > 0 &&
         (outEdges.get(n.id)?.length || 0) === 0
@@ -297,6 +302,47 @@ export function analyzeScenarioWorkflow(scen?: Scenario | null): WorkflowAuditRe
       howToFix: 'Удалите обратную стрелку — граф сценария должен идти от триггера к публикации.',
       autoFixable: true
     });
+  }
+
+  // Self-loop guard: trigger_telegram_webhook watching the exact same channel that publish_post writes to
+  const normCh = (raw: unknown) =>
+    String(raw || '').trim().toLowerCase().replace(/^https?:\/\/t\.me\//i, '').replace(/^@/, '');
+  const trigChSet = new Set<string>();
+  nodes
+    .filter((n) => n.type === 'trigger_telegram_webhook' && n.enabled !== false)
+    .forEach((tr) => {
+      const list = [
+        ...(Array.isArray(tr.config?.sourceParserChannels) ? tr.config.sourceParserChannels : []),
+        tr.config?.sourceParserChannel
+      ];
+      list.map(normCh).filter(Boolean).forEach((c) => trigChSet.add(c));
+    });
+  if (trigChSet.size > 0) {
+    nodes
+      .filter((n) => (n.type === 'publish_post' || n.type === 'publish_telegram') && n.enabled !== false)
+      .forEach((pub) => {
+        const outs = [
+          ...(Array.isArray(pub.config?.channels) ? pub.config.channels : []),
+          pub.config?.channelId
+        ]
+          .map(normCh)
+          .filter(Boolean);
+        const overlapping = Array.from(new Set(outs.filter((c) => trigChSet.has(c))));
+        if (overlapping.length > 0) {
+          pushIssue({
+            id: `self_loop_tg_${pub.id}`,
+            severity: 'error',
+            code: 'tg_self_loop',
+            title: `Риск зацикливания в канале @${overlapping[0]}`,
+            whatWillHappen:
+              'Сценарий слушает тот же Telegram-канал, в который публикует — каждый пост может повторно запускать сценарий.',
+            howToFix:
+              'Укажите другой канал для публикации или используйте отдельный блок «Публикация во ВКонтакте».',
+            autoFixable: false,
+            affectedNodeIds: [pub.id]
+          });
+        }
+      });
   }
 
   nodes

@@ -8,11 +8,14 @@ import {
   fetchCurrentAppVersion,
   updateAppVersionOnServer
 } from '../footer/useAppVersion';
+import { CrosspostAdminKeysCard } from './crosspost/CrosspostAdminKeysCard';
+import { DzenAdminVerificationCard } from './crosspost/DzenAdminVerificationCard';
 
 interface AdminSettingsTabProps {
   settings: Settings | null;
   settingsLoading: boolean;
   isSavingSettings: boolean;
+  adminUserId?: string;
   onChangeSettings: (next: Settings) => void;
   onSaveSettings: () => Promise<void>;
   triggerToast: (type: 'success' | 'error', message: string) => void;
@@ -22,6 +25,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
   settings,
   settingsLoading,
   isSavingSettings,
+  adminUserId = '',
   onChangeSettings,
   onSaveSettings,
   triggerToast
@@ -121,6 +125,18 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
               )}
             </div>
           </CollapsibleSection>
+
+          {/* 1.5. Ключи внешнего кросспостинга (хранятся в базе app_settings) */}
+          <CrosspostAdminKeysCard
+            adminUserId={adminUserId}
+            triggerToast={triggerToast}
+          />
+
+          {/* 1.6. Подтверждение основного домена в Студии Дзена (только для админа) */}
+          <DzenAdminVerificationCard
+            adminUserId={adminUserId}
+            triggerToast={triggerToast}
+          />
 
           {settingsLoading ? (
             <div className="py-8 text-center text-slate-700 text-[14px] font-medium flex items-center justify-center gap-2">

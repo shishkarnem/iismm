@@ -11,6 +11,7 @@ import {
 import { DB } from './db';
 import { registerFileInStorage } from './db/filesTable';
 import {
+  BRAND_ASSETS,
   normalizeProTalkMediaUrl,
   isDefaultBrandAvatarUrl,
   isTelegramTempAvatarUrl
@@ -859,12 +860,13 @@ export async function ensureUserTelegramAvatarInGallery(
       return expandedExistingPhoto;
     }
 
-    // Scrub any fake heartAvatar/logo placeholder stored in DB
-    const needsPhotoClean = isDefaultBrandAvatarUrl(existingPhotoUrl) && existingPhotoUrl !== '';
+    // Replace legacy/empty placeholder with default mascot avatar while keeping user_avatar empty when not custom
+    const fallbackPhoto = BRAND_ASSETS.defaultMascotAvatar;
+    const needsPhotoClean = isDefaultBrandAvatarUrl(existingPhotoUrl) && existingPhotoUrl !== fallbackPhoto;
     const needsAvatarClean = !hasManualCustom && existingUserAvatar !== '';
     if ((needsPhotoClean || needsAvatarClean) && resolvedUserId) {
       try {
-        const cleanPhoto = isDefaultBrandAvatarUrl(existingPhotoUrl) ? '' : expandedExistingPhoto;
+        const cleanPhoto = isDefaultBrandAvatarUrl(existingPhotoUrl) ? fallbackPhoto : expandedExistingPhoto;
         const cleanAvatar = hasManualCustom ? existingUserAvatar : '';
         db.run(`UPDATE users SET photo_url = ?, user_avatar = ? WHERE id = ?`, [
           cleanPhoto,
@@ -877,7 +879,7 @@ export async function ensureUserTelegramAvatarInGallery(
       } catch {}
     }
 
-    return isRealNonDefaultGalleryUrl(expandedExistingPhoto) ? expandedExistingPhoto : '';
+    return isRealNonDefaultGalleryUrl(expandedExistingPhoto) ? expandedExistingPhoto : fallbackPhoto;
   })();
 
   inFlightUserAvatars.set(cacheKey, runUserPromise);
@@ -1228,10 +1230,13 @@ export async function normalizeStoredGalleryAvatarUrlsInDb(): Promise<{ cleanedU
           nextPhoto = fullAvatar;
         }
 
-        // Recover real Telegram photo from file_storage if photo_url is empty/heart
+        // Recover real Telegram photo from file_storage if photo_url is empty/default
         if (!nextPhoto && tgIdStr && tgProfileUrlByTgId.has(tgIdStr)) {
           nextPhoto = tgProfileUrlByTgId.get(tgIdStr)!;
           restoredFromGallery += 1;
+        }
+        if (!nextPhoto) {
+          nextPhoto = BRAND_ASSETS.defaultMascotAvatar;
         }
 
         if (nextPhoto !== photoUrl || nextAvatar !== userAvatar) {

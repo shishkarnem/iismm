@@ -1,6 +1,10 @@
 import { pgQuery } from '../client/pgHttpClient';
 import { createProTalkSnapshot, runProTalkNativeTelegramBackup } from '../client/protalkPlatformApi';
-import { getTelegramBotConfig, sendTelegramDocument, sendTelegramMessage } from '../../telegram';
+import {
+  getTelegramBotConfig,
+  sendPrivateTelegramNotification,
+  sendTelegramDocument
+} from '../../telegram';
 import {
   buildJsonBackupBuffer,
   buildPostgresSqlDumpBuffer,
@@ -173,14 +177,20 @@ export async function executePostgresBackupToTelegram(
             mimeType: item.filename.endsWith('.gz') ? 'application/gzip' : 'application/octet-stream',
             ttl: S3_BACKUP_TTL
           });
-          await sendTelegramMessage({
-            chatId: adminId,
-            text:
-              `${caption}\n\n` +
-              `☁️ <b>Файл больше лимита Telegram — загружен во временное хранилище S3 (3 дня)</b>\n` +
-              `🔗 <a href="${s3Res.url}">Скачать архив (${(item.buffer.length / 1024 / 1024).toFixed(1)} МБ)</a>\n` +
-              `⏳ Доступен до: <code>${s3Res.expiresHuman}</code>`
-          });
+          const sizeMb = (item.buffer.length / 1024 / 1024).toFixed(1);
+          await sendPrivateTelegramNotification(
+            Number(adminId),
+            `${caption}\n\n` +
+              `<blockquote>☁️ <b>Файл больше лимита Telegram — загружен во временное хранилище S3 (3 дня)</b>\n` +
+              `⏳ Доступен до: <code>${s3Res.expiresHuman}</code></blockquote>`,
+            {
+              inline_keyboard: [[{ text: `Скачать архив (${sizeMb} МБ)`, url: s3Res.url }]]
+            },
+            {
+              bypassPreferences: true,
+              title: 'Резервная копия PostgreSQL (S3)'
+            }
+          );
           sentFiles.push(item.filename);
           continue;
         } catch (s3Err: any) {
@@ -192,10 +202,17 @@ export async function executePostgresBackupToTelegram(
       }
 
       if (!sendRes.ok) {
-        await sendTelegramMessage({
-          chatId: adminId,
-          text: `⚠️ <b>Ошибка отправки бэкапа (${item.filename}):</b>\n${sendRes.error || 'Неизвестная ошибка'}`
-        }).catch(() => null);
+        await sendPrivateTelegramNotification(
+          Number(adminId),
+          `⚠️ <b>Ошибка отправки бэкапа</b>\n\n` +
+            `<b>Файл:</b> <code>${item.filename}</code>\n` +
+            `<blockquote>${sendRes.error || 'Неизвестная ошибка'}</blockquote>`,
+          undefined,
+          {
+            bypassPreferences: true,
+            title: 'Ошибка отправки бэкапа'
+          }
+        ).catch(() => null);
         return {
           success: false,
           totalRows: snapshot.meta.totalRows,

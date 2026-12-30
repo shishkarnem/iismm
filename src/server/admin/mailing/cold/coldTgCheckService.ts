@@ -71,8 +71,12 @@ export async function runExternalBotCheckBatch(params: {
   batchSize: number;
   delayMs: number;
   onlyUnchecked?: boolean;
+  onlyErrors?: boolean;
+  excludeTelegramIds?: number[];
+  shouldAbort?: () => boolean;
 }): Promise<{
   processedInBatch: number;
+  attemptedTelegramIds: number[];
   hasMore: boolean;
   percent: number;
   batchDurationMs: number;
@@ -80,19 +84,27 @@ export async function runExternalBotCheckBatch(params: {
   batchLogs: ExternalBotCheckBatchLog[];
   adaptiveRecommendation: AdaptiveTelemetryRecommendation;
 }> {
-  const allUsers = await listExternalTgUsers(params.bot.id, undefined, 10000);
-  const candidates = params.onlyUnchecked !== false
+  const allUsers = await listExternalTgUsers(params.bot.id, undefined, 0);
+  const excludedSet = new Set(
+    Array.isArray(params.excludeTelegramIds)
+      ? params.excludeTelegramIds.map((id) => Number(id)).filter((id) => Number.isFinite(id))
+      : []
+  );
+  const candidates = params.onlyErrors
+    ? allUsers.filter((u) => u.subscriptionStatus === 'Ошибка' && !excludedSet.has(u.telegramId))
+    : params.onlyUnchecked !== false
     ? allUsers.filter((u) => u.subscriptionStatus === 'unchecked')
-    : allUsers;
+    : allUsers.filter((u) => !excludedSet.has(u.telegramId));
 
-  const batchSize = Math.min(20, Math.max(1, Number(params.batchSize) || 5));
-  const delayMs = Math.min(10000, Math.max(150, Number(params.delayMs) || 350));
+  const batchSize = Math.min(100, Math.max(1, Number(params.batchSize) || 5));
+  const delayMs = Math.min(90000, Math.max(150, Number(params.delayMs) || 350));
   const slice = candidates.slice(0, batchSize);
 
   if (slice.length === 0) {
     const stats = await getExternalTgBotStats(params.bot.id);
     return {
       processedInBatch: 0,
+      attemptedTelegramIds: [],
       hasMore: false,
       percent: 100,
       batchDurationMs: 0,
@@ -104,7 +116,9 @@ export async function runExternalBotCheckBatch(params: {
         recommendedBatchSize: batchSize,
         recommendedDelayMs: delayMs,
         shouldAdjust: false,
-        reason: 'Все загруженные Telegram ID проверены.'
+        reason: params.onlyErrors
+          ? 'Все ошибки проверки обработаны.'
+          : 'Все загруженные Telegram ID проверены.'
       }
     };
   }
@@ -149,9 +163,9 @@ export async function runExternalBotCheckBatch(params: {
           rateLimitCount++;
           transientErrors++;
           nextStatus = 'Ошибка';
-        } else if (lower.includes('blocked') || lower.includes('forbidden')) {
+        } else if (lower.includes('bot was blocked') || lower.includes('user blocked')) {
           nextStatus = 'Блок';
-        } else if (lower.includes('deactivated')) {
+        } else if (lower.includes('user is deactivated') || lower.includes('input_user_deactivated')) {
           nextStatus = 'Удален';
         } else if (
           lower.includes('chat not found') ||
@@ -161,6 +175,7 @@ export async function runExternalBotCheckBatch(params: {
         ) {
           nextStatus = 'Не подписан';
         } else {
+          transientErrors++;
           nextStatus = 'Ошибка';
         }
       }
@@ -217,17 +232,39 @@ export async function runExternalBotCheckBatch(params: {
           : lastError || 'Ошибка проверки'
     });
 
+    if (params.shouldAbort?.()) {
+      break;
+    }
+
     if (idx < slice.length - 1 && delayMs > 0) {
-      await new Promise((r) => setTimeout(r, delayMs));
+      let remaining = delayMs;
+      while (remaining > 0) {
+        if (params.shouldAbort?.()) break;
+        const step = Math.min(250, remaining);
+        await new Promise((r) => setTimeout(r, step));
+        remaining -= step;
+      }
+      if (params.shouldAbort?.()) break;
     }
   }
 
   const batchDurationMs = Date.now() - startedAt;
   const stats = await getExternalTgBotStats(params.bot.id);
+  const attemptedTelegramIds = slice.map((u) => u.telegramId);
   const remainingUnchecked = stats.unchecked;
-  const hasMore = params.onlyUnchecked !== false ? remainingUnchecked > 0 : false;
-  const checkedSoFar = Math.max(0, stats.total - stats.unchecked);
-  const percent = stats.total > 0 ? (hasMore ? Math.min(99, Math.round((checkedSoFar / stats.total) * 100)) : 100) : 100;
+  const remainingCandidatesCount = Math.max(0, candidates.length - slice.length);
+  const hasMore = params.onlyErrors
+    ? remainingCandidatesCount > 0
+    : params.onlyUnchecked !== false
+    ? remainingUnchecked > 0
+    : remainingCandidatesCount > 0;
+  const checkedSoFar = params.onlyErrors
+    ? Math.max(0, excludedSet.size + slice.length)
+    : Math.max(0, stats.total - stats.unchecked);
+  const percentBase = params.onlyErrors
+    ? Math.max(1, excludedSet.size + candidates.length)
+    : Math.max(1, stats.total);
+  const percent = hasMore ? Math.min(99, Math.round((checkedSoFar / percentBase) * 100)) : 100;
 
   const adaptiveRecommendation = analyzeBatchTelemetryAndRecommend({
     channel: 'telegram_rich',
@@ -243,6 +280,7 @@ export async function runExternalBotCheckBatch(params: {
 
   return {
     processedInBatch: slice.length,
+    attemptedTelegramIds,
     hasMore,
     percent,
     batchDurationMs,

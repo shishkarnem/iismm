@@ -6,9 +6,29 @@ import {
   deleteRow,
   normalizeUserId
 } from '../../db/postgres';
-import { isDefaultBrandAvatarUrl, normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
+import { BRAND_ASSETS, isDefaultBrandAvatarUrl, normalizeProTalkMediaUrl } from '../../../constants/proTalkStorage';
 
 let userCache: User[] = [];
+let usersById = new Map<string, User>();
+let usersByEmail = new Map<string, User>();
+let usersByTelegramId = new Map<number, User>();
+let lastUserCacheSyncAt = 0;
+const USER_CACHE_TTL_MS = 10_000;
+
+function rebuildUserIndexes(users: User[]): void {
+  const byId = new Map<string, User>();
+  const byEmail = new Map<string, User>();
+  const byTg = new Map<number, User>();
+  for (const u of users) {
+    if (u.id) byId.set(u.id, u);
+    if (u.email) byEmail.set(u.email.trim().toLowerCase(), u);
+    if (u.telegramId) byTg.set(Number(u.telegramId), u);
+  }
+  usersById = byId;
+  usersByEmail = byEmail;
+  usersByTelegramId = byTg;
+  lastUserCacheSyncAt = Date.now();
+}
 
 export class UserDomain {
   public static getCachedUsers(): User[] {
@@ -17,9 +37,13 @@ export class UserDomain {
 
   public static setCachedUsers(users: User[]): void {
     userCache = users;
+    rebuildUserIndexes(users);
   }
 
-  public static getUsers(): User[] {
+  public static getUsers(forceRefresh = false): User[] {
+    if (!forceRefresh && userCache.length > 0 && Date.now() - lastUserCacheSyncAt < USER_CACHE_TTL_MS) {
+      return userCache;
+    }
     const pgRows = fetchAllUsersFromPg();
     if (pgRows && pgRows.length > 0) {
       const users: User[] = pgRows.map((row) => {
@@ -35,7 +59,7 @@ export class UserDomain {
         const rawPhotoUrl = normalizeProTalkMediaUrl(row.photo_url || '');
         const userAvatar = !isDefaultBrandAvatarUrl(rawUserAvatar) ? rawUserAvatar : undefined;
         const cleanPhotoUrl = !isDefaultBrandAvatarUrl(rawPhotoUrl) ? rawPhotoUrl : '';
-        const finalPhoto = userAvatar || cleanPhotoUrl || '';
+        const finalPhoto = userAvatar || cleanPhotoUrl || BRAND_ASSETS.defaultMascotAvatar;
 
         return {
           id,
@@ -96,6 +120,7 @@ export class UserDomain {
       });
 
       userCache = users;
+      rebuildUserIndexes(users);
       return users;
     }
 
@@ -103,16 +128,39 @@ export class UserDomain {
   }
 
   public static getUserByEmail(email: string): User | undefined {
-    return this.getUsers().find((u) => u.email && u.email.toLowerCase() === email.toLowerCase());
+    const key = String(email || '').trim().toLowerCase();
+    if (!key) return undefined;
+    if (userCache.length === 0 || Date.now() - lastUserCacheSyncAt >= USER_CACHE_TTL_MS) {
+      this.getUsers(true);
+    }
+    const hit = usersByEmail.get(key);
+    if (hit) return hit;
+    this.getUsers(true);
+    return usersByEmail.get(key);
   }
 
   public static getUserByTelegramId(telegramId: number): User | undefined {
-    return this.getUsers().find((u) => u.telegramId === telegramId);
+    const num = Number(telegramId);
+    if (!Number.isFinite(num) || num <= 0) return undefined;
+    if (userCache.length === 0 || Date.now() - lastUserCacheSyncAt >= USER_CACHE_TTL_MS) {
+      this.getUsers(true);
+    }
+    const hit = usersByTelegramId.get(num);
+    if (hit) return hit;
+    this.getUsers(true);
+    return usersByTelegramId.get(num);
   }
 
   public static getUserById(id: string): User | undefined {
     const cleanId = String(id || '').trim();
-    return this.getUsers().find((u) => u.id === cleanId);
+    if (!cleanId) return undefined;
+    if (userCache.length === 0 || Date.now() - lastUserCacheSyncAt >= USER_CACHE_TTL_MS) {
+      this.getUsers(true);
+    }
+    const hit = usersById.get(cleanId);
+    if (hit) return hit;
+    this.getUsers(true);
+    return usersById.get(cleanId);
   }
 
   public static addUser(user: User, options?: { skipPgInsert?: boolean }): void {
@@ -129,6 +177,7 @@ export class UserDomain {
       users.push(user);
     }
     userCache = users;
+    rebuildUserIndexes(users);
 
     if (!options?.skipPgInsert) {
       void insertRow('users', {
@@ -141,7 +190,7 @@ export class UserDomain {
         first_name: user.firstName,
         last_name: user.lastName,
         username: user.username,
-        photo_url: user.photoUrl,
+        photo_url: !isDefaultBrandAvatarUrl(user.photoUrl) ? user.photoUrl : BRAND_ASSETS.defaultMascotAvatar,
         tg_photo_unique_id: user.tgPhotoUniqueId || user.tg_photo_unique_id || '',
         is_premium: user.isPremium || Number(user.is_premium || 0) === 1 ? 1 : 0,
         referred_by: user.referredBy ?? null,
@@ -180,13 +229,14 @@ export class UserDomain {
     } else {
       updatedUser = {
         id: canonicalId,
-        role: updated.role || 'editor',
+        role: updated.role || 'user',
         createdAt: new Date().toISOString(),
         ...updated
       };
       users.push(updatedUser);
     }
     userCache = users;
+    rebuildUserIndexes(users);
 
     if (!options?.skipPgSync) {
       const sqlRow: Record<string, any> = {};
@@ -199,7 +249,7 @@ export class UserDomain {
       if (updatedUser.username !== undefined) sqlRow.username = updatedUser.username;
       if (updatedUser.photoUrl !== undefined) {
         const normalizedPhoto = normalizeProTalkMediaUrl(updatedUser.photoUrl);
-        sqlRow.photo_url = isDefaultBrandAvatarUrl(normalizedPhoto) ? '' : normalizedPhoto;
+        sqlRow.photo_url = isDefaultBrandAvatarUrl(normalizedPhoto) ? BRAND_ASSETS.defaultMascotAvatar : normalizedPhoto;
       }
       if (updatedUser.userAvatar !== undefined || (updatedUser as any).user_avatar !== undefined) {
         const rawUA = updatedUser.userAvatar ?? (updatedUser as any).user_avatar ?? '';
@@ -241,6 +291,7 @@ export class UserDomain {
   public static deleteUser(id: string): void {
     const users = this.getUsers().filter((u) => u.id !== id);
     userCache = users;
+    rebuildUserIndexes(users);
     void deleteRow('users', id).catch(() => null);
   }
 }

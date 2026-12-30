@@ -1,5 +1,6 @@
 import { DayRequest, Publication, buildDayRequestSqlFields, detectMessageFormat } from './postTypes';
 import { buildStyleMetaPgFields, extractStyleMetaFromPayload } from '../../templates/postStyleMetaHelper';
+import { findExistingDuplicatePost } from '../../dedup/contentDedupGuard';
 import {
   fetchAllPostsFromPg,
   getSyncPgDB,
@@ -15,6 +16,7 @@ import {
   filterDraftChannelsToAllowed,
   getUserAllowedChannelsFromDb
 } from '../../channels/userAllowedChannels';
+import { getTeamsByOwnerOrMember } from '../../db/teamsTable';
 import { Channel } from '../channels/channelTypes';
 import {
   deletePromoFromPublicationPg,
@@ -79,10 +81,42 @@ export class PostDomain {
       const normUser = userId ? normalizeUserId(userId) : '';
       let filteredRows = pgRows.filter((row) => !isNonDraftSystemPostRow(row));
 
+      const teamMemberIds = new Set<string>();
       if (normUser) {
+        teamMemberIds.add(normUser);
+        if (normUser === '16926299042') teamMemberIds.add('169262990');
+        try {
+          const pgDb = getSyncPgDB();
+          if (pgDb) {
+            const teams = getTeamsByOwnerOrMember(pgDb, normUser);
+            for (const t of teams) {
+              if (t.ownerId) {
+                const o = normalizeUserId(t.ownerId);
+                teamMemberIds.add(o);
+                if (o === '16926299042') teamMemberIds.add('169262990');
+              }
+              if (Array.isArray(t.members)) {
+                for (const m of t.members as Array<any>) {
+                  const mid = String(typeof m === 'string' ? m : m?.userId || m?.telegramId || '').trim();
+                  if (!mid) continue;
+                  const nm = normalizeUserId(mid);
+                  teamMemberIds.add(nm);
+                  if (nm === '16926299042') teamMemberIds.add('169262990');
+                }
+              }
+            }
+          }
+        } catch {
+          // keep own ID only
+        }
+
         filteredRows = filteredRows.filter((row) => {
           const rowUser = row.user_id ? normalizeUserId(row.user_id) : '';
-          return !rowUser || rowUser === normUser || rowUser === '16926299042';
+          if (!rowUser) return false;
+          if (rowUser === normUser) return true;
+          if (!teamMemberIds.has(rowUser)) return false;
+          const styleMeta = extractStyleMetaFromPayload(row);
+          return styleMeta?.teamVisibility !== 'personal';
         });
       }
 
@@ -125,6 +159,9 @@ export class PostDomain {
           const linkedSlug = reqBaseSlugMap.get(item.id.slice(4));
           if (linkedSlug) (item as any).slug = linkedSlug;
         }
+        const styleMeta = extractStyleMetaFromPayload(row);
+        (item as any).teamVisibility = styleMeta?.teamVisibility === 'personal' ? 'personal' : 'team';
+        (item as any).isOwn = !normUser || !row.user_id || ownerUid === normUser;
         return item;
       });
 
@@ -476,6 +513,31 @@ export class PostDomain {
       } catch {}
       if (existsInMem || existsInSql) {
         return await this.updateDayRequestAsync(incomingId, req);
+      }
+    }
+    if (!req?.allowDuplicate) {
+      const candidateText = String(req?.postText || req?.content || '').trim();
+      if (candidateText.length >= 20) {
+        const dup = await findExistingDuplicatePost({
+          text: candidateText,
+          title: String(req?.title || ''),
+          mediaUrl: String(req?.attachmentUrl || req?.imageUrl || ''),
+          sourceUrl: String(req?.styleMeta?.sourceUrl || ''),
+          userId: String(req?.userId || ''),
+          publishToSocialFeed: Boolean(req?.publishToSocialFeed),
+          lookbackHours: 72
+        }).catch(() => null);
+        if (dup) {
+          const existing = dayRequestsCache.find((r) => String(r.id || '').trim() === dup.id);
+          if (existing) return existing;
+          return {
+            ...(req as DayRequest),
+            id: dup.id,
+            userId: dup.userId || String(req?.userId || ''),
+            title: dup.title || String(req?.title || ''),
+            status: (dup.status || req?.status || 'черновик') as DayRequest['status']
+          };
+        }
       }
     }
     const created = this.addDayRequest(req, { skipPgInsert: true });

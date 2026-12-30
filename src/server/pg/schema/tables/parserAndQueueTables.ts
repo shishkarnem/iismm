@@ -210,5 +210,187 @@ export const PG_PARSER_AND_QUEUE_TABLES: PgTableMeta[] = [
       last_error TEXT DEFAULT ''
     );`,
     indexes: [`CREATE INDEX IF NOT EXISTS idx_rfs_scenario ON rss_feed_state(scenario_id);`]
+  },
+  {
+    name: 'vk_accounts',
+    pk: ['user_id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS vk_accounts (
+      user_id TEXT PRIMARY KEY,
+      vk_user_id TEXT NOT NULL,
+      full_name TEXT DEFAULT '',
+      first_name TEXT DEFAULT '',
+      last_name TEXT DEFAULT '',
+      avatar_url TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      access_token TEXT NOT NULL DEFAULT '',
+      refresh_token TEXT NOT NULL DEFAULT '',
+      device_id TEXT DEFAULT '',
+      expires_at BIGINT DEFAULT 0,
+      scopes TEXT DEFAULT '',
+      updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );`,
+    indexes: [`CREATE INDEX IF NOT EXISTS idx_vk_accounts_vk_uid ON vk_accounts(vk_user_id);`]
+  },
+  {
+    name: 'vk_targets',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS vk_targets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      vk_user_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      owner_id TEXT NOT NULL,
+      group_id TEXT,
+      name TEXT NOT NULL DEFAULT '',
+      screen_name TEXT DEFAULT '',
+      avatar_url TEXT DEFAULT '',
+      role TEXT DEFAULT '',
+      is_selected INT4 DEFAULT 0,
+      crosspost_tg_to_vk INT4 DEFAULT 0,
+      crosspost_vk_to_tg INT4 DEFAULT 0,
+      tg_channel_id TEXT DEFAULT '',
+      callback_secret TEXT DEFAULT '',
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_vk_targets_user ON vk_targets (user_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_targets_group ON vk_targets (group_id);`
+    ]
+  },
+  {
+    name: 'vk_crosspost_links',
+    pk: ['id'],
+    ddl: `CREATE TABLE IF NOT EXISTS vk_crosspost_links (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      target_owner_id TEXT NOT NULL,
+      vk_post_id TEXT DEFAULT '',
+      tg_chat_id TEXT DEFAULT '',
+      tg_message_id TEXT DEFAULT '',
+      direction TEXT NOT NULL,
+      content_hash TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );`,
+    indexes: [`CREATE INDEX IF NOT EXISTS idx_vk_crosspost_lookup ON vk_crosspost_links (target_owner_id, vk_post_id);`]
+  },
+  {
+    name: 'vk_oauth_states',
+    pk: ['state'],
+    ddl: `CREATE TABLE IF NOT EXISTS vk_oauth_states (
+      state TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      code_verifier TEXT NOT NULL,
+      nonce_hash TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      result_json TEXT DEFAULT '',
+      expires_at BIGINT NOT NULL,
+      created_at TEXT NOT NULL
+    );`,
+    indexes: [`CREATE INDEX IF NOT EXISTS idx_vk_oauth_states_exp ON vk_oauth_states (expires_at);`]
+  },
+  {
+    name: 'vk_rate_events',
+    pk: ['id'],
+    ddl: `CREATE TABLE IF NOT EXISTS vk_rate_events (
+      id TEXT PRIMARY KEY,
+      token_owner_id TEXT NOT NULL,
+      target_owner_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      created_at_ms INT8 NOT NULL,
+      created_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_vk_rate_events_owner_time ON vk_rate_events (token_owner_id, created_at_ms);`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_rate_events_target_time ON vk_rate_events (target_owner_id, created_at_ms);`
+    ]
+  },
+  {
+    name: 'vk_deferred_jobs',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS vk_deferred_jobs (
+      id TEXT PRIMARY KEY,
+      requester_user_id TEXT NOT NULL,
+      token_owner_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_owner_id TEXT NOT NULL,
+      target_name TEXT DEFAULT '',
+      target_type TEXT DEFAULT 'group',
+      source TEXT DEFAULT 'manual',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      reason_code TEXT DEFAULT '',
+      reason_text TEXT DEFAULT '',
+      original_time_iso TEXT NOT NULL,
+      scheduled_for_ms INT8 NOT NULL,
+      scheduled_for_iso TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      attempts INT4 NOT NULL DEFAULT 0,
+      last_error TEXT DEFAULT '',
+      vk_post_id TEXT DEFAULT '',
+      post_url TEXT DEFAULT '',
+      notified_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_vk_deferred_due ON vk_deferred_jobs (status, scheduled_for_ms);`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_deferred_user ON vk_deferred_jobs (requester_user_id, status);`,
+      `CREATE INDEX IF NOT EXISTS idx_vk_deferred_target ON vk_deferred_jobs (target_owner_id, status, scheduled_for_ms);`
+    ]
+  },
+  {
+    name: 'crosspost_channels',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS crosspost_channels (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      name TEXT NOT NULL,
+      endpoint_url TEXT DEFAULT '',
+      secret_token_enc TEXT DEFAULT '',
+      config_json TEXT DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      last_check_message TEXT DEFAULT '',
+      last_checked_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_xp_channels_user ON crosspost_channels (user_id, platform);`
+    ]
+  },
+  {
+    name: 'crosspost_jobs',
+    pk: ['id'],
+    hasUpdatedAt: true,
+    ddl: `CREATE TABLE IF NOT EXISTS crosspost_jobs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      post_id TEXT DEFAULT '',
+      channel_id TEXT NOT NULL,
+      channel_name TEXT DEFAULT '',
+      platform TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      title TEXT DEFAULT '',
+      formatted_text TEXT DEFAULT '',
+      media_urls_json TEXT DEFAULT '[]',
+      external_post_id TEXT DEFAULT '',
+      external_post_url TEXT DEFAULT '',
+      error_text TEXT DEFAULT '',
+      attempts INT4 DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      published_at TEXT DEFAULT ''
+    );`,
+    indexes: [
+      `CREATE INDEX IF NOT EXISTS idx_xp_jobs_user_created ON crosspost_jobs (user_id, created_at DESC);`,
+      `CREATE INDEX IF NOT EXISTS idx_xp_jobs_post ON crosspost_jobs (post_id);`
+    ]
   }
 ];

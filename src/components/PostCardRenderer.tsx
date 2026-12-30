@@ -33,6 +33,7 @@ import {
   SinglePostAttachmentViewer
 } from './post-card/FeedPostMediaAndExcerpt';
 import { TakeStyleButton } from './post-card/TakeStyleButton';
+import { CopyScenarioButton } from './post-card/CopyScenarioButton';
 import { PostCardCommentsSection } from './post-card/PostCardCommentsSection';
 
 export interface BlogPostComment {
@@ -89,6 +90,7 @@ export interface BlogPostData {
   styleCategory?: string;
   structureId?: string;
   scenarioId?: string;
+  canCopyScenario?: boolean;
   imageStyleId?: string;
   styleMeta?: {
     styleId?: string;
@@ -893,12 +895,16 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
                   <img
                     src={toBrowserMediaProxyUrl(post.topComment.authorAvatar) || post.topComment.authorAvatar}
                     alt={post.topComment.authorName}
+                    referrerPolicy="no-referrer"
                     className="w-6 h-6 rounded-full object-cover border border-pink-300 shrink-0"
                   />
                 ) : (
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-r from-sky-300 via-pink-300 to-orange-300 flex items-center justify-center text-white text-[14px] font-bold shrink-0">
-                    {(post.topComment.authorName || 'П').charAt(0).toUpperCase()}
-                  </div>
+                  <img
+                    src={toBrowserMediaProxyUrl(BRAND_ASSETS.defaultMascotAvatar) || BRAND_ASSETS.defaultMascotAvatar}
+                    alt={post.topComment.authorName || 'Пользователь'}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover border border-pink-300 shrink-0"
+                  />
                 )}
                 <span className="text-[14px] font-bold text-slate-900 truncate">
                   {post.topComment.authorName}
@@ -954,6 +960,12 @@ export const PostCardRenderer: React.FC<PostCardRendererProps> = ({
               currentUserId={currentUser?.id ? String(currentUser.id) : currentUser?.telegramId ? String(currentUser.telegramId) : undefined}
               onNavigate={onNavigate}
               className="py-1.5 px-3 rounded-xl"
+            />
+            <CopyScenarioButton
+              post={post}
+              currentUserId={currentUser?.id ? String(currentUser.id) : currentUser?.telegramId ? String(currentUser.telegramId) : undefined}
+              onNavigate={onNavigate}
+              compact
             />
             <button
               type="button"

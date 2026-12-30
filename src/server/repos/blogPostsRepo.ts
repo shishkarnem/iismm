@@ -222,6 +222,16 @@ export function fetchAllBlogPostsFromPg(options?: {
       }
     } catch {}
 
+    const existingScenarioIds = new Set<string>();
+    try {
+      const scRes = dbInstance.exec('SELECT id FROM sceneries');
+      if (scRes[0]?.values) {
+        for (const row of scRes[0].values) {
+          if (row[0]) existingScenarioIds.add(String(row[0]).trim());
+        }
+      }
+    } catch {}
+
     let posts = rawRows.map((r: any) => {
       const rawIdStr = String(r.id || '').trim();
       const candidateReqId = rawIdStr.startsWith('blog_') ? `req_${rawIdStr.slice(5)}` : '';
@@ -348,17 +358,23 @@ export function fetchAllBlogPostsFromPg(options?: {
         album: album.length > 0 ? album : undefined,
         ...(() => {
           const styleMeta = extractStyleMetaFromPayload(r);
-          return styleMeta
-            ? {
-                styleMeta,
-                styleId: styleMeta.styleId,
-                styleTitle: styleMeta.styleTitle,
-                styleCategory: styleMeta.styleCategory,
-                structureId: styleMeta.structureId,
-                scenarioId: styleMeta.scenarioId,
-                imageStyleId: styleMeta.imageStyleId
-              }
-            : {};
+          const candidateScenId = String(styleMeta?.scenarioId || r.scenario_id || '').trim();
+          const hasLiveScenario = Boolean(candidateScenId && existingScenarioIds.has(candidateScenId));
+          if (!styleMeta && !hasLiveScenario) return {};
+          return {
+            ...(styleMeta
+              ? {
+                  styleMeta,
+                  styleId: styleMeta.styleId,
+                  styleTitle: styleMeta.styleTitle,
+                  styleCategory: styleMeta.styleCategory,
+                  structureId: styleMeta.structureId,
+                  imageStyleId: styleMeta.imageStyleId
+                }
+              : {}),
+            scenarioId: candidateScenId || styleMeta?.scenarioId,
+            canCopyScenario: hasLiveScenario
+          };
         })()
       };
     });
@@ -805,29 +821,39 @@ export function addCommentToPostInPg(params: {
   }
 
   if (!params.skipNotifications) {
-    if (params.parentCommentId && parentAuthorId && String(parentAuthorId) !== String(effectiveAuthorUserId)) {
+    const commentActor = resolveRealHumanActorForNotification(dbInstance, effectiveAuthorUserId);
+    const senderLabel = commentActor?.displayName || effectiveAuthorName;
+    if (
+      commentActor &&
+      params.parentCommentId &&
+      parentAuthorId &&
+      String(parentAuthorId) !== String(commentActor.id)
+    ) {
       try {
         createNotificationInDb(dbInstance as any, {
           userId: String(parentAuthorId),
           type: 'social',
+          category: 'social',
           title: '💬 Ответ на ваш комментарий',
-          message: `${effectiveAuthorName} ответил(а) на ваш комментарий к публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
+          message: `${senderLabel} ответил(а) на ваш комментарий к публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
           link: `/posts/${postSlug}#comment-${newId}`
         });
       } catch {}
     }
 
     if (
+      commentActor &&
       postAuthorId &&
-      String(postAuthorId) !== String(effectiveAuthorUserId) &&
+      String(postAuthorId) !== String(commentActor.id) &&
       String(postAuthorId) !== String(parentAuthorId)
     ) {
       try {
         createNotificationInDb(dbInstance as any, {
           userId: String(postAuthorId),
           type: 'social',
+          category: 'social',
           title: '💬 Новый комментарий к публикации',
-          message: `${effectiveAuthorName} оставил(а) комментарий к вашей публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
+          message: `${senderLabel} оставил(а) комментарий к вашей публикации "${postTitle}": "${params.text.slice(0, 100)}"`,
           link: `/posts/${postSlug}#comment-${newId}`
         });
       } catch {}
@@ -859,7 +885,67 @@ export function addCommentToPostInPg(params: {
   };
 }
 
-export function likeCommentInPg(commentId: string, delta = 1): { id: string; likesCount: number } | null {
+function resolveRealHumanActorForNotification(
+  dbInstance: any,
+  rawUserId?: string | null
+): { id: string; displayName: string } | null {
+  const cleanId = String(rawUserId || '').trim();
+  if (!cleanId) return null;
+  const low = cleanId.toLowerCase();
+  if (
+    low.startsWith('guest_') ||
+    low.startsWith('anon') ||
+    low.startsWith('ai_') ||
+    low.startsWith('bot_') ||
+    low.startsWith('test_') ||
+    low === 'system' ||
+    low === 'guest'
+  ) {
+    return null;
+  }
+  try {
+    const res = dbInstance.exec(
+      'SELECT id, first_name, last_name, username FROM users WHERE id = ? OR telegram_id = ? LIMIT 1',
+      [cleanId, cleanId]
+    );
+    const row = res?.[0]?.values?.[0];
+    if (!row || !row[0]) return null;
+    const id = String(row[0]);
+    const first = String(row[1] || '').trim();
+    const last = String(row[2] || '').trim();
+    const username = String(row[3] || '').trim();
+    const displayName = `${first} ${last}`.trim() || (username ? `@${username.replace(/^@/, '')}` : 'Пользователь');
+    const nameLow = displayName.toLowerCase();
+    if (nameLow === 'бот' || nameLow === 'bot' || nameLow.startsWith('guest_') || nameLow.startsWith('test_')) {
+      return null;
+    }
+    return { id, displayName };
+  } catch {
+    return null;
+  }
+}
+
+function reactionLabelRu(reactionType: string): string {
+  switch (String(reactionType || 'like').toLowerCase()) {
+    case 'love':
+      return 'оценил(а) сердечком ❤️';
+    case 'fire':
+      return 'поставил(а) огонёк 🔥';
+    case 'haha':
+      return 'поставил(а) реакцию 😂';
+    case 'wow':
+      return 'поставил(а) реакцию 😮';
+    case 'like':
+    default:
+      return 'поставил(а) лайк 👍';
+  }
+}
+
+export function likeCommentInPg(
+  commentId: string,
+  delta = 1,
+  actorUserId?: string
+): { id: string; likesCount: number } | null {
   const dbInstance = getSyncPgDB();
   if (!dbInstance) return null;
   const cleanId = String(commentId || '').trim();
@@ -870,10 +956,42 @@ export function likeCommentInPg(commentId: string, delta = 1): { id: string; lik
       'UPDATE post_comments SET likes_count = GREATEST(0, COALESCE(likes_count, 0) + ?) WHERE id = ?',
       [safeDelta, cleanId]
     );
-    const res = dbInstance.exec('SELECT COALESCE(likes_count, 0) FROM post_comments WHERE id = ? LIMIT 1', [cleanId]);
-    if (!res?.[0]?.values?.[0]) return null;
+    const res = dbInstance.exec(
+      'SELECT COALESCE(likes_count, 0), post_id, author_user_id, text FROM post_comments WHERE id = ? LIMIT 1',
+      [cleanId]
+    );
+    const row = res?.[0]?.values?.[0];
+    if (!row) return null;
+    const likesCount = Number(row[0]) || 0;
+    const postId = row[1] ? String(row[1]) : '';
+    const commentAuthorId = row[2] ? String(row[2]) : '';
+    const commentText = row[3] ? String(row[3]) : '';
+
+    if (safeDelta > 0 && commentAuthorId && actorUserId) {
+      const actor = resolveRealHumanActorForNotification(dbInstance, actorUserId);
+      if (actor && actor.id !== commentAuthorId) {
+        try {
+          let postSlug = postId;
+          if (postId) {
+            const pRes = dbInstance.exec('SELECT slug FROM posts WHERE id = ? OR slug = ? LIMIT 1', [postId, postId]);
+            if (pRes?.[0]?.values?.[0]?.[0]) postSlug = String(pRes[0].values[0][0]);
+          }
+          createNotificationInDb(dbInstance as any, {
+            userId: commentAuthorId,
+            type: 'social',
+            category: 'social',
+            title: '❤️ Лайк к вашему комментарию',
+            message: `${actor.displayName} оценил(а) ваш комментарий: "${commentText.slice(0, 100)}"`,
+            link: postSlug ? `/posts/${postSlug}#comment-${cleanId}` : '/posts',
+            dedupKey: `comment_like:${cleanId}:${actor.id}`,
+            dedupWindowMs: 24 * 3600_000
+          });
+        } catch {}
+      }
+    }
+
     savePgDB();
-    return { id: cleanId, likesCount: Number(res[0].values[0][0]) || 0 };
+    return { id: cleanId, likesCount };
   } catch {
     return null;
   }
@@ -957,6 +1075,7 @@ export function toggleReactionForPostInPg(
     );
 
     let newReaction: string | null = reactionType;
+    let isBrandNewReaction = false;
     if (existing[0] && existing[0].values.length > 0) {
       const curType = String(existing[0].values[0][0]);
       if (curType === reactionType) {
@@ -972,6 +1091,7 @@ export function toggleReactionForPostInPg(
         );
       }
     } else {
+      isBrandNewReaction = true;
       const rId = `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       dbInstance.run(
         'INSERT INTO post_reactions (id, post_id, user_id, reaction_type, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -987,6 +1107,36 @@ export function toggleReactionForPostInPg(
     try {
       dbInstance.run('UPDATE posts SET likes_count = ? WHERE id = ? OR slug = ?', [totalLikes, postId, postId]);
     } catch {}
+
+    // Notify post author only on brand new reaction from a real registered user (never guests/AI/self)
+    if (isBrandNewReaction) {
+      const actor = resolveRealHumanActorForNotification(dbInstance, userId);
+      if (actor) {
+        try {
+          const pRes = dbInstance.exec(
+            'SELECT id, slug, user_id, title FROM posts WHERE id = ? OR slug = ? LIMIT 1',
+            [postId, postId]
+          );
+          const pRow = pRes?.[0]?.values?.[0];
+          const canonicalPostId = pRow?.[0] ? String(pRow[0]) : postId;
+          const postSlug = pRow?.[1] ? String(pRow[1]) : canonicalPostId;
+          const postAuthorId = pRow?.[2] ? String(pRow[2]) : '';
+          const postTitle = pRow?.[3] ? String(pRow[3]) : 'публикация';
+          if (postAuthorId && postAuthorId !== actor.id) {
+            createNotificationInDb(dbInstance as any, {
+              userId: postAuthorId,
+              type: 'social',
+              category: 'social',
+              title: '👍 Новая реакция на публикацию',
+              message: `${actor.displayName} ${reactionLabelRu(reactionType)} к вашей публикации "${postTitle}"`,
+              link: `/posts/${postSlug}`,
+              dedupKey: `post_reaction:${canonicalPostId}:${actor.id}`,
+              dedupWindowMs: 24 * 3600_000
+            });
+          }
+        } catch {}
+      }
+    }
 
     savePgDB();
     const { counts } = fetchReactionsForPostFromPg(postId, undefined, userId);

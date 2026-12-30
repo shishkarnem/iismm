@@ -22,6 +22,7 @@ import {
   RichVideoPreview
 } from '../post-editor/preview/RichButtonsAndMediaPreview';
 import { TakeStyleButton } from './TakeStyleButton';
+import { CopyScenarioButton } from './CopyScenarioButton';
 
 interface FeedPostMediaAndExcerptProps {
   post: BlogPostData;
@@ -471,6 +472,13 @@ export const FeedPostMediaAndExcerpt: React.FC<FeedPostMediaAndExcerptProps> = (
         </button>
 
         <TakeStyleButton
+          post={post}
+          currentUserId={currentUserId}
+          onNavigate={onNavigate}
+          className="w-full sm:w-auto"
+        />
+
+        <CopyScenarioButton
           post={post}
           currentUserId={currentUserId}
           onNavigate={onNavigate}

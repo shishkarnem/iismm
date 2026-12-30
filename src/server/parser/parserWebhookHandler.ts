@@ -33,6 +33,10 @@ import {
   saveParsedPostToUserPosts
 } from './parserDedupAndMedia';
 import { handleParserBotCallbackQuery, handleParserBotPrivateMessage } from './dm/parserDmFlow';
+import {
+  findCompleteMediaForCanonicalPost,
+  shouldSkipIncomingTgWebhookForLoop
+} from '../dedup/contentDedupGuard';
 import { verifyWebhookSecretToken } from './extractors/parserUrlAndSafety';
 import { matchMonitoredChannelForIncomingPost } from './sync/parserChannelMatcher';
 import {
@@ -324,6 +328,20 @@ async function processChannelPostEvent(msg: any, updateId?: string, isEdit = fal
         return;
       }
 
+      // PING-PONG LOOP GUARD: ignore Telegram posts that echoed back from our own VK->TG crosspost
+      const loopCheck = await shouldSkipIncomingTgWebhookForLoop({
+        text: String(post.text || post.plainText || post.markdownText || ''),
+        tgChatId: post.chatId,
+        tgUsername: post.chatUsername
+      }).catch(() => ({ skip: false as const }));
+      if (loopCheck.skip) {
+        await writeSystemLog(
+          'INFO',
+          `Защита от цикла TG↔VK: пропущен обратный пост (${loopCheck.reason || 'echo'}) ${post.postUrl || post.chatKey}`
+        );
+        return;
+      }
+
       const syncKey = post.mediaGroupId
         ? `mg:${post.chatKey}:${post.mediaGroupId}`
         : `tg:${post.chatKey}:${post.messageId}`;
@@ -498,8 +516,40 @@ async function processChannelPostEvent(msg: any, updateId?: string, isEdit = fal
                 ? 'replace_with_generated'
                 : 'keep_original';
             const keepOriginalAttachments = trigSourceMediaMode === 'keep_original';
-            const effectiveOriginalRefs =
+            let effectiveCoverImageUrl = keepOriginalAttachments ? post.coverImageUrl : '';
+            let effectiveMediaItems: any[] = keepOriginalAttachments ? post.mediaItems : [];
+            let effectiveAttachmentUrls: string[] = keepOriginalAttachments ? [...post.attachmentUrls] : [];
+            let effectiveAttachmentType = keepOriginalAttachments ? post.attachmentType : 'none';
+            let effectiveOriginalRefs =
               trigSourceMediaMode === 'remove_original' ? [] : originalSourcePhotoUrls;
+
+            if (
+              keepOriginalAttachments &&
+              (post.isEdit || Boolean(post.mediaGroupId) || effectiveAttachmentUrls.length < 2)
+            ) {
+              const enriched = await findCompleteMediaForCanonicalPost({
+                text: String(post.text || post.plainText || post.markdownText || ''),
+                currentMediaCount: effectiveAttachmentUrls.length,
+                lookbackHours: 48,
+                userId: uid
+              }).catch(() => null);
+              if (enriched && enriched.attachmentUrls.length > effectiveAttachmentUrls.length) {
+                console.log(
+                  `[ParserSync] Restored full carousel (${effectiveAttachmentUrls.length} -> ${enriched.attachmentUrls.length} media) from post ${enriched.postId} for ${post.postUrl || syncKey}`
+                );
+                effectiveAttachmentUrls = enriched.attachmentUrls;
+                effectiveCoverImageUrl = enriched.attachmentUrls[0] || effectiveCoverImageUrl;
+                effectiveAttachmentType = enriched.attachmentType;
+                effectiveMediaItems = enriched.attachmentUrls.map((url) => ({
+                  type: /\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(url) ? 'video' : 'photo',
+                  url,
+                  postUrl: post.postUrl
+                }));
+                effectiveOriginalRefs = enriched.attachmentUrls.filter(
+                  (u) => !/\.(mp4|mov|webm|m4v|mp3|ogg|wav|pdf|zip|doc|docx)(\?|$)/i.test(u)
+                );
+              }
+            }
 
             try {
               const enq = await enqueueScheduledJob({
@@ -524,17 +574,17 @@ async function processChannelPostEvent(msg: any, updateId?: string, isEdit = fal
                     text: post.text,
                     title: firstTitle,
                     topic: firstTitle,
-                    coverImageUrl: keepOriginalAttachments ? post.coverImageUrl : '',
-                    mediaItems: keepOriginalAttachments ? post.mediaItems : [],
+                    coverImageUrl: effectiveCoverImageUrl,
+                    mediaItems: effectiveMediaItems,
                     originalSourcePhotoUrls: effectiveOriginalRefs,
                     sourceChannel: post.chatUsername || post.chatId || post.chatTitle,
                     sourceChatId: post.chatId,
                     sourceUrl: post.postUrl,
                     postUrl: post.postUrl,
-                    imageUrl: keepOriginalAttachments ? post.attachmentUrls[0] || post.coverImageUrl || '' : '',
-                    imageUrls: keepOriginalAttachments ? post.attachmentUrls : [],
-                    attachmentUrls: keepOriginalAttachments ? post.attachmentUrls : [],
-                    attachmentType: keepOriginalAttachments ? post.attachmentType : 'none',
+                    imageUrl: effectiveAttachmentUrls[0] || effectiveCoverImageUrl || '',
+                    imageUrls: effectiveAttachmentUrls,
+                    attachmentUrls: effectiveAttachmentUrls,
+                    attachmentType: effectiveAttachmentType,
                     detectedFormat: post.detectedFormat,
                     messageFormat: post.detectedFormat,
                     hasExpandableQuote: post.hasExpandableQuote,

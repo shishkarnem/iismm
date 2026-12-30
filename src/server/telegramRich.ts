@@ -50,6 +50,7 @@ export interface TelegramRichSendResponse {
   duplicatePrevented?: boolean;
   fallbackNotice?: string;
   mode?: 'rich_message' | 'send_message';
+  usedMultipartMode?: 'partial' | 'full';
 }
 
 function normalizeProTalkRichMediaUrl(rawUrl: string): string {
@@ -311,6 +312,7 @@ export async function sendRichTelegramMessage(
     botTokenOverride?: string;
     botApiBaseOverride?: string;
     botProxyTypeOverride?: string;
+    preferMultipartMode?: 'partial' | 'full';
   }
 ): Promise<TelegramRichSendResponse> {
   const mergedOptions = { ...options };
@@ -449,6 +451,7 @@ export async function sendRichTelegramMessage(
   const errors: string[] = [];
   let lastMessageId = '1';
   let anyV2Fallback = false;
+  let usedMultipartMode: 'partial' | 'full' | undefined;
 
   for (const rawCh of targetChannels) {
     let channel = rawCh;
@@ -574,6 +577,10 @@ export async function sendRichTelegramMessage(
             rich_message: { markdown: effectiveMarkdown }
           };
           if (replyMarkup) textPayload.reply_markup = replyMarkup;
+          if (mergedOptions.linkPreviewEnabled === false) {
+            textPayload.link_preview_options = { is_disabled: true };
+            textPayload.disable_web_page_preview = true;
+          }
           for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
             const epBase = endpointsToTry[epIdx];
             const attemptTimeout = epIdx < endpointsToTry.length - 1 ? 15000 : 28000;
@@ -588,7 +595,7 @@ export async function sendRichTelegramMessage(
                 }),
                 attemptTimeout
               );
-              if (resultData?.ok) break;
+              if (resultData?.ok || (resultData?.error_code && resultData.error_code < 500 && !/^HTTP \d+/.test(String(resultData.description || '')))) break;
             } catch {}
           }
           if (!resultData?.ok) {
@@ -656,94 +663,143 @@ export async function sendRichTelegramMessage(
       if (mergedOptions.protectContent ?? (dayRequest as any)?.protectContent) {
         payload.protect_content = true;
       }
+      if (mergedOptions.linkPreviewEnabled === false) {
+        payload.link_preview_options = { is_disabled: true };
+        payload.disable_web_page_preview = true;
+      }
 
       const has103Features = containsBotApi103Features(postText, richMediaItems);
       void has103Features;
 
-      // Отправка через шлюз: при таймауте ответа не переключаемся на другой шлюз и не делаем V2 fallback,
-      // чтобы исключить дубликат поста на канале.
-      for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
-        const epBase = endpointsToTry[epIdx];
-        const attemptTimeout = 90000;
-        try {
-          resultData = await postRichMessageWithRateLimit(
-            `${epBase}/bot${token}/sendRichMessage`,
-            String(channel),
-            () => ({
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            }),
-            attemptTimeout
-          );
-          if (resultData?.ok) break;
-        } catch (err: any) {
-          const msg = String(err?.message || err || '');
-          const isTimeoutErr = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|timed out|abort/i.test(msg);
-          console.warn(`[sendRichTelegramMessage] Endpoint failed (${epBase}):`, msg);
-          if (isTimeoutErr) {
-            hadTransportTimeout = true;
-            resultData = { ok: false, description: `Таймаут ожидания ответа Telegram Gateway (${msg})` };
-            break;
+      const preferMp = mergedOptions.preferMultipartMode;
+
+      // Отправка через шлюз: останавливаемся на реальном 4xx-ответе Telegram; при таймауте не делаем fallback (исключаем дубли).
+      const epErrors: string[] = [];
+      if (!preferMp) {
+        for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
+          const epBase = endpointsToTry[epIdx];
+          const attemptTimeout = 90000;
+          try {
+            resultData = await postRichMessageWithRateLimit(
+              `${epBase}/bot${token}/sendRichMessage`,
+              String(channel),
+              () => ({
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              }),
+              attemptTimeout
+            );
+            const desc = String(resultData?.description || '');
+            const isRealTg4xx = Boolean(resultData?.error_code && resultData.error_code < 500 && !/^HTTP \d+/.test(desc));
+            if (resultData?.ok || isRealTg4xx) break;
+            epErrors.push(`${epBase}: ${desc || `code ${resultData?.error_code || 'err'}`}`);
+            console.warn(`[sendRichTelegramMessage] Endpoint returned error (${epBase}):`, desc || resultData);
+          } catch (err: any) {
+            const msg = String(err?.message || err || '');
+            const isTimeoutErr = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|timed out|abort/i.test(msg);
+            console.warn(`[sendRichTelegramMessage] Endpoint failed (${epBase}):`, msg);
+            if (isTimeoutErr) {
+              hadTransportTimeout = true;
+              const prev = epErrors.length ? ` [ранее: ${epErrors.join(' | ')}]` : '';
+              resultData = { ok: false, description: `Таймаут ожидания ответа ${Math.round(attemptTimeout / 1000)}с от ${epBase} (${msg})${prev}` };
+              break;
+            }
+            epErrors.push(`${epBase}: ${msg}`);
           }
         }
       }
 
       // Если Telegram не смог скачать файл по HTTP URL (failed to get HTTP URL content / RICH_MESSAGE_*_NO_MEDIA_FOUND),
-      // пробуем нативную multipart-загрузку FormData (attach://...) прямо в /sendRichMessage!
+      // или кампания уже знает, что нужен multipart, пробуем нативную multipart-загрузку FormData (attach://...)!
       const rawDesc = String(resultData?.description || '');
       const isMediaFetchFailure =
-        !hadTransportTimeout &&
-        !resultData?.ok &&
-        (/failed to get HTTP URL content/i.test(rawDesc) ||
-          /wrong file identifier\/HTTP URL specified|WEBPAGE_MEDIA_EMPTY|MEDIA_EMPTY/i.test(rawDesc) ||
-          /IMAGE_PROCESS_FAILED|PHOTO_INVALID_DIMENSIONS|WEBP/i.test(rawDesc) ||
-          /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_NO_MEDIA_FOUND/i.test(rawDesc) ||
-          /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_URL_INVALID/i.test(rawDesc));
+        Boolean(preferMp) ||
+        (!hadTransportTimeout &&
+          !resultData?.ok &&
+          (/failed to get HTTP URL content/i.test(rawDesc) ||
+            /wrong file identifier\/HTTP URL specified|WEBPAGE_MEDIA_EMPTY|MEDIA_EMPTY/i.test(rawDesc) ||
+            /IMAGE_PROCESS_FAILED|PHOTO_INVALID_DIMENSIONS|WEBP/i.test(rawDesc) ||
+            /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_NO_MEDIA_FOUND/i.test(rawDesc) ||
+            /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_URL_INVALID/i.test(rawDesc)));
 
       if (isMediaFetchFailure) {
         const includeInlinePhotos =
+          Boolean(preferMp) ||
           /RICH_MESSAGE_(?:PHOTO|VIDEO)/i.test(rawDesc) ||
           /IMAGE_PROCESS_FAILED|WEBP/i.test(rawDesc) ||
           /!\[[^\]]*\]\(https?:\/\//i.test(postText);
-        try {
+        const runMultipartUpload = async (onlyProblematicMarkdownPhotos: boolean) => {
           const mp = await buildRichMultipartFormData({
             chatId: String(channel).trim(),
             markdown: postText,
             mediaItems: richMediaItems,
             replyMarkup,
             protectContent: Boolean(mergedOptions.protectContent ?? (dayRequest as any)?.protectContent),
-            includeMarkdownPhotos: includeInlinePhotos
+            includeMarkdownPhotos: includeInlinePhotos,
+            onlyProblematicMarkdownPhotos
           });
-          if (mp.attachedCount > 0) {
-            for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
-              const epBase = endpointsToTry[epIdx];
-              const attemptTimeout = 150000;
-              try {
-                const mpJson = await postRichMessageWithRateLimit(
-                  `${epBase}/bot${token}/sendRichMessage`,
-                  String(channel),
-                  () => ({
-                    method: 'POST',
-                    body: mp.formData
-                  }),
-                  attemptTimeout
-                );
-                if (mpJson?.ok) {
-                  resultData = mpJson;
-                  break;
-                }
-                resultData = mpJson;
-              } catch (mpErr: any) {
-                const mpMsg = String(mpErr?.message || mpErr || '');
-                const isMpTimeout = mpErr?.name === 'TimeoutError' || mpErr?.name === 'AbortError' || /timeout|timed out|abort/i.test(mpMsg);
-                console.warn(`[sendRichTelegramMessage] Multipart /sendRichMessage failed (${epBase}):`, mpMsg);
-                if (isMpTimeout) {
-                  hadTransportTimeout = true;
-                  resultData = { ok: false, description: `Таймаут ожидания multipart-ответа (${mpMsg})` };
-                  break;
-                }
+          if (mp.attachedCount === 0) {
+            return { attempted: false, usedPartialProbe: false };
+          }
+          const mb = mp.totalBytes / (1024 * 1024);
+          const attemptTimeout = Math.min(
+            180000,
+            Math.max(60000, 30000 + mp.attachedCount * 4500 + Math.ceil(mb * 10000))
+          );
+          for (let epIdx = 0; epIdx < endpointsToTry.length; epIdx++) {
+            const epBase = endpointsToTry[epIdx];
+            try {
+              const mpJson = await postRichMessageWithRateLimit(
+                `${epBase}/bot${token}/sendRichMessage`,
+                String(channel),
+                mp.buildRequestInit,
+                attemptTimeout
+              );
+              const mpDesc = String(mpJson?.description || '');
+              const isMpReal4xx = Boolean(mpJson?.error_code && mpJson.error_code < 500 && !/^HTTP \d+/.test(mpDesc));
+              resultData = mpJson;
+              if (mpJson?.ok || isMpReal4xx) break;
+            } catch (mpErr: any) {
+              const mpMsg = String(mpErr?.message || mpErr || '');
+              const isMpTimeout = mpErr?.name === 'TimeoutError' || mpErr?.name === 'AbortError' || /timeout|timed out|abort/i.test(mpMsg);
+              const mbStr = mb.toFixed(1);
+              console.warn(
+                `[sendRichTelegramMessage] Multipart /sendRichMessage failed (${epBase}, ${mp.attachedCount} файлов, ${mbStr} МБ, таймаут ${Math.round(attemptTimeout / 1000)}с):`,
+                mpMsg
+              );
+              if (isMpTimeout) {
+                hadTransportTimeout = true;
+                resultData = {
+                  ok: false,
+                  description: `Таймаут multipart ${Math.round(attemptTimeout / 1000)}с от ${epBase} (${mp.attachedCount} файлов, ${mbStr} МБ): ${mpMsg}`
+                };
+                break;
               }
+            }
+          }
+          return { attempted: true, usedPartialProbe: mp.usedPartialProbe };
+        };
+
+        try {
+          const tryPartialFirst = preferMp !== 'full';
+          const firstMp = await runMultipartUpload(tryPartialFirst);
+          if (resultData?.ok && firstMp.attempted) {
+            usedMultipartMode = firstMp.usedPartialProbe ? 'partial' : 'full';
+          }
+          const afterDesc = String(resultData?.description || '');
+          const stillMediaFetchFailure =
+            !hadTransportTimeout &&
+            !resultData?.ok &&
+            (/failed to get HTTP URL content/i.test(afterDesc) ||
+              /wrong file identifier\/HTTP URL specified|WEBPAGE_MEDIA_EMPTY|MEDIA_EMPTY/i.test(afterDesc) ||
+              /IMAGE_PROCESS_FAILED|PHOTO_INVALID_DIMENSIONS|WEBP/i.test(afterDesc) ||
+              /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_NO_MEDIA_FOUND/i.test(afterDesc) ||
+              /RICH_MESSAGE_(?:PHOTO|VIDEO|AUDIO|DOCUMENT)_URL_INVALID/i.test(afterDesc));
+          if (tryPartialFirst && firstMp.usedPartialProbe && stillMediaFetchFailure) {
+            const fullMp = await runMultipartUpload(false);
+            if (resultData?.ok && fullMp.attempted) {
+              usedMultipartMode = 'full';
             }
           }
         } catch (mpPrepErr: any) {
@@ -828,13 +884,35 @@ export async function sendRichTelegramMessage(
         successChannels.push(channel);
       } else {
         const errorDescRaw = resultData?.description || 'Unknown error';
-        console.warn(`[sendRichTelegramMessage] /sendRichMessage failed for ${channel}: ${errorDescRaw}`);
+        const errorDescLower = errorDescRaw.toLowerCase();
+        const isPrivateUserChat = /^\d+$/.test(String(channel).trim());
+        const isUserBlockedError =
+          errorDescLower.includes('bot was blocked by the user') ||
+          errorDescLower.includes('bot was blocked') ||
+          errorDescLower.includes("bot can't initiate conversation with a user") ||
+          errorDescLower.includes("can't initiate conversation");
+        const isUserDeactivatedError =
+          errorDescLower.includes('user is deactivated') ||
+          errorDescLower.includes('input_user_deactivated');
+        const isPrivateChatMissingError =
+          isPrivateUserChat &&
+          (errorDescLower.includes('chat not found') ||
+            errorDescLower.includes('peer_id_invalid') ||
+            errorDescLower.includes('user not found'));
 
-        const isMemberOrChatError = errorDescRaw.includes('bot is not a member') ||
-          errorDescRaw.includes('chat not found') ||
-          errorDescRaw.includes('bot was kicked') ||
-          errorDescRaw.includes('Forbidden') ||
-          errorDescRaw.includes('not enough rights');
+        if (!isUserBlockedError && !isUserDeactivatedError && !isPrivateChatMissingError && !hadTransportTimeout) {
+          console.warn(`[sendRichTelegramMessage] /sendRichMessage failed for ${channel}: ${errorDescRaw}`);
+        }
+
+        const isMemberOrChatError =
+          isUserBlockedError ||
+          isUserDeactivatedError ||
+          isPrivateChatMissingError ||
+          (!isPrivateUserChat &&
+            (errorDescLower.includes('bot is not a member') ||
+              errorDescLower.includes('chat not found') ||
+              errorDescLower.includes('bot was kicked') ||
+              errorDescLower.includes('not enough rights')));
 
         if (!hadTransportTimeout && !isMemberOrChatError) {
           // Extract <tg-button-row> / <tg-button> into V2 inline_keyboard so buttons survive fallback cleanly
@@ -902,7 +980,15 @@ export async function sendRichTelegramMessage(
             errors.push(`${channel}: ${channelErrMsg}`);
           }
         } else {
-          const userFriendlyError = isMemberOrChatError
+          const userFriendlyError = isUserBlockedError
+            ? `Пользователь ${channel} заблокировал бота (${errorDescRaw}).`
+            : isUserDeactivatedError
+            ? `Аккаунт пользователя ${channel} удалён или деактивирован (${errorDescRaw}).`
+            : isPrivateChatMissingError
+            ? `Чат с пользователем ${channel} не найден (${errorDescRaw}).`
+            : isPrivateUserChat && isMemberOrChatError
+            ? `Пользователь ${channel} недоступен для сообщений бота (${errorDescRaw}).`
+            : isMemberOrChatError
             ? `Бот не является администратором канала ${channel}. Добавьте бота @${botConfig.botUsername?.replace(/^@/, '') || 'IIrkiBot'} в канал с правами публикации.`
             : errorDescRaw;
           channelErrMsg = userFriendlyError;
@@ -933,6 +1019,7 @@ export async function sendRichTelegramMessage(
       messageId: lastMessageId,
       channel: successChannels.join(', '),
       mode: anyV2Fallback ? 'send_message' : 'rich_message',
+      ...(usedMultipartMode ? { usedMultipartMode } : {}),
       ...(anyV2Fallback
         ? { fallbackNotice: 'Шлюз Rich не принял разметку — доставлено с автозапасным форматированием v2.' }
         : {})

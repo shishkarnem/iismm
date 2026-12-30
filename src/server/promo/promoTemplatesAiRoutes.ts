@@ -13,6 +13,7 @@ import { registerFileInStorage } from '../db/filesTable';
 import { getPricingConfig } from '../pricing/pricingService';
 import { formatIirkyCount } from '../../shared/pricingConfig';
 import { getRequiredScenarioPrompt, renderPromptTemplate } from '../scenarios/prompts/scenarioPromptsRepo';
+import { getPromptInfopovodVars } from '../infopovods/infopovodService';
 import {
   isValidTelegramFolderLink,
   substituteFolderLinkInText,
@@ -137,11 +138,15 @@ promoTemplatesAiRouter.post('/promo/generate-image', async (req: Request, res: R
       });
     }
 
-    const coverDbPrompt = await getRequiredScenarioPrompt('promo_folder_cover', 'default');
+    const [coverDbPrompt, coverInfoVars] = await Promise.all([
+      getRequiredScenarioPrompt('promo_folder_cover', 'default'),
+      getPromptInfopovodVars(userId, 'image')
+    ]);
     const imagePrompt = renderPromptTemplate(coverDbPrompt.user_prompt_template, {
       title: title || category || 'Digital Business',
       category: category || 'Telegram',
-      custom_prompt: prompt.trim()
+      custom_prompt: prompt.trim(),
+      infopovod_block: coverInfoVars.infopovod_block
     });
     const imageUrl = await generatePollinationsImage(imagePrompt, 'flux');
 

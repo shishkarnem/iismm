@@ -544,6 +544,29 @@ export function renderMediaAttachment(
   if (type === 'none' || !mediaList || mediaList.length === 0) return null;
 
   if (type === 'photo') {
+    if (isVideoMediaUrl(mediaList[0])) {
+      return isCompact ? (
+        <div className="rounded-xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80">
+          <video
+            src={toBrowserMediaProxyUrl(mediaList[0])}
+            muted
+            playsInline
+            preload="metadata"
+            className="w-full h-auto max-h-[200px] object-contain mx-auto block"
+          />
+        </div>
+      ) : (
+        <div className="rounded-2xl overflow-hidden border border-pink-200/80 bg-gradient-to-br from-sky-50/80 via-pink-50/80 to-orange-50/80 shadow-2xs">
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            src={toBrowserMediaProxyUrl(mediaList[0])}
+            className="w-full h-auto max-h-[72vh] object-contain mx-auto block"
+          />
+        </div>
+      );
+    }
     return (
       <ZoomableMarkdownImage
         url={mediaList[0]}

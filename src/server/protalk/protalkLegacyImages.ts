@@ -10,6 +10,7 @@ import {
   throwIfAborted
 } from './protalkBotTransport';
 import { moderateImagePromptWith763 } from './protalkModeration';
+import { getPromptInfopovodVars } from '../infopovods/infopovodService';
 
 /**
  * Generate Image Prompt based on Post text via ProTalk API in Russian (Request 6)
@@ -18,7 +19,8 @@ export async function generateImagePromptFromPost(
   postTitle: string,
   postText: string,
   styleGuide?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  userId?: string
 ): Promise<string> {
   throwIfAborted(signal);
   const settings = DB.getSettings();
@@ -26,7 +28,10 @@ export async function generateImagePromptFromPost(
   const protalkBotToken =
     settings?.protalkBotToken?.trim() || process.env.PROTALK_BOT_TOKEN || 'GaycdyJeSzd3Jja0E2S9jVTQiekUVkrE';
 
-  const promptRecord = await getRequiredScenarioPrompt('ai_generate_image_prompt', 'whole_post_621');
+  const [promptRecord, infoVars] = await Promise.all([
+    getRequiredScenarioPrompt('ai_generate_image_prompt', 'whole_post_621'),
+    getPromptInfopovodVars(userId, 'image')
+  ]);
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     source_title: postTitle || 'Экспертная публикация',
     source_text: String(postText || '').slice(0, 900),
@@ -34,7 +39,8 @@ export async function generateImagePromptFromPost(
     negative_hint: '',
     custom_instruction: '',
     aspect_ratio: '16:9',
-    max_prompt_chars: 450
+    max_prompt_chars: 450,
+    infopovod_block: infoVars.infopovod_block
   });
   const promptRequest = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 

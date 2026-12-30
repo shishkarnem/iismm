@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { promisify } from 'util';
-import { VK_MAX_VIDEO_BYTES, VkVideoKindMode } from './vkTextSanitizer';
+import { VK_MAX_VIDEO_BYTES, VkVideoKindMode, buildSafeAsciiUploadFilename } from './vkTextSanitizer';
 
 const execFileAsync = promisify(execFile);
 
@@ -105,8 +105,8 @@ export async function downloadMediaToTempFile(
     throw new Error(`Файл превышает лимит (${Math.round(maxBytes / 1024 / 1024)} МБ).`);
   }
 
-  const rawName = parsed.pathname.split('/').pop() || 'media.mp4';
-  const safeName = decodeURIComponent(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'media.mp4';
+  const contentType = res.headers.get('content-type') || 'application/octet-stream';
+  const safeName = buildSafeAsciiUploadFilename('video', contentType, parsed.toString());
   const ext = path.extname(safeName) || '.mp4';
   const filePath = createTempMediaPath(ext);
 

@@ -320,22 +320,73 @@ export async function deleteExternalBot(botId: string): Promise<void> {
 export async function listExternalTgUsers(
   botId: string,
   statusFilter?: string,
-  limit = 5000
+  limit = 0
 ): Promise<ExternalTgUserRecord[]> {
   await ensureColdMailingTablesReady();
+  const hasFilter = Boolean(statusFilter && statusFilter !== 'all');
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 500000) : 0;
+
   try {
-    const sql = statusFilter && statusFilter !== 'all'
-      ? `SELECT * FROM admin_external_tg_users WHERE bot_id = $1 AND subscription_status = $2 ORDER BY created_at DESC LIMIT $3`
-      : `SELECT * FROM admin_external_tg_users WHERE bot_id = $1 ORDER BY created_at DESC LIMIT $2`;
-    const params = statusFilter && statusFilter !== 'all' ? [botId, statusFilter, limit] : [botId, limit];
-    const res = await pgQuery<any>(sql, params, { safeMode: true, retries: 1 });
-    return (res.rows || []).map(mapExtTgUserRow);
+    // Mirror db2.pro-talk.ru silently caps SELECT responses at 100 rows,
+    // so count first and page by 100 in small parallel waves.
+    const countSql = hasFilter
+      ? `SELECT COUNT(*) AS cnt FROM admin_external_tg_users WHERE bot_id = $1 AND subscription_status = $2`
+      : `SELECT COUNT(*) AS cnt FROM admin_external_tg_users WHERE bot_id = $1`;
+    const countParams = hasFilter ? [botId, statusFilter] : [botId];
+    const countRes = await pgQuery<{ cnt: string | number }>(countSql, countParams, {
+      safeMode: true,
+      retries: 1
+    });
+    const dbTotal = Number(countRes.rows?.[0]?.cnt || 0);
+    const targetTotal = safeLimit > 0 ? Math.min(dbTotal, safeLimit) : dbTotal;
+    if (targetTotal <= 0) return [];
+
+    const pageSize = 100;
+    const offsets: number[] = [];
+    for (let off = 0; off < targetTotal; off += pageSize) {
+      offsets.push(off);
+    }
+
+    const collected: ExternalTgUserRecord[] = [];
+    const seenIds = new Set<string>();
+    const concurrency = 6;
+
+    for (let i = 0; i < offsets.length; i += concurrency) {
+      const wave = offsets.slice(i, i + concurrency);
+      const waveResults = await Promise.all(
+        wave.map(async (offset) => {
+          const take = Math.min(pageSize, targetTotal - offset);
+          const sql = hasFilter
+            ? `SELECT * FROM admin_external_tg_users WHERE bot_id = $1 AND subscription_status = $2 ORDER BY created_at DESC, id ASC LIMIT $3 OFFSET $4`
+            : `SELECT * FROM admin_external_tg_users WHERE bot_id = $1 ORDER BY created_at DESC, id ASC LIMIT $2 OFFSET $3`;
+          const params = hasFilter ? [botId, statusFilter, take, offset] : [botId, take, offset];
+          const res = await pgQuery<any>(sql, params, { safeMode: true, retries: 1 });
+          return (res.rows || []).map(mapExtTgUserRow);
+        })
+      );
+      for (const rows of waveResults) {
+        for (const row of rows) {
+          if (!seenIds.has(row.id)) {
+            seenIds.add(row.id);
+            collected.push(row);
+          }
+        }
+      }
+    }
+
+    return safeLimit > 0 ? collected.slice(0, safeLimit) : collected;
   } catch {
     const db = await getPgDB();
-    const sql = statusFilter && statusFilter !== 'all'
-      ? `SELECT * FROM admin_external_tg_users WHERE bot_id = ? AND subscription_status = ? ORDER BY created_at DESC LIMIT ?`
-      : `SELECT * FROM admin_external_tg_users WHERE bot_id = ? ORDER BY created_at DESC LIMIT ?`;
-    const params = statusFilter && statusFilter !== 'all' ? [botId, statusFilter, limit] : [botId, limit];
+    const sql = hasFilter
+      ? safeLimit > 0
+        ? `SELECT * FROM admin_external_tg_users WHERE bot_id = ? AND subscription_status = ? ORDER BY created_at DESC, id ASC LIMIT ?`
+        : `SELECT * FROM admin_external_tg_users WHERE bot_id = ? AND subscription_status = ? ORDER BY created_at DESC, id ASC`
+      : safeLimit > 0
+      ? `SELECT * FROM admin_external_tg_users WHERE bot_id = ? ORDER BY created_at DESC, id ASC LIMIT ?`
+      : `SELECT * FROM admin_external_tg_users WHERE bot_id = ? ORDER BY created_at DESC, id ASC`;
+    const params = hasFilter
+      ? safeLimit > 0 ? [botId, statusFilter, safeLimit] : [botId, statusFilter]
+      : safeLimit > 0 ? [botId, safeLimit] : [botId];
     const res = db.exec(sql, params);
     if (!res[0]) return [];
     const cols = res[0].columns;
@@ -348,9 +399,9 @@ export async function listExternalTgUsers(
 }
 
 export async function getExternalTgBotStats(botId: string): Promise<ExternalTgBotStats> {
-  const rows = await listExternalTgUsers(botId, undefined, 10000);
+  await ensureColdMailingTablesReady();
   const stats: ExternalTgBotStats = {
-    total: rows.length,
+    total: 0,
     unchecked: 0,
     active: 0,
     notSubscribed: 0,
@@ -358,15 +409,38 @@ export async function getExternalTgBotStats(botId: string): Promise<ExternalTgBo
     deleted: 0,
     error: 0
   };
-  for (const r of rows) {
-    if (r.subscriptionStatus === 'Активный') stats.active++;
-    else if (r.subscriptionStatus === 'Не подписан') stats.notSubscribed++;
-    else if (r.subscriptionStatus === 'Блок') stats.blocked++;
-    else if (r.subscriptionStatus === 'Удален') stats.deleted++;
-    else if (r.subscriptionStatus === 'Ошибка') stats.error++;
-    else stats.unchecked++;
+  const applyStatusCount = (status: string, count: number) => {
+    stats.total += count;
+    if (status === 'Активный') stats.active += count;
+    else if (status === 'Не подписан') stats.notSubscribed += count;
+    else if (status === 'Блок') stats.blocked += count;
+    else if (status === 'Удален') stats.deleted += count;
+    else if (status === 'Ошибка') stats.error += count;
+    else stats.unchecked += count;
+  };
+
+  try {
+    const res = await pgQuery<{ subscription_status: string; cnt: string | number }>(
+      `SELECT subscription_status, COUNT(*) AS cnt FROM admin_external_tg_users WHERE bot_id = $1 GROUP BY subscription_status`,
+      [botId],
+      { safeMode: true, retries: 1 }
+    );
+    for (const r of res.rows || []) {
+      applyStatusCount(String(r.subscription_status || ''), Number(r.cnt || 0));
+    }
+    return stats;
+  } catch {
+    const db = await getPgDB();
+    const res = db.exec(
+      `SELECT subscription_status, COUNT(*) AS cnt FROM admin_external_tg_users WHERE bot_id = ? GROUP BY subscription_status`,
+      [botId]
+    );
+    if (!res[0]) return stats;
+    for (const vals of res[0].values) {
+      applyStatusCount(String(vals[0] || ''), Number(vals[1] || 0));
+    }
+    return stats;
   }
-  return stats;
 }
 
 export async function parseAndImportExternalTgUsers(params: {
@@ -386,7 +460,7 @@ export async function parseAndImportExternalTgUsers(params: {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const existing = await listExternalTgUsers(params.botId, undefined, 20000);
+  const existing = await listExternalTgUsers(params.botId, undefined, 0);
   const existingSet = new Set(existing.map((u) => Number(u.telegramId)));
   const seenInImport = new Set<number>();
 

@@ -23,6 +23,8 @@ export const BRAND_ASSETS = {
     'https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoELiAjXlQcMSMHdAYyeS13MFUCGzE2FjRqPRFdLAssKzEZWncYRBA2ZRQ-HCZJMX8fSTAfNQJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png',
   heartAvatar:
     'https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoELmkjXlQcKV4mOz9WATxaNjVGNig7MAMPBDEUFBssKzEjWncYRBA2ZRQ_NCwrGRACNghjDyIyayB3JUl-UAZjf09zS2BqUiUEEgAPLyNQWy9CMCpeZT1IDDUrAQMiPR9eLiECD1ABWxkOTi1mSHVKamNYV3NvVFFpag.png',
+  defaultMascotAvatar:
+    'https://file.pro-talk.ru/tgf/GTUpJwQ9JCkYKlJzP2IIL1oQCjoGFDwgJSstIigNARcNey1MFRhzIyQfPUsbBiEODwssKwArMEQeagQXWwQgGikIMz8cJTY1PzkcEyNBEHQHUlkQCgN1PyQuUFVxaFleb2NaDmN0BylfNj0IdxcuJR4vKW4bWRAdEWUycz4kARczKSgcADw3CzkmQFlpYlAHaQZwVAtoe0E.jpg',
   heartCompact:
     'https://file.pro-talk.ru/tgf/GgMpJwQ9JCkYKlJzP2IIL1oQCjoECA4jNygaPF8vIyITfAtydldeMhk7dxU-CBsCFy0sKyxkEXcYQA0xBAQ4IQg7a2ADD3xqIRJpFx5KYQRyUwZnfUh9QmITKSwoPRsZaz8UQS9-KlVEYAI2NikzFBAhdhwVODQ0OlgGWjodH2B7SXdLaGFeUXxjXVA.png',
   favicon16:
@@ -169,6 +171,7 @@ export function normalizeProTalkMediaUrl(rawUrl?: string | null): string {
 
 const DEFAULT_BRAND_AVATAR_URLS = new Set<string>([
   BRAND_ASSETS.heartAvatar,
+  BRAND_ASSETS.defaultMascotAvatar,
   BRAND_ASSETS.logo,
   BRAND_ASSETS.heartCompact,
   BRAND_ASSETS.savLogoWhite

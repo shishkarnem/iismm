@@ -29,6 +29,12 @@ import { ResponsiveActionBtn, UnboxedMetaLine } from '../ui-kit/ResponsiveAction
 import { AutoGrowVoiceTextarea } from '../ui-kit/AutoGrowVoiceTextarea';
 import { TriggerScheduleConfig } from './schedule/TriggerScheduleConfig';
 import { VkScenarioNodeConfig } from './vk/VkScenarioNodeConfig';
+import { OkScenarioNodeConfig } from './ok/OkScenarioNodeConfig';
+import { DzenScenarioNodeConfig } from './dzen/DzenScenarioNodeConfig';
+import { TelegraphScenarioNodeConfig } from './telegraph/TelegraphScenarioNodeConfig';
+import { LjScenarioNodeConfig } from './livejournal/LjScenarioNodeConfig';
+import { BastyonScenarioNodeConfig } from './bastyon/BastyonScenarioNodeConfig';
+import { BoostyScenarioNodeConfig } from './boosty/BoostyScenarioNodeConfig';
 import { BeautyPostConfig } from './styling/BeautyPostConfig';
 import { ParserWebhookAndRewriteConfig } from './parser/ParserWebhookAndRewriteConfig';
 import { TriggerRssFeedConfig } from './rss/TriggerRssFeedConfig';
@@ -303,10 +309,66 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
               />
             )}
 
-            {/* VKontakte community parser & publisher blocks (in development) */}
+            {/* VKontakte community parser & publisher blocks */}
             {(selectedNode.type === 'trigger_vk_community' || selectedNode.type === 'action_publish_vk') && (
               <VkScenarioNodeConfig
                 node={selectedNode}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Odnoklassniki group reverse trigger & publisher blocks */}
+            {(selectedNode.type === 'trigger_ok_group' || selectedNode.type === 'action_publish_ok') && (
+              <OkScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
+                scenarioId={currentScenario.id}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Dzen multi-tenant RSS publisher block */}
+            {selectedNode.type === 'action_publish_dzen' && (
+              <DzenScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Telegraph (telegra.ph) longread publisher block */}
+            {selectedNode.type === 'action_publish_telegraph' && (
+              <TelegraphScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* LiveJournal (ЖЖ) blog & community publisher block */}
+            {selectedNode.type === 'action_publish_livejournal' && (
+              <LjScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Bastyon (Pocketnet) rule converter & webhook publisher block */}
+            {selectedNode.type === 'action_publish_bastyon' && (
+              <BastyonScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
+                onUpdateConfig={updateConfig}
+              />
+            )}
+
+            {/* Boosty rule converter & webhook publisher block */}
+            {selectedNode.type === 'action_publish_boosty' && (
+              <BoostyScenarioNodeConfig
+                node={selectedNode}
+                activeUserId={activeUserId}
                 onUpdateConfig={updateConfig}
               />
             )}
@@ -846,8 +908,11 @@ export const ScenarioBlockConfigModal: React.FC<ScenarioBlockConfigModalProps> =
 
             {/* Crosspost */}
             {selectedNode.type === 'publish_crosspost' && (
-              <div className="p-3.5 rounded-2xl bg-orange-100/80 border border-orange-300 text-slate-900">
-                Прямая интеграция автокросспостинга в социальные сети ВКонтакте, Сетка и Одноклассники находится в разработке.
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 to-sky-100/80 border border-pink-300 text-slate-900 space-y-1.5 text-[14px]">
+                <div className="font-extrabold">Кросспостинг во ВКонтакте и Одноклассники уже работает!</div>
+                <div className="break-words">
+                  Добавьте в сценарий отдельные блоки «Публикация во ВКонтакте» или «Публикация в Одноклассники» (с фото, видео, 9:16 и Истории/Моменты по желанию). Для мгновенной пересылки из Telegram включите переключатель «TG → OK» в разделе «Каналы».
+                </div>
               </div>
             )}
 

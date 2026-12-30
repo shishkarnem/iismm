@@ -18,6 +18,7 @@ import {
   renderPromptTemplate
 } from './prompts/scenarioPromptsRepo';
 import { getZonedPartsInTimezone } from '../domains/posts/postStatusHelpers';
+import { getPromptInfopovodVars } from '../infopovods/infopovodService';
 
 function stripAllCapsLock(text: string): string {
   return String(text || '');
@@ -58,12 +59,14 @@ export async function generateFastTopic1Iirka(params: {
   const angleDesc = angleMap[params.topicAngle || 'guide'] || params.topicAngle || 'экспертный разбор';
 
   const promptRecord = await getRequiredScenarioPrompt('ai_generate_topic_fast', 'default');
+  const infoTopicVars = await getPromptInfopovodVars(params.userId, 'text');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     topic_category: category,
     topic_angle: angleDesc,
     target_audience: String(params.targetAudience || '').trim().slice(0, 100),
     topic_keywords: String(params.topicKeywords || '').trim().slice(0, 120),
-    upstream_context: String(params.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    upstream_context: String(params.upstreamContext || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    infopovod_block: infoTopicVars.infopovod_block
   });
   const prompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
@@ -151,6 +154,7 @@ export async function generateImagePrompt1Iirka(params: {
 
   const stylePreset = String(params.visualStylePreset || '').trim();
 
+  const infoImgVars = await getPromptInfopovodVars(params.userId, 'image');
   const renderedUserPrompt = renderPromptTemplate(promptRecord.user_prompt_template, {
     source_title: title || 'Экспертная публикация',
     source_text: bodySnippet || title || 'Современные технологии и контент',
@@ -162,7 +166,8 @@ export async function generateImagePrompt1Iirka(params: {
     custom_instruction: String(params.customInstruction || '').trim(),
     aspect_ratio: params.aspectRatio || (isUnlimitedPrompt ? 'auto' : '16:9'),
     media_type: params.mediaType || 'photo',
-    max_prompt_chars: maxPromptChars
+    max_prompt_chars: maxPromptChars,
+    infopovod_block: infoImgVars.infopovod_block
   });
   const prompt = combineSystemAndUserPrompt(promptRecord.system_prompt, renderedUserPrompt);
 
@@ -569,13 +574,16 @@ export async function generateInlineButtonsFromPost1Iirka(params: {
   const layoutDesc = describeLayoutRule(resolvedLayoutRule);
   const titleStr = params.postTitle || 'Публикация';
 
+  const infoBtnVars = await getPromptInfopovodVars(params.userId, 'text');
   const renderedTemplate = renderPromptTemplate(rawTemplate, {
     count,
     title: titleStr,
     text: snippet,
     urls: urlHints,
     layout_rule: layoutDesc,
-    custom_instruction: effectiveInstruction
+    custom_instruction: effectiveInstruction,
+    infopovod_block: infoBtnVars.infopovod_block,
+    native_ad_rule: infoBtnVars.native_ad_rule
   });
   const prompt = combineSystemAndUserPrompt(dbPromptRecord.system_prompt, renderedTemplate);
 

@@ -147,8 +147,15 @@ export default function GalleryView({
         const data = await res.json();
         const loadedFiles = data.files || [];
         setFiles(loadedFiles);
-        // Preload & Cache in browser memory + Cache API
-        const urlsToCache = loadedFiles.map((f: any) => f.fullUrl || f.originalUrl || f.url);
+        // Preload only visible image thumbnails (videos/audio/docs and direct TGF images load lazily)
+        const urlsToCache = loadedFiles
+          .filter((f: any) => {
+            const mime = String(f?.mimeType || f?.type || '').toLowerCase();
+            if (mime && !mime.startsWith('image')) return false;
+            return true;
+          })
+          .slice(0, 24)
+          .map((f: any) => f.fullUrl || f.originalUrl || f.url);
         preloadMediaFiles(urlsToCache);
       }
     } catch (err) {

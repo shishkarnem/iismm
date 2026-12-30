@@ -9,17 +9,20 @@ import { AdminPricingPanel } from '../components/admin/pricing/AdminPricingPanel
 import { AdminPromptsTab } from '../components/admin/prompts/AdminPromptsTab';
 import { AdminMailingPage } from '../components/admin/mailing/AdminMailingPage';
 import { AdminEcosystemProductsTab } from '../components/admin/ecosystem/AdminEcosystemProductsTab';
+import { AdminSettingsTab } from '../components/admin/AdminSettingsTab';
 import AdminAppVersionBar from '../components/footer/AdminAppVersionBar';
-import { UserAccount } from '../types';
-import { Users, FolderGit2, Clock, Bot, Sparkles, Filter, RefreshCw, Coins, BookOpen, ChevronDown, SlidersHorizontal, CheckCircle2, AlertCircle, Send, Globe } from 'lucide-react';
+import { Settings, UserAccount } from '../types';
+import { notifyPricingConfigUpdated } from '../hooks/usePricingConfig';
+import { Users, FolderGit2, Clock, Bot, Sparkles, Filter, RefreshCw, Coins, BookOpen, ChevronDown, SlidersHorizontal, CheckCircle2, AlertCircle, Send, Globe, Settings as SettingsIcon } from 'lucide-react';
 import { NeurosphereLoader } from '../components/loaders/NeurosphereLoader';
+import { AdminAccessGate } from '../components/admin/security/AdminAccessGate';
 
 interface AdminPageProps {
   currentUser: UserAccount;
   onUpdateCurrentUser: (updated: UserAccount) => void;
   allChannelsCount: number;
   currentPath?: string;
-  defaultTab?: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy';
+  defaultTab?: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'settings' | 'gallery' | 'logs' | 'academy';
 }
 
 export default function AdminPage({
@@ -37,7 +40,7 @@ export default function AdminPage({
   };
 
   // Determine active main section
-  let activeSection: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'gallery' | 'logs' | 'academy' = 'users';
+  let activeSection: 'users' | 'pricing' | 'prompts' | 'mailing' | 'ecosystem' | 'cron' | 'bot' | 'settings' | 'gallery' | 'logs' | 'academy' = 'users';
 
   if (currentPath.startsWith('/admin/prompts')) {
     activeSection = 'prompts';
@@ -49,7 +52,9 @@ export default function AdminPage({
     activeSection = 'academy';
   } else if (currentPath.startsWith('/admin/pricing')) {
     activeSection = 'pricing';
-  } else if (currentPath.startsWith('/admin/bot') || currentPath.startsWith('/admin/settings')) {
+  } else if (currentPath.startsWith('/admin/settings')) {
+    activeSection = 'settings';
+  } else if (currentPath.startsWith('/admin/bot')) {
     activeSection = 'bot';
   } else if (currentPath.startsWith('/admin/cron') || currentPath.startsWith('/admin/postgres/cron')) {
     activeSection = 'cron';
@@ -102,13 +107,61 @@ export default function AdminPage({
     }
   }, [logsFilterUser]);
 
+  const [systemSettings, setSystemSettings] = useState<Settings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState<boolean>(false);
+  const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
+
+  const fetchSystemSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    try {
+      const res = await fetch('/api/settings', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        setSystemSettings(data);
+      } else {
+        showAdminToast('error', 'Не удалось загрузить настройки системы.');
+      }
+    } catch {
+      showAdminToast('error', 'Ошибка сети при получении настроек.');
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, [showAdminToast]);
+
+  const handleSaveSystemSettings = useCallback(async () => {
+    if (!systemSettings) return;
+    setIsSavingSettings(true);
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(systemSettings)
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setSystemSettings(updated);
+        notifyPricingConfigUpdated();
+        showAdminToast('success', 'Настройки системы успешно применены и сохранены');
+      } else {
+        showAdminToast('error', 'Ошибка сохранения настроек.');
+      }
+    } catch {
+      showAdminToast('error', 'Ошибка сети при сохранении настроек.');
+    } finally {
+      setIsSavingSettings(false);
+    }
+  }, [systemSettings, showAdminToast]);
+
   useEffect(() => {
     if (activeSection === 'logs') {
       fetchLogsStats();
+    } else if (activeSection === 'settings') {
+      fetchSystemSettings();
     }
-  }, [activeSection, fetchLogsStats]);
+  }, [activeSection, fetchLogsStats, fetchSystemSettings]);
 
   return (
+    <AdminAccessGate currentUser={currentUser}>
     <div className="space-y-6 text-left">
       {/* Mobile Admin Navigation Dropdown (no horizontal scroll) */}
       <div className="md:hidden relative">
@@ -118,7 +171,7 @@ export default function AdminPage({
           className="w-full px-4 py-3 rounded-2xl bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white font-bold text-[14px] shadow-sm flex items-center justify-between gap-2 cursor-pointer"
         >
           <span className="truncate">
-            Раздел: {activeSection === 'prompts' ? 'Промпты ИИ и сценарии' : activeSection === 'mailing' ? 'Рассылка' : activeSection === 'ecosystem' ? 'Продукты экосистемы' : activeSection === 'pricing' ? 'Цены и ИИрки' : activeSection === 'academy' ? 'Академия (статьи Rich)' : activeSection === 'bot' ? 'Бот, прокси и бэкапы' : activeSection === 'cron' ? 'Триггеры и крон' : activeSection === 'gallery' ? 'Галерея и файлы' : activeSection === 'logs' ? 'Расход и логи затрат' : 'Пользователи и статистика'}
+            Раздел: {activeSection === 'prompts' ? 'Промпты ИИ и сценарии' : activeSection === 'mailing' ? 'Рассылка' : activeSection === 'ecosystem' ? 'Продукты экосистемы' : activeSection === 'pricing' ? 'Цены и ИИрки' : activeSection === 'academy' ? 'Академия (статьи Rich)' : activeSection === 'settings' ? 'Настройки системы' : activeSection === 'bot' ? 'Бот, прокси и бэкапы' : activeSection === 'cron' ? 'Триггеры и крон' : activeSection === 'gallery' ? 'Галерея и файлы' : activeSection === 'logs' ? 'Расход и логи затрат' : 'Пользователи и статистика'}
           </span>
           <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${mobileAdminNavOpen ? 'rotate-180' : ''}`} />
         </button>
@@ -133,6 +186,7 @@ export default function AdminPage({
                 { key: 'ecosystem', path: '/admin/ecosystem', label: 'Продукты экосистемы' },
                 { key: 'pricing', path: '/admin/pricing', label: 'Цены и ИИрки' },
                 { key: 'academy', path: '/admin/academy', label: 'Академия (статьи Rich)' },
+                { key: 'settings', path: '/admin/settings', label: 'Настройки системы' },
                 { key: 'bot', path: '/admin/bot', label: 'Бот, прокси и бэкапы' },
                 { key: 'cron', path: '/admin/cron', label: 'Триггеры и крон' },
                 { key: 'gallery', path: '/admin/gallery', label: 'Галерея и файлы' },
@@ -237,6 +291,19 @@ export default function AdminPage({
         >
           <BookOpen className="w-4 h-4" />
           <span>Академия (статьи Rich)</span>
+        </button>
+
+        {/* 2.5 Настройки системы (включая ключи Одноклассников / OK.ru) - /admin/settings */}
+        <button
+          onClick={() => navigateTo('/admin/settings')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-[14px] transition-all cursor-pointer ${
+            activeSection === 'settings'
+              ? 'bg-gradient-to-r from-sky-400 via-pink-500 via-orange-400 via-pink-500 to-sky-400 text-white shadow-md scale-[1.02]'
+              : 'text-slate-800 hover:bg-pink-100/60 border border-pink-300/60'
+          }`}
+        >
+          <SettingsIcon className="w-4 h-4" />
+          <span>Настройки системы</span>
         </button>
 
         {/* 3. Бот & Прокси & Бэкапы - /admin/bot */}
@@ -347,6 +414,18 @@ export default function AdminPage({
             currentUser={currentUser}
             onUpdateCurrentUser={onUpdateCurrentUser}
             allChannelsCount={allChannelsCount}
+          />
+        )}
+
+        {activeSection === 'settings' && (
+          <AdminSettingsTab
+            settings={systemSettings}
+            settingsLoading={settingsLoading}
+            isSavingSettings={isSavingSettings}
+            adminUserId={String(currentUser?.id || '16926299042')}
+            onChangeSettings={setSystemSettings}
+            onSaveSettings={handleSaveSystemSettings}
+            triggerToast={showAdminToast}
           />
         )}
 
@@ -530,5 +609,6 @@ export default function AdminPage({
         )}
       </div>
     </div>
+    </AdminAccessGate>
   );
 }

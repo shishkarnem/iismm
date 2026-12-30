@@ -15,18 +15,22 @@ import {
 import { Channel, DayRequest } from '../../types';
 import {
   ONBOARDING_POST_TEMPLATES,
+  ONBOARDING_VK_OK_POST_TEMPLATES,
   IISMM_TEST_LOGO_URL,
-  OnboardingInlineButtonItem
+  OnboardingInlineButtonItem,
+  OnboardingNetworkTrack
 } from './onboardingTypes';
 import { GradientSelect } from '../ui-kit/GradientDropdown';
 import { OnboardingFormattedTextField } from '../onboarding-preview/OnboardingFormattedTextField';
 import { OnboardingTelegramPreviewCard } from '../onboarding-preview/OnboardingTelegramPreviewCard';
+import { OkWallPreviewCard } from '../post-editor/ok/OkWallPreviewCard';
 
 export interface OnboardingStep3PostProps {
   userId: string;
   telegramId?: number;
   channels: Channel[];
   selectedChannelId: string;
+  networkTrack?: OnboardingNetworkTrack;
   onAddDayRequest: (req: Omit<DayRequest, 'id'>) => Promise<DayRequest | any>;
   onOpenPostConstructor: (postId: string) => void;
   onCompletedStep3: (postId?: string) => Promise<void> | void;
@@ -49,11 +53,16 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
   telegramId,
   channels,
   selectedChannelId,
+  networkTrack = 'telegram',
   onAddDayRequest,
   onOpenPostConstructor,
   onCompletedStep3
 }) => {
-  const firstTpl = ONBOARDING_POST_TEMPLATES[0];
+  const showTgTemplates = networkTrack === 'telegram';
+  const availableTemplates = showTgTemplates
+    ? ONBOARDING_POST_TEMPLATES
+    : [...ONBOARDING_VK_OK_POST_TEMPLATES, ...ONBOARDING_POST_TEMPLATES];
+  const firstTpl = availableTemplates[0];
   const [selectedTplId, setSelectedTplId] = useState(firstTpl.id);
   const [postFormat, setPostFormat] = useState<'v2' | 'rich'>(firstTpl.format);
   const [title, setTitle] = useState(firstTpl.title);
@@ -84,9 +93,11 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
   const effectiveAttachmentUrl: string =
     postFormat === 'v2' && useLogoPhoto ? IISMM_TEST_LOGO_URL : '';
 
+  const [isSendingSocial, setIsSendingSocial] = useState<'none' | 'vk' | 'ok'>('none');
+
   const handleSelectTemplate = (tplId: string) => {
     setSelectedTplId(tplId);
-    const found = ONBOARDING_POST_TEMPLATES.find((t) => t.id === tplId);
+    const found = availableTemplates.find((t) => t.id === tplId);
     if (found) {
       setPostFormat(found.format);
       setTitle(found.title);
@@ -94,6 +105,52 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
       setUseLogoPhoto(found.format === 'v2' ? Boolean(found.attachmentUrl) : true);
       setInlineButtons(found.inlineButtons || []);
       setSavedPostId('');
+    }
+  };
+
+  const handleSendQuickSocialTest = async (net: 'vk' | 'ok') => {
+    setErrorMsg('');
+    setStatusMsg('');
+    setIsSendingSocial(net);
+    try {
+      const statusRes = await fetch(`/api/${net}/status?userId=${encodeURIComponent(userId)}`, {
+        cache: 'no-store',
+        headers: { 'x-user-id': userId }
+      });
+      const statusData = await statusRes.json();
+      const targetList = Array.isArray(statusData?.targets) ? statusData.targets : [];
+      const selected = targetList.filter((t: any) => t.isSelected);
+      const chosen = selected.length > 0 ? selected : targetList.slice(0, 1);
+      if (chosen.length === 0) {
+        throw new Error(
+          net === 'ok'
+            ? 'Сначала подключите профиль или группу OK.ru на шаге 2.'
+            : 'Сначала подключите профиль или сообщество ВКонтакте на шаге 2.'
+        );
+      }
+      const mediaUrls = useLogoPhoto && effectiveAttachmentUrl ? [effectiveAttachmentUrl] : [];
+      const pubRes = await fetch(`/api/${net}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-user-id': userId },
+        body: JSON.stringify({
+          userId,
+          targetIds: [chosen[0].id],
+          title: title.trim(),
+          text: content.trim(),
+          mediaUrls
+        })
+      });
+      const pubData = await pubRes.json();
+      if (!pubRes.ok || (!pubData?.ok && !pubData?.success)) {
+        throw new Error(pubData?.error || `Ошибка тестовой публикации в ${net === 'ok' ? 'OK.ru' : 'ВК'}.`);
+      }
+      setStatusMsg(
+        `Тестовый пост успешно отправлен в ${net === 'ok' ? 'Одноклассники' : 'ВКонтакте'} (${chosen[0].name || ''})!`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка отправки тестового поста.');
+    } finally {
+      setIsSendingSocial('none');
     }
   };
 
@@ -272,10 +329,14 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
         </div>
 
         <GradientSelect
-          label="Выберите готовый шаблон поста (v2 или Rich с нашим логотипом)"
+          label={
+            networkTrack === 'vk' || networkTrack === 'ok'
+              ? `Выберите готовый шаблон поста для ${networkTrack === 'vk' ? 'ВКонтакте' : 'Одноклассников'}`
+              : 'Выберите готовый шаблон поста (v2 или Rich с нашим логотипом)'
+          }
           value={selectedTplId}
           onChange={handleSelectTemplate}
-          options={ONBOARDING_POST_TEMPLATES.map((t) => ({
+          options={availableTemplates.map((t) => ({
             value: t.id,
             label: t.label,
             hint: t.badge
@@ -368,19 +429,62 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
         )}
 
         {/* Live Draft Preview */}
-        <OnboardingTelegramPreviewCard
-          mode="draft_preview"
-          format={postFormat}
-          title={title}
-          content={content}
-          attachmentType={effectiveAttachmentType}
-          attachmentUrl={effectiveAttachmentUrl}
-          inlineButtons={inlineButtons}
-          deliverySummary="Так пост будет выглядеть у читателей при отправке"
-        />
+        {networkTrack === 'ok' ? (
+          <OkWallPreviewCard
+            userId={userId}
+            title={title}
+            text={content}
+            mediaUrls={useLogoPhoto && effectiveAttachmentUrl ? [effectiveAttachmentUrl] : []}
+          />
+        ) : (
+          <OnboardingTelegramPreviewCard
+            mode="draft_preview"
+            format={postFormat}
+            title={title}
+            content={content}
+            attachmentType={effectiveAttachmentType}
+            attachmentUrl={effectiveAttachmentUrl}
+            inlineButtons={inlineButtons}
+            deliverySummary="Так пост будет выглядеть у читателей при отправке"
+          />
+        )}
       </div>
 
+      {/* Quick VK / OK.ru test publish buttons when relevant */}
+      {(networkTrack === 'vk' || networkTrack === 'ok' || networkTrack === 'multi') && (
+        <div className="p-4 rounded-3xl bg-gradient-to-r from-sky-100/80 via-pink-100/80 via-orange-100/80 to-sky-100/80 border border-pink-300 space-y-3 min-w-0">
+          <div className="text-[15px] font-extrabold text-slate-900">
+            Быстрая тестовая отправка в соцсети
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(networkTrack === 'vk' || networkTrack === 'multi') && (
+              <button
+                type="button"
+                disabled={isSendingSocial !== 'none'}
+                onClick={() => void handleSendQuickSocialTest('vk')}
+                className="min-h-11 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isSendingSocial === 'vk' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>Проверить тестом во ВКонтакте</span>
+              </button>
+            )}
+            {(networkTrack === 'ok' || networkTrack === 'multi') && (
+              <button
+                type="button"
+                disabled={isSendingSocial !== 'none'}
+                onClick={() => void handleSendQuickSocialTest('ok')}
+                className="min-h-11 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-sky-500 via-pink-500 via-orange-500 via-pink-500 to-sky-500 text-white text-[14px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isSendingSocial === 'ok' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>Проверить тестом в Одноклассники</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Test Send Target Block: Channel OR Personal Telegram DM */}
+      {(networkTrack === 'telegram' || networkTrack === 'multi') && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
         {/* Option A: Test to Channel */}
         <div className="p-4 rounded-3xl bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 border border-pink-300 flex flex-col justify-between gap-3 min-w-0">
@@ -461,6 +565,7 @@ export const OnboardingStep3Post: React.FC<OnboardingStep3PostProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {errorMsg && (
         <div className="p-3.5 rounded-2xl bg-gradient-to-r from-sky-50/85 via-pink-100/85 to-orange-100/85 border border-rose-300 text-rose-800 text-[14px] font-bold flex items-start gap-2">

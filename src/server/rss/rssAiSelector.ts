@@ -128,7 +128,7 @@ function formatHunterCandidateLine(item: ParsedRssItem, idx: number): string {
   const snippet = String(item.plainDescription || '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 320);
+    .slice(0, 700);
   const cats = item.categories.length > 0 ? ` | Теги: ${item.categories.slice(0, 3).join(', ')}` : '';
   const sig = buildRssHunterSignalLabel(item).label;
   const vid = item.videoLinks?.length ? ` | Видео: ${item.videoLinks.length}` : '';
@@ -327,6 +327,15 @@ export async function selectBestRssArticleWithAi(params: {
         ? `Найдена 1 новая необработанная статья (ещё ${seenCnt} из ${freshCnt} подходящих уже были обработаны ранее) — выбор из 1 записи выполнен без вызова нейросети (0 Иирок). Сбросьте историю обработанных статей в блоке Rss, если хотите повторить нейро-отбор.`
         : 'По текущим фильтрам в ленте найдена только 1 свежая статья — выбор из 1 записи выполнен без вызова нейросети (0 Иирок).';
     const sig = buildRssHunterSignalLabel(singleEnriched);
+    try {
+      DB.addLog({
+        level: 'info',
+        message: `RSS нейро-отбор: найден 1 материал — пропуск вызова нейросети (0 Иирок): «${String(singleEnriched.title || '').slice(0, 70)}»`,
+        details: `${reason} | Текст: ${String(singleEnriched.plainDescription || '').slice(0, 260)}`,
+        userId: params.userId,
+        decision: 'SKIPPED_SINGLE'
+      } as any);
+    } catch {}
     return {
       chosenItem: singleEnriched,
       chosenIndex: 0,
@@ -362,7 +371,7 @@ export async function selectBestRssArticleWithAi(params: {
           const snippet = String(item.plainDescription || '')
             .replace(/\s+/g, ' ')
             .trim()
-            .slice(0, 320);
+            .slice(0, 700);
           const cats = item.categories.length > 0 ? ` | Теги: ${item.categories.slice(0, 3).join(', ')}` : '';
           const mediaInfo = item.mediaUrls.length > 0 ? ` | Медиа: ${item.mediaUrls.length}` : '';
           return `[${idx}] Заголовок: ${item.title || '(без заголовка)'}
@@ -448,6 +457,15 @@ ${candidateLines.join('\n\n')}
   throwIfAborted(params.signal);
 
   const parsed = parseSelectionJson(rawReply, preparedPool.length);
+  try {
+    DB.addLog({
+      level: parsed ? 'info' : 'warning',
+      message: `RSS нейро-отбор (${preparedPool.length} канд.): ${parsed ? `выбран №${parsed.selectedIndex} «${String(preparedPool[parsed.selectedIndex]?.title || '').slice(0, 60)}»` : 'ответ без JSON'}`,
+      details: String(rawReply || '').slice(0, 600),
+      userId: params.userId,
+      decision: parsed ? 'AI_SELECTED' : 'AI_FALLBACK'
+    } as any);
+  } catch {}
   if (!parsed) {
     if (allowOffTopic) {
       const rankedFallback =

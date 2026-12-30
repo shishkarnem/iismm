@@ -44,7 +44,7 @@ const STOCK_AVATARS = [
 const formatReviewDate = formatReviewDateRu;
 
 interface LandingPageProps {
-  onLogin: () => void;
+  onLogin: (authedUser?: Partial<UserAccount>) => void;
   user: UserAccount;
   onUpdateUser: (updated: UserAccount) => void;
   currentPath: string;
@@ -1976,12 +1976,13 @@ export default function LandingPage({ onLogin, user, onUpdateUser, currentPath, 
           setStep(1);
         }}
         onSuccess={(authedUser) => {
-          onUpdateUser({
+          const merged = {
             ...user,
             ...authedUser
-          });
+          };
+          onUpdateUser(merged);
           setShowTelegramModal(false);
-          onLogin();
+          onLogin(merged);
         }}
         initialTab={authTab}
       />

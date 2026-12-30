@@ -50,6 +50,12 @@ import {
   getCalendarStatusRuLabel
 } from '../utils/calendar/calendarStatusHelpers';
 import { CalendarPostPreviewModal } from '../components/calendar/CalendarPostPreviewModal';
+import {
+  CalendarDayInfopovodBadges,
+  CalendarSelectedDayInfopovods,
+  buildIsoDateForDay,
+  useCalendarInfopovods
+} from '../components/calendar/CalendarInfopovodsStrip';
 
 export type { UnifiedPublicationItem };
 
@@ -185,6 +191,9 @@ export default function AppleCalendarView({
   const [originFilter, setOriginFilter] = useState<'all' | 'auto' | 'manual'>('all');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title' | 'category'>('newest');
+  const [showInfopovods, setShowInfopovods] = useState(true);
+  const [includeDisabledInfopovods, setIncludeDisabledInfopovods] = useState(true);
+  const calendarInfopovods = useCalendarInfopovods(currentUser?.id || (currentUser as any)?.userId || 'global_default');
 
   // Month navigation helpers
   const prevMonth = () => {
@@ -1000,6 +1009,27 @@ export default function AppleCalendarView({
                 <option value="category">По категории</option>
               </select>
             </div>
+            {/* Infopovods toggles */}
+            <label className="flex items-center gap-1.5 bg-white/90 border border-pink-200/80 rounded-2xl px-3 py-1.5 shadow-2xs text-[14px] font-bold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showInfopovods}
+                onChange={(e) => setShowInfopovods(e.target.checked)}
+                className="w-4 h-4 accent-pink-600 cursor-pointer"
+              />
+              <span>Инфоповоды</span>
+            </label>
+            {showInfopovods && (
+              <label className="flex items-center gap-1.5 bg-white/90 border border-pink-200/80 rounded-2xl px-3 py-1.5 shadow-2xs text-[14px] font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDisabledInfopovods}
+                  onChange={(e) => setIncludeDisabledInfopovods(e.target.checked)}
+                  className="w-4 h-4 accent-pink-600 cursor-pointer"
+                />
+                <span>И выключенные праздники</span>
+              </label>
+            )}
           </div>
 
           {/* Export Button */}
@@ -1077,6 +1107,10 @@ export default function AppleCalendarView({
                 const isToday = isCurrentMonthToday && todayDate.getDate() === dayNum;
                 const isSelected = selectedDay === dayNum;
                 const dayPubs = getPublicationsForDay(dayNum);
+                const dayIso = buildIsoDateForDay(year, month, dayNum);
+                const dayInfopovods = showInfopovods
+                  ? calendarInfopovods.getForDate(dayIso, includeDisabledInfopovods)
+                  : [];
 
                 return (
                   <button
@@ -1136,6 +1170,11 @@ export default function AppleCalendarView({
                       </div>
                     )}
 
+                    {/* Infopovods on this day */}
+                    {showInfopovods && dayInfopovods.length > 0 && (
+                      <CalendarDayInfopovodBadges items={dayInfopovods} />
+                    )}
+
                     {/* Mini publication bars inside cell (desktop sm+) */}
                     <div className="hidden sm:block space-y-1 my-1 overflow-hidden flex-1 w-full">
                       {dayPubs.slice(0, 2).map((p) => {
@@ -1190,6 +1229,17 @@ export default function AppleCalendarView({
                   {selectedDayPubs.length} шт.
                 </span>
               </div>
+
+              {/* Infopovods for selected day */}
+              {showInfopovods && selectedDay && (
+                <CalendarSelectedDayInfopovods
+                  items={calendarInfopovods.getForDate(
+                    buildIsoDateForDay(year, month, selectedDay),
+                    includeDisabledInfopovods
+                  )}
+                  onOpenSettings={() => navigateTo('/scenarios?tab=infopovods')}
+                />
+              )}
 
               {/* Publication list on selected day */}
               {selectedDayPubs.length === 0 ? (

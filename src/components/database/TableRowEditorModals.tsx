@@ -227,8 +227,8 @@ export const TableRowEditorModals: React.FC<TableRowEditorModalsProps> = ({
                             className="w-full rounded-xl border border-pink-300 bg-gradient-to-r from-sky-50/85 via-pink-50/85 via-orange-50/85 via-pink-50/85 to-sky-50/85 px-3 py-2 text-[14px] text-slate-900 font-bold focus:outline-none cursor-pointer"
                           >
                             <option value="user">Пользователь</option>
-                            <option value="editor">Редактор</option>
                             <option value="admin">Администратор</option>
+                            <option value="superadmin">Супер-администратор</option>
                           </select>
                         ) : isStatus ? (
                           <select

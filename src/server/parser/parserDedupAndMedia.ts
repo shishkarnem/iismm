@@ -82,8 +82,8 @@ interface BufferedAlbumEntry {
 
 const albumBuffers = new Map<string, BufferedAlbumEntry>();
 const seenUpdatesInMemory = new Set<string>();
-const ALBUM_DEBOUNCE_MS = 3500;
-const ALBUM_MAX_WAIT_MS = 15000;
+const ALBUM_DEBOUNCE_MS = 5500;
+const ALBUM_MAX_WAIT_MS = 28000;
 
 function computeParsedContentHash(chatKey: string, text: string, mediaCount: number): string {
   const norm = normalizeContentForHash(text);
@@ -158,44 +158,33 @@ export async function extractSingleMessageMedia(
           }
         };
       }
+      console.warn(`[ParserMedia] Failed downloading photo (${postUrl || msg?.message_id || 'unknown'})`);
       return { attachmentType: 'none', url: null };
     }
   }
-
   const videoOrAnim = msg?.video || msg?.animation;
   if (videoOrAnim?.file_id) {
     const isAnim = Boolean(!msg?.video && msg?.animation);
     const dl: RichMediaDownloadResult = await downloadAndPersistTelegramMediaWithDedup(
       {
-        fileId: videoOrAnim.file_id,
-        fileUniqueId: videoOrAnim.file_unique_id,
-        expectedSize: Number(videoOrAnim.file_size || 0),
-        fileType: isAnim ? 'animation' : 'video',
-        defaultExt: 'mp4',
-        defaultMime: videoOrAnim.mime_type || 'video/mp4',
-        fileName: videoOrAnim.file_name,
-        cover: videoOrAnim.cover,
-        thumbnail: videoOrAnim.thumbnail,
-        thumb: videoOrAnim.thumb,
-        width: videoOrAnim.width,
-        height: videoOrAnim.height,
-        duration: videoOrAnim.duration
+        fileId: videoOrAnim.file_id, fileUniqueId: videoOrAnim.file_unique_id,
+        expectedSize: Number(videoOrAnim.file_size || 0), fileType: isAnim ? 'animation' : 'video',
+        defaultExt: 'mp4', defaultMime: videoOrAnim.mime_type || 'video/mp4',
+        fileName: videoOrAnim.file_name, cover: videoOrAnim.cover,
+        thumbnail: videoOrAnim.thumbnail, thumb: videoOrAnim.thumb,
+        width: videoOrAnim.width, height: videoOrAnim.height, duration: videoOrAnim.duration
       },
       ownerUserId
     );
     const item: TgMediaRenderItem = {
-      type: isAnim ? 'animation' : 'video',
-      tooLarge: Boolean(dl.tooLarge),
-      url: dl.tooLarge ? undefined : dl.url || undefined,
-      posterUrl: dl.posterUrl,
-      postUrl,
-      sizeMb: dl.sizeMb,
-      width: videoOrAnim.width,
-      height: videoOrAnim.height,
-      duration: videoOrAnim.duration,
-      fileName: videoOrAnim.file_name,
-      mimeType: videoOrAnim.mime_type
+      type: isAnim ? 'animation' : 'video', tooLarge: Boolean(dl.tooLarge),
+      url: dl.tooLarge ? undefined : dl.url || undefined, posterUrl: dl.posterUrl,
+      postUrl, sizeMb: dl.sizeMb, width: videoOrAnim.width, height: videoOrAnim.height,
+      duration: videoOrAnim.duration, fileName: videoOrAnim.file_name, mimeType: videoOrAnim.mime_type
     };
+    if (!dl.tooLarge && (!dl.ok || !dl.url)) {
+      console.warn(`[ParserMedia] Failed downloading video (${postUrl || msg?.message_id || 'unknown'})`);
+    }
     return {
       attachmentType: dl.tooLarge ? (dl.posterUrl ? 'photo' : 'video') : (dl.ok && dl.url ? 'video' : 'none'),
       url: dl.tooLarge ? dl.posterUrl || null : dl.url || null,

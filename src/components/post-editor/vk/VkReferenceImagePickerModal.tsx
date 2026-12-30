@@ -86,7 +86,7 @@ export const VkReferenceImagePickerModal: React.FC<VkReferenceImagePickerModalPr
               </div>
               <div className="min-w-0">
                 <h3 className="text-[17px] font-extrabold bg-gradient-to-r from-sky-600 via-pink-600 via-orange-500 via-pink-600 to-sky-600 bg-clip-text text-transparent break-words">
-                  Переделать картинку по референсу (в разработке)
+                  Переделать картинку по референсу
                 </h3>
                 <p className="text-[14px] text-slate-800 break-words">
                   Показаны только функции генератора с поддержкой картинки-референса

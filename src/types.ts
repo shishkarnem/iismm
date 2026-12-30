@@ -11,6 +11,10 @@ export type SocialNetwork =
   | 'ok'
   | 'tenchat'
   | 'dzen'
+  | 'telegraph'
+  | 'livejournal'
+  | 'bastyon'
+  | 'boosty'
   | 'setka'
   | 'tiktok';
 
@@ -505,9 +509,16 @@ export type WorkflowNodeType =
   | 'publish_telegram'              // Совместимость со старыми сценариями
   | 'save_draft'                    // Совместимость со старыми сценариями
   | 'notify_author'                 // Уведомление автору [Бесплатный]
-  | 'publish_crosspost'             // Кросспостинг [В разработке]
-  | 'trigger_vk_community'          // Парсер сообщества ВКонтакте (0 ИИрок / рерайт 2 ИИрки) [В разработке]
-  | 'action_publish_vk';            // Публикация во ВКонтакте (карусель/сетка, Видео/Клипы) [В разработке]
+  | 'publish_crosspost'             // Кросспостинг (Сетка, Одноклассники) [В разработке]
+  | 'trigger_vk_community'          // Парсер сообщества ВКонтакте (0 ИИрок / рерайт 2 ИИрки)
+  | 'action_publish_vk'             // Публикация во ВКонтакте (карусель/сетка, Видео/Клипы)
+  | 'trigger_ok_group'              // Парсер группы Одноклассников (обратный триггер OK → TG/VK)
+  | 'action_publish_ok'             // Публикация в Одноклассники (личка + группы, альбомы, видео)
+  | 'action_publish_dzen'           // Публикация в Дзен (персональные RSS 2.0 + Media RSS каналы)
+  | 'action_publish_telegraph'      // Публикация статьи в Telegra.ph (лонгриды с фото и ссылками)
+  | 'action_publish_livejournal'    // Публикация записи в LiveJournal / ЖЖ (личные блоги и сообщества)
+  | 'action_publish_bastyon'        // Публикация/конвертер записи для Bastyon (Pocketnet)
+  | 'action_publish_boosty';        // Публикация/конвертер записи для Boosty
 
 export type ScenarioInputScope = 'upstream' | 'selected_nodes' | 'full_chain';
 export type ScenarioHandoffMode = 'full' | 'summary' | 'title_only' | 'structured' | 'parts_stream';

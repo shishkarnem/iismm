@@ -63,6 +63,7 @@ export function initSceneriesTable(db: Database) {
   try { db.run("ALTER TABLE sceneries ADD COLUMN paused_until TEXT;"); } catch (e) {}
   try { db.run("ALTER TABLE sceneries ADD COLUMN paused_at TEXT;"); } catch (e) {}
   try { db.run("ALTER TABLE sceneries ADD COLUMN pause_reason TEXT;"); } catch (e) {}
+  try { db.run("ALTER TABLE sceneries ADD COLUMN visibility TEXT DEFAULT 'team';"); } catch (e) {}
 
   // Backfill completion/delivery state for scenarios that already executed previously
   try {
@@ -149,6 +150,7 @@ export function parseScenarioRow(row: any): any {
     pausedUntil: row.paused_until || null,
     pausedAt: row.paused_at || null,
     pauseReason: row.pause_reason || null,
+    visibility: (row.visibility === 'personal' ? 'personal' : 'team') as 'personal' | 'team',
     createdAt: row.created_at || new Date().toISOString()
   };
 }
@@ -260,8 +262,8 @@ export function upsertScenarioInDb(db: Database, scen: any) {
         id, user_id, name, category, description, topic_category, target_channels,
         message_format, enabled, schedule, steps, nodes, edges, workflow_layout,
         test_results, last_run_at, next_run_at, last_sent_at, last_run_slot,
-        is_sent, runs_count, last_status, last_error, paused_until, paused_at, pause_reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        is_sent, runs_count, last_status, last_error, paused_until, paused_at, pause_reason, visibility, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         merged.id,
         merged.userId || existing?.userId || null,
@@ -289,6 +291,7 @@ export function upsertScenarioInDb(db: Database, scen: any) {
         merged.pausedUntil !== undefined ? merged.pausedUntil : (existing?.pausedUntil ?? null),
         merged.pausedAt !== undefined ? merged.pausedAt : (existing?.pausedAt ?? null),
         merged.pauseReason !== undefined ? merged.pauseReason : (existing?.pauseReason ?? null),
+        (merged.visibility === 'personal' || existing?.visibility === 'personal' && merged.visibility === undefined) ? 'personal' : 'team',
         merged.createdAt || existing?.createdAt || new Date().toISOString()
       ]
     );

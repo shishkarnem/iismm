@@ -354,6 +354,10 @@ export default function PostMaker({
     ok: { textOnly: 4000, withMedia: 4000, label: 'Одноклассники 🟠', rules: 'Лимит 4000 сивмолов.' },
     tenchat: { textOnly: 7000, withMedia: 7000, label: 'TenChat 🔴', rules: 'Бизнес-сеть.' },
     dzen: { textOnly: 10000, withMedia: 10000, label: 'Дзен 🌀', rules: 'Посты.' },
+    telegraph: { textOnly: 60000, withMedia: 60000, label: 'Telegraph 📄', rules: 'Лонгриды до 64 КБ JSON (заголовок до 256 символов).' },
+    livejournal: { textOnly: 65000, withMedia: 65000, label: 'LiveJournal ✏️', rules: 'Записи и сообщества ЖЖ с HTML, <lj-cut>, тегами и таблицами (заголовок до 250 символов).' },
+    bastyon: { textOnly: 32000, withMedia: 32000, label: 'Bastyon ⚡', rules: 'Чистый Markdown без HTML-скриптов: заголовок до 140 символов, до 5 тегов без #, до 10 фото, до ~32 КБ (жёсткий предел 60 КБ).' },
+    boosty: { textOnly: 20000, withMedia: 20000, label: 'Boosty 🔥', rules: 'Посты и лонгриды без кнопок Telegram/HTML: заголовок до 180 символов, тизер для платных постов, до 10 тегов, до 20 фото.' },
     setka: { textOnly: 8000, withMedia: 8000, label: 'Сетка 🌐', rules: 'Экспертные.' },
     tiktok: { textOnly: 2200, withMedia: 2200, label: 'TikTok 🎵', rules: 'Видео.' },
     discord: { textOnly: 2000, withMedia: 2000, label: 'Discord 💬', rules: 'Поддержка постов до 2000 символов.' }
